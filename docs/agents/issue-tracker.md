@@ -2,6 +2,8 @@
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
+**Board:** GitHub Project «Клодушка» — https://github.com/users/alukrr/projects/1 (number 1, owner `alukrr`, linked to the repo). Add every new issue: `gh project item-add 1 --owner alukrr --url <issue url>`. Status: Todo — ready to do (`ready-for-agent` / `ready-for-human`), no status — backlog (`needs-info` / `needs-triage`), In Progress — branch in work, Done — closed. `docs/claude/open-tasks.md` keeps context and history only; actionable items are issues. In Git Bash on Windows prefix `gh` with `MSYS_NO_PATHCONV=1` when a title starts with `/` (otherwise `/review` becomes `C:/Program Files/Git/review`, issue #7).
+
 ## Conventions
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.

@@ -347,5 +347,5 @@ SemVer:
 Single-context: один `GLOSSARY.md` и `docs/adr/` в корне (создаются лениво). См. `docs/agents/domain.md`.
 
 ## Открытые задачи
-Вынесено в `docs/claude/open-tasks.md` — незакрытые TODO, не «известные баги» (открытых
+Задачи к работе — GitHub Issues и доска https://github.com/users/alukrr/projects/1 (с 2026-11-28, `docs/agents/issue-tracker.md`); контекст и история — `docs/claude/open-tasks.md` — незакрытые TODO, не «известные баги» (открытых
 известных багов нет, см. `docs/claude/incidents.md` для закрытых).
