@@ -20,6 +20,8 @@ db.py используется отовсюду, поэтому полная с�
 - `group_messages.tg_message_id` (v2.25.0, миграция рядом с `hidden`, NULL у старых строк, индекс `(chat_id, tg_message_id)`) — id сообщения Telegram; `save_group_message(..., tg_message_id=)` возвращает id строки,
   `set_group_tg_id` дописывает id строке, сохранённой до отправки; `get_group_transcript` отдаёт `tg_id`. Таблица `message_reactions(chat_id, tg_message_id, user_id, sender_name, emoji, ts)`, PK `(chat_id, tg_message_id, user_id, emoji)`:
   `set_user_reactions` (заменяет набор человека), `get_reactions_for`, `count_user_reactions_since`; реакции срезанных `GROUP_MESSAGES_KEEP` строк удаляются в том же `save_group_message` (`_purge_orphan_reactions`) — других мест, режущих `group_messages`, нет. `docs/claude/group-chat.md` → «Реакции»
+- `conversations.tg_message_id` (v2.26.0, миграция `ALTER TABLE` + индекс `(user_id, tg_message_id)`, NULL у старых строк и у ответов бота) — id сообщения Telegram у реплики пользователя в личном треде; `save_message(user_id, role, content, tg_message_id=None)`.
+  Правка сообщения: `edit_group_message(chat_id, tg_message_id, content)` (только `is_bot=0`, `hidden` не меняет) и `edit_private_message(user_id, tg_message_id, content)` — `UPDATE … WHERE id = (SELECT … LIMIT 1)`, `rowcount > 0`; чтение — `get_group_human_row`, `get_private_user_row`. `docs/claude/group-chat.md` → «Правка сообщения и пересланное»
 - `chat_models` — `docs/claude/models-and-costs.md`
 - `chat_image_provider` — `docs/claude/images.md`
 - `chat_search_mode` (`auto|gpt|tavily`; `claude` мигрирован в `auto`) — `docs/claude/models-and-costs.md`, `docs/claude/native-search.md`.

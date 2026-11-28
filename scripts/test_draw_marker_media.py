@@ -59,7 +59,7 @@ def env(monkeypatch):
 
     monkeypatch.setattr(bot, "_draw_and_send", fake_draw)
     monkeypatch.setattr(bot.db, "save_group_message", lambda *a, **k: calls.group.append(a[3]))
-    monkeypatch.setattr(bot.db, "save_message", lambda uid, role, text: calls.private.append((role, text)))
+    monkeypatch.setattr(bot.db, "save_message", lambda uid, role, text, tg_message_id=None: calls.private.append((role, text)))
     return upd, msg, calls
 
 

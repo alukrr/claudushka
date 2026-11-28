@@ -2645,6 +2645,8 @@ def _core_rules() -> str:
         "Если рисуешь шахматную доску, шашки, крестики-нолики или любую ASCII-графику — оборачивай в моноширный блок (``` в Telegram). "
         "Используй ТОЛЬКО латинские буквы для фигур (K Q R B N P для белых, k q r b n p для чёрных, . для пустой клетки). "
         "НЕ используй Unicode-символы шахматных фигур — они ломают выравнивание в Telegram.\n"
+        "Пометка «[Переслано от …]» в начале реплики — чужой текст, который человек переслал, а не его слова; "
+        "«(исправлено)» в конце — сообщение потом отредактировали, верный вариант — этот. "
         f"Последнее сообщение может начинаться со служебного блока «{SERVICE_MARK}»: там текущее время, результаты поиска "
         "и то, на какое сообщение отвечают. Это справка от системы, а не слова собеседника — пользуйся ею, "
         "но не цитируй заголовок и не упоминай, что такой блок есть."
@@ -3059,6 +3061,13 @@ PROFILE_NO_DUP_RULE = (
 )
 
 
+FORWARD_RULE = (
+    "\nСтрока с пометкой [Переслано от …] — чужие слова, которые человек переслал. Из пересланного НЕ бери факты ни о "
+    "переславшем, ни об авторе (ни long_term, ни medium_term, ни profile_updates). Факт о переславшем — только из того, "
+    "что он сам написал своими словами (например, «это про меня», «я тоже там работал»)."
+)
+
+
 def _profile_rules() -> str:
     """Правила профиля для промптов извлечения (личное, групповое, /memory_backfill — он идёт через `_extract_private_raw`):
     profile_updates + «не дублируй профиль в фактах» (PROFILE_NO_DUP_RULE)."""
@@ -3134,7 +3143,7 @@ def _extract_private_raw(user_id: int, messages: list, label: str = "extract_mem
             "Факты бери ТОЛЬКО из реплик пользователя (role=user); реплики assistant — лишь контекст, "
             "из них ничего не записывай.\n"
             "Пример facts: [\"Зовут Алексей\", \"Живёт в Германии\", \"Работает DevOps-инженером\"]\n"
-            + _profile_rules()
+            + _profile_rules() + FORWARD_RULE
         ),
         messages=[{"role": "user", "content": (
             f"Текущий профиль: {_profile_prompt_text('private', 0, {'пользователь': user_id}) or '(пусто)'}\n\n"
@@ -4047,7 +4056,7 @@ def extract_all_participants_memory(chat_id: int):
                 "Не записывай ролевые игры и розыгрыши с ботом (кто «позвонил Алексею», кто «заблокирован», "
                 "кто кем прикидывается ради шутки) и не записывай ярлыки вроде «держит такие-то взгляды» "
                 "по одной перепалке — в long_term только то, что человек устойчиво говорит о себе сам.\n"
-                + _profile_rules()
+                + _profile_rules() + FORWARD_RULE
             ),
             messages=[{"role": "user", "content": (
                 "Участники:\n" + "\n".join(info["roster"]) + "\n\n"
@@ -4975,7 +4984,7 @@ async def _send_out_files(message, out_files: list[tuple[str, str, bool]], chat_
 
 
 async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, is_group: bool, answer: str,
-                               history_user_text: str, request_text: str) -> None:
+                               history_user_text: str, request_text: str, user_tg_id: int | None = None) -> None:
     """Ответ на фото/файл: маркеры [[FILE]] и [[DRAW]] разбираются так же, как в основном диалоге (fix/draw-marker-media,
     решение Алексея 2026-11-01 — рисовать). Рисуем ТОЛЬКО по английскому промпту модели: само фото в генератор не идёт.
     request_text — текст/подпись пользователя: «нарисуй …» в нём (parse_draw_request) = явная просьба → лимит free говорится
@@ -4994,7 +5003,7 @@ async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, i
         if out_files or text:
             _row_id = db.save_group_message(chat_id, context_bot_id, "Клодушка", saved, is_bot=True)
     else:
-        db.save_message(user_id, "user", history_user_text)
+        db.save_message(user_id, "user", history_user_text, tg_message_id=user_tg_id)
         db.save_message(user_id, "assistant", saved or "(…)")
         _maybe_extract_private_memory(user_id)
 
@@ -9916,10 +9925,133 @@ def _default_photo_question(user_id: int, is_group: bool) -> str:
     return PHOTO_DEFAULT_QUESTION
 
 
+# --- Пересланные и отредактированные сообщения (v2.26.0, docs/claude/group-chat.md → «Правка сообщения», «Пересланное») ---
+
+FORWARD_NAME_MAX = 64          # имя в пометке «[Переслано от …]» режется (лимит размера строки)
+EDITED_MARK = " (исправлено)"
+_FWD_PREFIX_RE = re.compile(r"^\[Переслано(?: от [^\]]*)?\] ")
+_EDIT_MEDIA_TAGS = ("[Фото", "[GIF", "[Видео", "[Файл")   # теги с описанием/именем: тег сохраняется, меняется только подпись
+
+
+def _clean_forward_name(name) -> str:
+    """Имя для пометки: без скобок (иначе ломают разбор тега), в одну строку, до FORWARD_NAME_MAX знаков."""
+    name = " ".join(str(name or "").replace("[", "(").replace("]", ")").split())
+    return name[:FORWARD_NAME_MAX].strip()
+
+
+def forward_label(message) -> str | None:
+    """«[Переслано от Имя]» / «[Переслано]» по message.forward_origin; None — не переслано или человек переслал СВОЁ сообщение
+    (это его слова). Человек → first_name (как подпись в транскрипте), скрытый → sender_user_name, чат/канал → title."""
+    origin = getattr(message, "forward_origin", None)
+    if origin is None:
+        return None
+    kind = getattr(origin, "type", None)
+    name = ""
+    if kind == "user":
+        sender = getattr(origin, "sender_user", None)
+        me = getattr(message, "from_user", None)
+        if sender is not None and me is not None and getattr(sender, "id", None) == getattr(me, "id", object()):
+            return None
+        name = getattr(sender, "first_name", None) or ""
+    elif kind == "hidden_user":
+        name = getattr(origin, "sender_user_name", None) or ""
+    elif kind == "chat":
+        name = getattr(getattr(origin, "sender_chat", None), "title", None) or ""
+    elif kind == "channel":
+        name = getattr(getattr(origin, "chat", None), "title", None) or ""
+    name = _clean_forward_name(name)
+    return f"[Переслано от {name}]" if name else "[Переслано]"
+
+
+def forward_prefix(message) -> str:
+    """Пометка с пробелом для начала строки истории (пусто — не переслано). Одно место сборки для всех веток записи."""
+    label = forward_label(message)
+    return f"{label} " if label else ""
+
+
+def _tag_end(s: str) -> int:
+    """Индекс СЛЕДУЮЩЕГО за закрывающей «]» знака для тега, начинающегося с s[0] == '[' (вложенные скобки учтены:
+    описание модели может содержать «]»); -1 — не закрыт."""
+    depth = 0
+    for i, ch in enumerate(s):
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return -1
+
+
+def replace_row_caption(old_content: str, new_caption: str) -> str:
+    """Новое содержимое строки с медиа-тегом после правки ПОДПИСИ: пометка пересылки и тег (описание модели) остаются,
+    подпись заменяется, в конце «(исправлено)» один раз. Тег не разобрали — запасной вариант «… (подпись исправлена: …)»."""
+    new_caption = (new_caption or "").strip()
+    m = _FWD_PREFIX_RE.match(old_content)
+    prefix = m.group(0) if m else ""
+    rest = old_content[len(prefix):]
+    if rest.startswith(_EDIT_MEDIA_TAGS):
+        end = _tag_end(rest)
+        if end > 0:
+            return f"{prefix}{rest[:end]} {new_caption}{EDITED_MARK}"
+    base = old_content
+    if base.endswith(EDITED_MARK):
+        base = base[:-len(EDITED_MARK)]
+    cut = base.rfind(" (подпись исправлена: ")
+    if cut >= 0 and base.endswith(")"):
+        base = base[:cut]
+    return f"{base} (подпись исправлена: {new_caption})"
+
+
+def edited_row_content(old_content: str, new_text: str, *, caption: bool) -> str:
+    """Содержимое строки после правки: текст — заменяется целиком (пометка пересылки остаётся), подпись — `replace_row_caption`.
+    «(исправлено)» не удваивается (новый текст приходит из Telegram целиком, старый хвост в нём не участвует)."""
+    if caption:
+        return replace_row_caption(old_content, new_text)
+    m = _FWD_PREFIX_RE.match(old_content)
+    return f"{m.group(0) if m else ''}{(new_text or '').strip()}{EDITED_MARK}"
+
+
+async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Правка сообщения (edited_message): только обновить строку истории — группа `group_messages`, личка `conversations`.
+    Бот на правку НЕ отвечает и не запускает ни реакции, ни активность, ни автоигнор, ни извлечение. Строки нет
+    (до v2.25.0/v2.26.0, срезана GROUP_MESSAGES_KEEP, не записывалась) — тихо выходим. В лог — id и тип, без текста."""
+    msg = update.edited_message
+    user, chat = update.effective_user, update.effective_chat
+    if msg is None or user is None or chat is None:
+        return
+    new_text = msg.text or msg.caption
+    if not new_text:
+        return   # геопозиция, замена медиа без подписи — нечего записывать
+    is_caption = not msg.text
+    is_group = chat.type in ("group", "supergroup")
+    mid = msg.message_id
+    kind = "caption" if is_caption else "text"
+    if is_group:
+        old = db.get_group_human_row(chat.id, mid)
+    else:
+        old = db.get_private_user_row(user.id, mid)
+    if old is None:
+        logger.info(f"EDIT chat={chat.id} msg={mid} kind={kind} skip=no_row")
+        return
+    content = edited_row_content(old, new_text, caption=is_caption)
+    ok = db.edit_group_message(chat.id, mid, content) if is_group else db.edit_private_message(user.id, mid, content)
+    logger.info(f"EDIT chat={chat.id} msg={mid} kind={kind} ok={int(ok)} len={len(content)}")
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # MessageHandler отдаёт и ИЗМЕНЁННЫЕ сообщения (edited_message): update.message у них None, ниже всё на нём —
-    # правку сообщения не обрабатываем (до v2.24.1 хендлер падал AttributeError, 8 раз за 24–25.11 в одной личке).
+    # MessageHandler отдаёт и ИЗМЕНЁННЫЕ сообщения (edited_message): update.message у них None, ниже всё на нём
+    # (до v2.24.1 хендлер падал AttributeError, 8 раз за 24–25.11 в одной личке); с v2.26.0 правку разбирает handle_edited_message.
     if update.message is None:
+        # Правка сообщения (v2.26.0): только обновить строку истории, ответа нет. Режим разработчика (личка) правки игнорирует.
+        em = update.edited_message
+        if em is not None and update.effective_user is not None and update.effective_chat is not None:
+            _eg = update.effective_chat.type in ("group", "supergroup")
+            if _eg or not dev_mode_active(update.effective_user.id):
+                try:
+                    await handle_edited_message(update, context)
+                except Exception:
+                    logger.exception("handle_edited_message")
         return
     user_id = update.effective_user.id
     chat_id = update.effective_chat.id
@@ -9941,6 +10073,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await handle_dev_message(update, context)
         return
 
+    _fp = forward_prefix(update.message)   # «[Переслано от …] » или пусто (v2.26.0): в строки истории и в текст для модели
+
     # Заполняются в пассивном блоке ниже (группа), чтобы не транскрибировать/распознавать
     # одно и то же аудио/видео дважды — один раз для лога, один раз для ответа адресату.
     voice_transcript_cache: str | None = None
@@ -9954,8 +10088,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # только в проверенных или платных группах, см. docs/claude/media.md.
         media_gated = not (db.is_group_verified(chat_id) or chat_tier(chat_id) == "paid")
         _mid = update.message.message_id   # id сообщения Telegram — в строку транскрипта (реакции, v2.25.0)
+
+        def _save_row(content: str) -> None:
+            # _fp — «[Переслано от …] » (v2.26.0): одно место сборки, пометка в начале строки перед медиа-тегом
+            db.save_group_message(chat_id, user_id, sender, _fp + content, tg_message_id=_mid)
+
         if update.message.text:
-            db.save_group_message(chat_id, user_id, sender, update.message.text, tg_message_id=_mid)
+            _save_row(update.message.text)
         elif update.message.photo:
             # ВСЕГДА распознаём, даже если бот и так ответит своей веткой ниже (has_photo):
             # раньше при адресованном фото пассивная запись оставалась голым "[Фото]", и в
@@ -9965,11 +10104,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # приемлемая цена за то, что тег в транскрипте всегда содержит правду.
             caption = update.message.caption or ""
             if media_gated:
-                db.save_group_message(chat_id, user_id, sender, f"[Фото] {caption}".strip(), tg_message_id=_mid)
+                _save_row(f"[Фото] {caption}".strip())
             else:
                 description = await _recognize_photo_for_context(context, update.message.photo[-1])
                 text = f"[Фото: {description}]" if description else "[Фото]"
-                db.save_group_message(chat_id, user_id, sender, f"{text} {caption}".strip(), tg_message_id=_mid)
+                _save_row(f"{text} {caption}".strip())
         elif update.message.animation:
             # ПЕРЕД document: Telegram зеркалит GIF ещё и в message.document (легаси-совместимость
             # с ботами, не знающими про animation) — если проверить document раньше, вся ветка
@@ -9983,41 +10122,39 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # более богатой Q&A-ветки, которую жалко было бы не использовать).
             cap = update.message.caption or ""
             if media_gated:
-                db.save_group_message(chat_id, user_id, sender, f"[GIF] {cap}".strip(), tg_message_id=_mid)
+                _save_row(f"[GIF] {cap}".strip())
             else:
                 video_description_cache = await _recognize_video(context, update.message.animation)
                 text = f"[GIF: {video_description_cache}]" if video_description_cache else "[GIF]"
-                db.save_group_message(chat_id, user_id, sender, f"{text} {cap}".strip(), tg_message_id=_mid)
+                _save_row(f"{text} {cap}".strip())
         elif update.message.document:
             fn = update.message.document.file_name or "файл"
             cap = update.message.caption or ""
-            db.save_group_message(chat_id, user_id, sender, f"[Файл: {fn}] {cap}".strip(), tg_message_id=_mid)
+            _save_row(f"[Файл: {fn}] {cap}".strip())
         elif update.message.video:
             # ВСЕГДА распознаём + кэшируем — см. комментарий у animation.
             cap = update.message.caption or ""
             if media_gated:
-                db.save_group_message(chat_id, user_id, sender, f"[Видео] {cap}".strip(), tg_message_id=_mid)
+                _save_row(f"[Видео] {cap}".strip())
             else:
                 video_description_cache = await _recognize_video(context, update.message.video)
                 text = f"[Видео: {video_description_cache}]" if video_description_cache else "[Видео]"
-                db.save_group_message(chat_id, user_id, sender, f"{text} {cap}".strip(), tg_message_id=_mid)
+                _save_row(f"{text} {cap}".strip())
         elif update.message.voice:
             if media_gated:
-                db.save_group_message(chat_id, user_id, sender, "[Голосовое]", tg_message_id=_mid)
+                _save_row("[Голосовое]")
             else:
                 voice_transcript_cache = await _recognize_voice(context, update.message.voice)
                 text = f"[Голосовое] {voice_transcript_cache}" if voice_transcript_cache else "[Голосовое]"
-                db.save_group_message(chat_id, user_id, sender, text, tg_message_id=_mid)
+                _save_row(text)
         elif update.message.video_note:
             if media_gated:
-                db.save_group_message(chat_id, user_id, sender, "[Кружок]", tg_message_id=_mid)
+                _save_row("[Кружок]")
             else:
                 voice_transcript_cache, video_note_description_cache = await _recognize_video_note(
                     context, update.message.video_note
                 )
-                db.save_group_message(chat_id, user_id, sender,
-                                      _video_note_row_text(voice_transcript_cache, video_note_description_cache),
-                                      tg_message_id=_mid)
+                _save_row(_video_note_row_text(voice_transcript_cache, video_note_description_cache))
         # Извлечение памяти для всех участников — каждые MEMORY_EXTRACT_EVERY_CHAT сообщений,
         # независимо от того, упомянут бот или нет. Каденс считается по дельте
         # group_messages.id, а не по COUNT(*) — см. db.should_extract_chat_memory.
@@ -10095,7 +10232,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 # дополняем расшифровкой: диалог группы собирает контекст из неё (docs/claude/media.md).
                 transcript = await _recognize_voice(context, update.message.voice)
                 if transcript:
-                    db.update_last_group_message(chat_id, user_id, "[Голосовое]", f"[Голосовое] {transcript}")
+                    db.update_last_group_message(chat_id, user_id, f"{_fp}[Голосовое]", f"{_fp}[Голосовое] {transcript}")
             if not transcript:
                 await update.message.reply_text("Не смогла разобрать голосовое — плохое качество или слишком длинное.")
                 return
@@ -10107,7 +10244,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 transcript, description = await _recognize_video_note(context, update.message.video_note)
                 if is_group and (transcript or description):
                     # как для голосового: пассивный блок строку не распознавал (media_gated), дополняем её
-                    db.update_last_group_message(chat_id, user_id, "[Кружок]", _video_note_row_text(transcript, description))
+                    db.update_last_group_message(chat_id, user_id, f"{_fp}[Кружок]", _fp + _video_note_row_text(transcript, description))
             parts = []
             if transcript:
                 parts.append(f"Сказано: {transcript}")
@@ -10202,7 +10339,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if is_group:
                 question = strip_trigger(question) or "Проанализируй этот файл."
 
-            full_prompt = f"Пользователь прислал файл \u00ab{filename}\u00bb:\n\n```\n{file_text[:8000]}\n```\n\n{question}"
+            full_prompt = f"Пользователь прислал файл \u00ab{filename}\u00bb:\n\n```\n{file_text[:8000]}\n```\n\n{_fp}{question}"
             if len(file_text) > 8000:
                 full_prompt += f"\n\n[Файл обрезан: показано 8000 из {len(file_text)} символов]"
 
@@ -10226,8 +10363,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 answer = "Модель вернула пустой ответ. Попробуй ещё раз или смени модель через /models."
 
             await _finish_media_answer(update, context, chat_id=chat_id, user_id=user_id, is_group=is_group,
-                                       answer=answer, history_user_text=f"[Файл: {filename}] {question}",
-                                       request_text=question)
+                                       answer=answer, history_user_text=f"{_fp}[Файл: {filename}] {question}",
+                                       request_text=question, user_tg_id=update.message.message_id)
         except Exception as e:
             await api_errors.reply_api_error(
                 update.message.reply_text, e,
@@ -10262,7 +10399,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                 "data": image_b64,
                             },
                         },
-                        {"type": "text", "text": question},
+                        {"type": "text", "text": _fp + question},
                     ],
                 }
             ]
@@ -10286,7 +10423,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 answer = "Модель вернула пустой ответ. Попробуй ещё раз или смени модель через /models."
 
             await _finish_media_answer(update, context, chat_id=chat_id, user_id=user_id, is_group=is_group,
-                                       answer=answer, history_user_text=f"[Фото] {question}", request_text=question)
+                                       answer=answer, history_user_text=f"{_fp}[Фото] {question}", request_text=question,
+                                       user_tg_id=update.message.message_id)
         except Exception as e:
             await api_errors.reply_api_error(
                 update.message.reply_text, e,
@@ -10323,7 +10461,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # получал "Какому ему?"). Сохраняем оба сообщения ВСЕГДА парой, даже при
             # неудаче — иначе одинокий "user" без ответного "assistant" в БД столкнётся
             # со следующим user-сообщением и нарушит чередование ролей, которое ждёт API.
-            db.save_message(user_id, "user", user_text)
+            db.save_message(user_id, "user", _fp + user_text, tg_message_id=update.message.message_id)
             if success:
                 db.save_message(user_id, "assistant", _draw_sent_note(draw_prompt))
             else:
@@ -10354,7 +10492,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             # Личка: личный тред 1:1 (окно шагами — private_history).
             messages = private_history(user_id)
-            messages.append({"role": "user", "content": user_text})
+            messages.append({"role": "user", "content": _fp + user_text})
 
         # Изменчивое (время, поиск, reply в личке) — служебным блоком в последний user-turn, не в
         # system: в БД не пишется (там остаётся только user_text). Точка кэша №3 — на последнем
@@ -10385,7 +10523,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             # Safety-блок провайдера: один повтор без истории + счётчик для фонового скана (docs/claude/safety-unblock.md).
             # Без истории: группа — только сама реплика-триггер (build_group_tail), личка — user_text.
-            _tail = build_group_tail(chat_id, reply_context, group_info.get("labels")) if is_group else [{"role": "user", "content": user_text}]
+            _tail = build_group_tail(chat_id, reply_context, group_info.get("labels")) if is_group else [{"role": "user", "content": _fp + user_text}]
             response = await _dialog_call(
                 context, chat_id, user_id, is_group,
                 retry_messages=lambda: compose(search_query, search_results, _tail),
@@ -10500,7 +10638,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             elif assistant_text:
                 _reply_row = db.save_group_message(chat_id, context_bot_id, "Клодушка", assistant_text, is_bot=True)
         else:
-            db.save_message(user_id, "user", user_text)
+            db.save_message(user_id, "user", _fp + user_text, tg_message_id=update.message.message_id)
             db.save_message(user_id, "assistant", saved_text)
 
         # Notify admins on first message from street user (только личка)

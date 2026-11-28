@@ -37,6 +37,8 @@
     a react: bot 1 😁       — то же, но n считается среди сообщений БОТА (1 — его последнее)
     a see: [bot] N          — прочитать реакции на N-е с конца сообщение чата (с `bot` — среди сообщений бота): в лог и в `expect:`/`expect_not:`
                               попадает строка «реакции: 😁×1 👍×2» или «реакции: нет»
+    a edit: 2 новый текст   — поправить 2-е с конца СВОЁ сообщение (у фото/файла — подпись); обычно `a!` + `silent N` (бот на правку не отвечает)
+    a forward: 3            — переслать 3-е с конца сообщение чата (любой отправитель) в тот же чат; `a forward: 3 -> ${TESTER_GROUP_2}` — в другой
     sleep 5 / timeout 180 / settle 6
 
 Файлы сессий (data-tester/<имя>.session) — полный доступ к аккаунту: каталог 700, не в git, не в чат.
@@ -57,9 +59,11 @@ SCEN_DIR = Path(os.environ.get("TESTER_SCENARIOS", "/app/scenarios"))
 CONF_FILE = DATA_DIR / "tester.env"
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
 VAR_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
-ACT_RE = re.compile(r"^([a-z][a-z0-9_]{0,15})(!?)(?:\s+(reply|click|file|voice|rename|react|see))?\s*:\s?(.*)$")
+ACT_RE = re.compile(r"^([a-z][a-z0-9_]{0,15})(!?)(?:\s+(reply|click|file|voice|rename|react|see|edit|forward))?\s*:\s?(.*)$")
 REACT_RE = re.compile(r"^(bot\s+)?(\d{1,3})\s+(\S+)$")      # `a react: [bot] N эмодзи|-`
 SEE_RE = re.compile(r"^(bot\s+)?(\d{1,3})$")                  # `a see: [bot] N`
+EDIT_RE = re.compile(r"^(\d{1,3})\s+(\S.*)$", re.S)          # `a edit: N новый текст`
+FORWARD_RE = re.compile(r"^(\d{1,3})(?:\s*->\s*(\S+))?$")    # `a forward: N [-> чат]`
 RENAME_MAX = 64                       # лимит Telegram на first_name
 
 
@@ -90,7 +94,7 @@ class ScenarioError(Exception):
 
 @dataclass
 class Step:
-    kind: str            # to | send | reply | click | file | voice | expect | expect_not | silent | sleep | timeout | settle
+    kind: str            # to | send | reply | click | file | voice | rename | react | see | edit | forward | expect | expect_not | silent | sleep | timeout | settle
     line: int
     arg: str = ""
     who: str = ""
@@ -163,6 +167,12 @@ def parse_scenario(text: str, conf: dict, strict: bool = True) -> list[Step]:
                 raise ScenarioError(f"строка {n}: `see` ждёт «[bot] N», а не {body!r}")
             if verb == "react" and not REACT_RE.match(body.strip()):
                 raise ScenarioError(f"строка {n}: `react` ждёт «[bot] N эмодзи|-», а не {body!r}")
+            if verb == "edit":
+                body = body.replace("\\n", "\n")
+                if not EDIT_RE.match(body.strip()):
+                    raise ScenarioError(f"строка {n}: `edit` ждёт «N новый текст», а не {body!r}")
+            if verb == "forward" and not FORWARD_RE.match(body.strip()):
+                raise ScenarioError(f"строка {n}: `forward` ждёт «N» или «N -> чат», а не {body!r}")
             if verb == "rename" and len(body.strip()) > RENAME_MAX:
                 raise ScenarioError(f"строка {n}: имя длиннее {RENAME_MAX} знаков")
             steps.append(Step(verb, n, arg=body.strip(), who=who, wait=not nowait))
@@ -297,6 +307,35 @@ class Runner:
         self.last_text = "реакции: " + (" ".join(parts) if parts else "нет")
         self.log(f"{st.who} 👁 сообщение №{n} с конца{' бота' if only_bot else ''} — {self.last_text}")
 
+    async def _edit_or_forward(self, st: Step, c, ent):
+        """`a edit: N текст` — правит N-е с конца СВОЁ сообщение актёра в чате (подпись у медиа — тем же вызовом).
+        `a forward: N [-> чат]` — пересылает N-е с конца сообщение чата (любой отправитель) в тот же чат или в `чат`
+        (`bot`, `group`, id, `${VAR}`). Ответ бота (если ждём) собирается как после обычной реплики."""
+        last = await c.get_messages(ent, limit=1)
+        base = last[0].id if last else 0
+        self.last_who = st.who
+        if st.kind == "edit":
+            m = EDIT_RE.match(st.arg)
+            n, text = int(m.group(1)), m.group(2)
+            own = [x for x in await c.get_messages(ent, limit=100) if x.out]
+            if len(own) < n:
+                raise ScenarioError(f"строка {st.line}: у {st.who} в чате нет {n}-го с конца своего сообщения")
+            await c.edit_message(ent, own[n - 1].id, text, link_preview=False)
+            self.log(f"{st.who} ✎ правка своего сообщения №{n} с конца ({len(text)} знаков)")
+        else:
+            m = FORWARD_RE.match(st.arg)
+            n, dest = int(m.group(1)), m.group(2)
+            msgs = await c.get_messages(ent, limit=n)
+            if len(msgs) < n:
+                raise ScenarioError(f"строка {st.line}: в чате нет {n}-го с конца сообщения")
+            to_ent = await self.entity(st.who, dest) if dest else ent
+            await c.forward_messages(to_ent, msgs[n - 1].id, from_peer=ent)
+            self.log(f"{st.who} ⤳ переслано сообщение №{n} с конца → {dest or 'тот же чат'}")
+            if dest and dest != self.target:
+                return   # ответ в чужом чате не ждём
+        msgs = await self._collect(c, ent, st.who, base, {}, self.timeout) if st.wait else []
+        self._show(st.who, msgs, st.wait)
+
     async def client(self, who: str):
         if who in self.clients:
             return self.clients[who]
@@ -313,9 +352,9 @@ class Runner:
         self.clients[who] = c
         return c
 
-    async def entity(self, who: str):
+    async def entity(self, who: str, target: str | None = None):
         c = await self.client(who)
-        t = self.target
+        t = target or self.target
         if t == "bot":
             t = self.conf["TESTER_BOT"]
         elif t == "group":
@@ -421,6 +460,9 @@ class Runner:
             return
         if st.kind == "see":
             await self._see(st, c, ent)
+            return
+        if st.kind in ("edit", "forward"):
+            await self._edit_or_forward(st, c, ent)
             return
         if st.kind == "click":
             mid = self.last_bot_msg.get(self._key(st.who))

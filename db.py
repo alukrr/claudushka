@@ -394,6 +394,9 @@ def init_db():
         # v2.25.0: id сообщения Telegram у строки (реакции: сопоставить реакцию со строкой и поставить реакцию на сообщение из истории); NULL у старых строк
         "ALTER TABLE group_messages ADD COLUMN tg_message_id INTEGER",
         "CREATE INDEX IF NOT EXISTS idx_group_messages_tg ON group_messages(chat_id, tg_message_id)",
+        # v2.26.0: id сообщения Telegram у реплики пользователя в личном треде (правка сообщения находит свою строку); NULL у старых строк и у ответов бота
+        "ALTER TABLE conversations ADD COLUMN tg_message_id INTEGER",
+        "CREATE INDEX IF NOT EXISTS idx_conversations_tg ON conversations(user_id, tg_message_id)",
         "ALTER TABLE memory ADD COLUMN tier TEXT NOT NULL DEFAULT 'long'",
         "ALTER TABLE memory ADD COLUMN expires_at INTEGER",
         # v0.9.0: чаты, залипшие на четвёртом поколении, переезжают на пятое.
@@ -536,12 +539,56 @@ def list_all_users() -> list[dict]:
 
 # --- Conversations ---
 
-def save_message(user_id: int, role: str, content: str):
+def save_message(user_id: int, role: str, content: str, tg_message_id: int | None = None):
+    """Строка личного треда. tg_message_id — id сообщения Telegram, только у реплики пользователя (правка сообщения, v2.26.0)."""
     conn = get_conn()
-    conn.execute("INSERT INTO conversations (user_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
-                 (user_id, role, content, int(time.time())))
+    conn.execute("INSERT INTO conversations (user_id, role, content, timestamp, tg_message_id) VALUES (?, ?, ?, ?, ?)",
+                 (user_id, role, content, int(time.time()), tg_message_id))
     conn.commit()
     conn.close()
+
+
+def get_private_user_row(user_id: int, tg_message_id: int) -> str | None:
+    """Текст реплики пользователя в личном треде по id сообщения Telegram (None — строки нет: до v2.26.0 или не записывалась)."""
+    conn = get_conn()
+    row = conn.execute("SELECT content FROM conversations WHERE user_id = ? AND role = 'user' AND tg_message_id = ? "
+                       "ORDER BY id DESC LIMIT 1", (user_id, tg_message_id)).fetchone()
+    conn.close()
+    return row[0] if row else None
+
+
+def edit_private_message(user_id: int, tg_message_id: int, content: str) -> bool:
+    """Заменить текст реплики пользователя (правка сообщения, v2.26.0). True — строка найдена."""
+    conn = get_conn()
+    cur = conn.execute("UPDATE conversations SET content = ? WHERE id = ("
+                       "SELECT id FROM conversations WHERE user_id = ? AND role = 'user' AND tg_message_id = ? "
+                       "ORDER BY id DESC LIMIT 1)", (content, user_id, tg_message_id))
+    conn.commit()
+    changed = cur.rowcount > 0
+    conn.close()
+    return changed
+
+
+def get_group_human_row(chat_id: int, tg_message_id: int) -> str | None:
+    """Текст строки человека (is_bot=0) в транскрипте группы по id сообщения Telegram; None — строки нет."""
+    conn = get_conn()
+    row = conn.execute("SELECT content FROM group_messages WHERE chat_id = ? AND tg_message_id = ? AND is_bot = 0 "
+                       "ORDER BY id DESC LIMIT 1", (chat_id, tg_message_id)).fetchone()
+    conn.close()
+    return row[0] if row else None
+
+
+def edit_group_message(chat_id: int, tg_message_id: int, content: str) -> bool:
+    """Заменить текст строки человека в транскрипте группы (правка сообщения, v2.26.0). Ищет по (chat_id, tg_message_id),
+    строки бота и других чатов не трогает; hidden не меняет (скрытая остаётся скрытой). True — строка найдена."""
+    conn = get_conn()
+    cur = conn.execute("UPDATE group_messages SET content = ? WHERE id = ("
+                       "SELECT id FROM group_messages WHERE chat_id = ? AND tg_message_id = ? AND is_bot = 0 "
+                       "ORDER BY id DESC LIMIT 1)", (content, chat_id, tg_message_id))
+    conn.commit()
+    changed = cur.rowcount > 0
+    conn.close()
+    return changed
 
 
 def get_conversation(user_id: int, limit: int = 40) -> list[dict]:

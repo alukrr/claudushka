@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stand_tester as st  # noqa: E402
 
-CONF = {"TESTER_BOT": "@stand_bot", "TESTER_GROUP": "-1001", "TESTER_GROUP_1": "-1002", "TESTER_B_ID": "2", "TESTER_GAP": "0", "TESTER_SETTLE": "4", "TESTER_TIMEOUT": "30"}
+CONF = {"TESTER_BOT": "@stand_bot", "TESTER_GROUP": "-1001", "TESTER_GROUP_1": "-1002", "TESTER_GROUP_2": "-1003", "TESTER_B_ID": "2", "TESTER_GAP": "0", "TESTER_SETTLE": "4", "TESTER_TIMEOUT": "30"}
 
 
 # --------------------------------------------------------------------------- разбор
@@ -140,6 +140,12 @@ class FakeClient:
             return next((m for m in visible if m.id == ids), None)
         return sorted((m for m in visible if m.id > min_id), key=lambda m: -m.id)[:limit]
 
+    async def edit_message(self, ent, mid, text, link_preview=True):
+        self.edits = getattr(self, "edits", []) + [(mid, text)]
+
+    async def forward_messages(self, to, mid, from_peer=None):
+        self.forwards = getattr(self, "forwards", []) + [(to, mid, from_peer)]
+
     async def disconnect(self):
         pass
 
@@ -159,8 +165,8 @@ def make_runner(monkeypatch, script):
         r.clients[who] = fc
         return fc
 
-    async def entity(who):
-        return "chat"
+    async def entity(who, target=None):
+        return target or "chat"
 
     r.client, r.entity = client, entity
     return r, fc, clock, lines
@@ -285,6 +291,35 @@ def test_parse_react_and_see():
     for bad in ("a react: 😁", "a react: x 😁", "a react: 2", "a see: x", "a see: 1 2", "a react:"):
         with pytest.raises(st.ScenarioError):
             st.parse_scenario(bad, CONF)
+
+
+def test_parse_edit_and_forward():
+    a = st.parse_scenario("a! edit: 2 новый\\nтекст\nb forward: 3\na forward: 1 -> -100123", CONF)
+    assert [(x.kind, x.who, x.arg, x.wait) for x in a] == [
+        ("edit", "a", "2 новый\nтекст", False), ("forward", "b", "3", True), ("forward", "a", "1 -> -100123", True)]
+    for bad in ("a edit: текст", "a edit: 2", "a edit:", "a forward: x", "a forward: 1 ->", "a forward:"):
+        with pytest.raises(st.ScenarioError):
+            st.parse_scenario(bad, CONF)
+
+
+def test_run_edit_own_message_and_forward(monkeypatch):
+    r, fc, clock, lines = make_runner(monkeypatch, [[], [], []])
+    steps = st.parse_scenario("a!: раз\nb!: два\na! edit: 1 исправлено\na! forward: 1\na! forward: 2 -> -100777", CONF)
+
+    async def go():
+        for s in steps:
+            await r.do(s)
+    run(go())
+    own = [m for m in fc.msgs if m.out]
+    assert fc.edits == [(own[-1].id, "исправлено")]
+    assert [(f[0], f[1]) for f in fc.forwards] == [("chat", fc.msgs[-1].id), ("-100777", fc.msgs[-2].id)]
+    assert not any("исправлено" in ln and "→" in ln for ln in lines)   # текст правки в лог не уходит, только длина
+
+
+def test_edit_without_own_message_stops(monkeypatch):
+    r, fc, clock, lines = make_runner(monkeypatch, [])
+    with pytest.raises(st.ScenarioError):
+        run(r.do(st.parse_scenario("a! edit: 1 текст", CONF)[0]))
 
 
 def _rename_runner(monkeypatch, fail_on=None):

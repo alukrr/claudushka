@@ -1,4 +1,4 @@
-# ТЗ: отредактированные и пересланные сообщения (issue — завести)
+# ТЗ: отредактированные и пересланные сообщения (issue #8)
 
 Ветка `feat/edits-forwards`. Перед работой прочитай `docs/claude/group-chat.md` (транскрипт, «Реакции» — там `tg_message_id`),
 `docs/claude/memory.md` (групповое и личное извлечение, `/memory_backfill`), `docs/claude/profile.md` (`profile_updates`),
