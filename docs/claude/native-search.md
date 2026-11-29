@@ -24,7 +24,9 @@
   запись/чтение кэша, если API их вернул) и по строке `kind=search`, `model=claude`, `label=claude_search`, `CLAUDE_SEARCH_PRICE` = $0.010 на каждый
   `server_tool_use.web_search_requests`. По замеру ≈ $0.02 за ответ (против ≈ $0.001 + неизвестная цена поиска у GPT) — пользователь платит больше.
 - **Логи:** статус и тип ошибки, не тело и не ключ.
-- Тесты — `scripts/test_claude_search.py`. Не проверено вживую в боте (только замер `bench_search.py`) — стенд перед продом.
+- Тесты — `scripts/test_claude_search.py`; сценарий стенда — `scripts/stand_scenarios/search-haiku.txt` (`tester run search-haiku`).
+  Стенд пройден 2026-11-29 (8/8): платная группа, `auto` → Haiku, ответ ~9 с от `should_search` до выжимки, строка 🔗 с тремя доменами;
+  `usage_log`: `claude_search` 19.3k вход / 1.7k выход = $0.0028 + 2 поиска × $0.01, `billed=1`; после `/searchmode gpt` — `gpt_search`.
 
 ## Сравнение провайдеров (2026-11, issue #27)
 
