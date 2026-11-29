@@ -171,3 +171,11 @@ GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как после�
 дедупа с `MODELS`. `scripts/test_fallback_chain.py` (v2.21.0): таблица `fallback_chain` (без ключа Google, `FALLBACK_ENABLED=0`, `max_hops`), `should_fallback`
 по поставщикам и `next_model`, `fallback_reason`, обход на замоканном `_messages_create` (один и два перехода, все три упали, окна звеньев, `max_hops=1`),
 ОДИНАКОВОЕ поведение async и sync на десяти сценариях, лестница ретраев, потолок запросов с safety-повтором, алерты и кулдаун по причине. Запуск: `TELEGRAM_BOT_TOKEN=x ANTHROPIC_API_KEY=x python -m pytest scripts -q`.
+
+## Ответ Google на потолок расходов (2026-11-29, issue #10)
+
+Месячный потолок расходов проекта Google (spend cap, ai.studio/spend) исчерпан — это НЕ конец денег на счёте. Ответ: HTTP **429**,
+`status: "RESOURCE_EXHAUSTED"`, текст «Your project has exceeded its monthly spending cap. Please go to AI Studio at
+https://ai.studio/spend to manage your project spend cap…», заголовка `Retry-After` нет. Для бота это обычный 429 Google → причина «Google: …»,
+фолбэк на пул включается, `GOOGLE_KEY_BILLING_MARKERS` править не нужно. Ответ на КОНЕЦ предоплаты (#10) этим не закрыт: если Google ответит иначе
+(не про потолок), сохранить статус и текст без ключа сюда и в #10.
