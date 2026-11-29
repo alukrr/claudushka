@@ -11,10 +11,25 @@ a read: 4
 expect: Память о .*id ${TESTER_B_ID}.* в чате
 expect_not: ничего не помню
 
+# формы из лички: память в группе; личная (там у b может быть профиль) и /memory_full
+a: /memory ${TESTER_GROUP} ${TESTER_B_ID}
+expect: Память о .*id ${TESTER_B_ID}.* в чате
+a: /memory 0 ${TESTER_B_ID}
+expect: Память о .*id ${TESTER_B_ID}\) в личке
+a: /memory_full private ${TESTER_B_ID}
+expect: Память о .*id ${TESTER_B_ID}\) в личке
+a: /memory ${TESTER_B_ID}
+expect: Память другого человека
+
 # реплай на сообщение бота. Реплай на ЧЕЛОВЕКА тестер не умеет (`reply` — только на бота): проверить руками или оставить юнит-тестам
+to group
 a reply: /memory
 expect: Это бот
 
 # контроль: b — не админ бота, аргумент молча игнорируется, ответ — СВОЯ память в чате
-b: /memory 1
+b: /memory ${TESTER_A_ID}
+expect: Я помню о тебе|Профиль|Пока ничего не помню
+expect_not: Отправила в личку|Память о
+b: /memory_full ${TESTER_A_ID}
+expect: Я помню о тебе|Профиль|Пока ничего не помню
 expect_not: Отправила в личку|Память о
