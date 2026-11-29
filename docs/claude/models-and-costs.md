@@ -81,7 +81,7 @@ Flash — в 7 раз дороже). На проде затрагивает 0 с
 free → Haiku, paid → `chat_models` или Sonnet (`PAID_DEFAULT_MODEL_KEY`). `db.get_chat_model_db(chat_id,
 default)` теперь отдаёт только сохранённый выбор, без своего дефолта.
 
-Пул `api.apitoken.sale` принимает эти строки — проверено живым запросом 29.07.2026
+Пул `router.apitoken.sale` принимает эти строки — проверено живым запросом 29.07.2026
 (плюс старые `claude-sonnet-4-6`, `claude-opus-4-8`, `claude-opus-4-7`). Цены — официальный
 прайс Anthropic, прокси даёт скидку сверху; **сверено 2026-09-19** по
 [models/overview](https://platform.claude.com/docs/en/about-claude/models/overview) и
@@ -162,7 +162,7 @@ effort не задаёт; forced `tool_choice` (`any`/`tool`) → 400 — в к�
 вызовы на Haiku — голые числа, но с `**aux_params()` (thinking выключен). Запас сам не стоит денег,
 длину видимого текста держит промпт + `trim_to_last_sentence`.
 
-**Fable 5 → Fable 5.1 (`claude-fable-5-1`) — сделано 2026-09-19.** Пул `api.apitoken.sale`
+**Fable 5 → Fable 5.1 (`claude-fable-5-1`) — сделано 2026-09-19.** Пул `router.apitoken.sale`
 подтверждён живым запросом (200 на `claude-fable-5-1`, `claude-sonnet-5` в той же
 проверке — тоже 200). `MODELS["fable"]` теперь на `claude-fable-5-1`, миграция
 `chat_models` — в `init_db()` (idempotent `UPDATE ... WHERE model='claude-fable-5'`),

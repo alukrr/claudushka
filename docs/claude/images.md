@@ -23,7 +23,7 @@ paid — выбор чата, нет строки → **banana** (`db.DEFAULT_IM
 
 Реестр `IMAGE_PROVIDERS` в bot.py, 4 ключа: `/banana` (Nano Banana 2, прямой Google API,
 `GEMINI_API_KEY`, `backend: "gemini"`) / `/gptimage` (**дефолт с 2026-09-19**, GPT Image 2,
-через пул `api.apitoken.sale`, `ANTHROPIC_API_KEY`, `backend: "pool"`) / `/flare` и
+через пул `router.apitoken.sale`, `ANTHROPIC_API_KEY`, `backend: "pool"`) / `/flare` и
 `/sunburst` (GPT Image 2.5 Flare/Sunburst, добавлены 2026-09-22, тоже `backend: "pool"`,
 см. подсекцию ниже) — решение Алексея: banana дороже, GPT-семейство дешевле (хоть и
 медленнее), по умолчанию платит более дешёвый канал. Явно выставленные строки (в любую
@@ -229,7 +229,7 @@ system-prompt).
   значения приходят из `IMAGE_PROVIDERS[key]` вызывающей стороной (`generate_image_with_error`,
   через `functools.partial`); все три "pool"-провайдера (GPT Image 2, Flare, Sunburst) идут
   через одну и ту же функцию — отличается только `model_id`.
-  **GPT Image 2 идёт через пул `api.apitoken.sale`** (`POOL_BASE_URL`,
+  **GPT Image 2 идёт через пул `router.apitoken.sale`** (`POOL_BASE_URL`,
   `POST {POOL_BASE_URL}/v1/images/generations`, `{"model": "gpt-image-2", "prompt": ...,
   "n": 1, "size": "1024x1024"}`, заголовок `Authorization: Bearer ANTHROPIC_API_KEY` —
   тот же ключ, что и Claude/аудио, НЕ отдельный OpenAI-ключ). Проверено живым запросом
@@ -272,7 +272,7 @@ system-prompt).
 
 ## GPT Image 2.5 Flare / Sunburst (`/flare` `/gpt25f` `/sunburst` `/gpt25s`, 2026-09-22)
 
-Два новых провайдера, тот же пул `api.apitoken.sale`, тот же эндпоинт
+Два новых провайдера, тот же пул `router.apitoken.sale`, тот же эндпоинт
 `{POOL_BASE_URL}/v1/images/generations`, тот же ключ/заголовок и формат ответа, что у
 GPT Image 2 — отличаются только `model_id`.
 

@@ -4,7 +4,7 @@
 
 **GPT Image 2.5 Flare + Sunburst как провайдеры картинок платного режима** (ветка `feat/gpt-image-25`)
 
-- Два новых провайдера картинок через тот же пул `api.apitoken.sale`, что и GPT Image 2 —
+- Два новых провайдера картинок через тот же пул `router.apitoken.sale`, что и GPT Image 2 —
   `openai/gpt-image-2.5-flare` и `openai/gpt-image-2.5-sunburst` (ID с префиксом `openai/`,
   в отличие от голого `gpt-image-2`). Команды `/flare` (алиас `/gpt25f`) и `/sunburst`
   (алиас `/gpt25s`), доступны только в платном режиме (как `/banana`). Цена — $0.02, как у

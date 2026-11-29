@@ -89,7 +89,7 @@ tavily = TavilyClient(api_key=TAVILY_API_KEY) if TAVILY_API_KEY else None
 # там ретраи наши, с «печатает…» между попытками (см. api_errors.call_with_retry).
 ANTHROPIC_SDK_RETRIES = 3
 # base_url явно, не полагаемся на неявное чтение ANTHROPIC_BASE_URL внутри SDK — весь
-# трафик молча уйдёт мимо пула api.apitoken.sale, если это поведение когда-нибудь
+# трафик молча уйдёт мимо пула router.apitoken.sale, если это поведение когда-нибудь
 # поменяется между мажорными версиями SDK (anthropic 1.7.0 проверено: `base_url=None`
 # внутри `__init__` эквивалентно `os.environ.get("ANTHROPIC_BASE_URL")` с фолбэком на
 # api.anthropic.com — то есть текущий вызов ничего не меняет по факту, но перестаёт
@@ -1738,7 +1738,7 @@ GEMINI_TIMEOUT = 60
 GEMINI_MAX_RETRIES = 1
 GEMINI_RETRY_DELAY = 2
 
-# GPT Image 2, добавлен 2026-09: идёт через пул api.apitoken.sale (POOL_BASE_URL,
+# GPT Image 2, добавлен 2026-09: идёт через пул router.apitoken.sale (POOL_BASE_URL,
 # заголовок Authorization: Bearer ANTHROPIC_API_KEY — тот же ключ, что и Claude/аудио),
 # а НЕ напрямую в OpenAI. Проверено живым запросом с сервера 07.09.2026: POST
 # {POOL_BASE_URL}/v1/images/generations с {"model": "gpt-image-2", "prompt": ..., "n": 1,
@@ -1763,7 +1763,7 @@ GPT_IMAGE_RETRY_DELAY = 2
 #
 # backend — как звать провайдера в generate_image_with_error: "gemini" → _try_gemini_image
 # (прямой Google API, отдельный GEMINI_API_KEY), "pool" → _try_gpt_image(model_id, label)
-# (через пул api.apitoken.sale, тот же ключ, что и Claude). model_id — только у backend
+# (через пул router.apitoken.sale, тот же ключ, что и Claude). model_id — только у backend
 # "pool", это ID модели пула, а не отображаемое имя.
 #
 # GPT Image 2.5 Flare/Sunburst добавлены 2026-09-22: тот же пул и формат ответа, что у
@@ -1856,7 +1856,7 @@ def image_price_text(key: str) -> str:
 # парсинга, так себя ведёт сама модель. Не полагаться на транскрипт как на 100%
 # достоверный, особенно короткие/тихие войсы.
 #
-# С v0.11.9 транскрипция идёт через пул api.apitoken.sale (`router.apitoken.sale`,
+# С v0.11.9 транскрипция идёт через пул router.apitoken.sale (`POOL_BASE_URL`,
 # заголовок x-goog-api-key: ANTHROPIC_API_KEY — тот же ключ, что и Claude), а НЕ через
 # прямой Google API с отдельным GEMINI_API_KEY. Проверено живым запросом 06.09.2026 с
 # сервера: audio/wav inline_data на gemini-3.6-flash вернул 200 через пул (даже несмотря
@@ -1884,7 +1884,7 @@ GEMINI_AUDIO_DIRECT_MODEL = os.environ.get("GEMINI_AUDIO_DIRECT_MODEL", "").stri
 GEMINI_AUDIO_DIRECT_PRICES = {"gemini-3.1-flash-lite": {"in": 0.25, "audio_in": 0.50, "out": 1.50}}
 GEMINI_AUDIO_STICKY_SECONDS = FALLBACK_STICKY_SECONDS
 _audio_pool_down_until = 0.0   # monotonic; состояние провайдера, не чата — гонка между чатами безвредна (лишний вызов пула)
-# POOL_BASE_URL — общий пул api.apitoken.sale, не только для Gemini: с добавлением
+# POOL_BASE_URL — общий пул router.apitoken.sale, не только для Gemini: с добавлением
 # GPT Image 2 через него же идёт и OpenAI-совместимый /v1/images/generations.
 POOL_BASE_URL = "https://router.apitoken.sale"
 GEMINI_AUDIO_TRANSCRIPT_MAX_CHARS = 1500  # уходит в group_messages/историю — не раздувать контекст
@@ -2020,7 +2020,7 @@ def _audio_text_from_parts(parts: list) -> str:
 
 
 async def _transcribe_audio_gemini(audio_bytes: bytes, mime_type: str) -> str | None:
-    """Расшифровывает речь из голосового/видео через Gemini на пуле api.apitoken.sale
+    """Расшифровывает речь из голосового/видео через Gemini на пуле router.apitoken.sale
     (тот же ANTHROPIC_API_KEY, что и Claude — не GEMINI_API_KEY). None — при любой
     ошибке или отсутствии речи.
 
@@ -2112,7 +2112,7 @@ def _record_gemini_direct_audio_usage(meta: dict, model: str) -> None:
 
 
 async def _try_gpt_image(prompt: str, model_id: str, label: str) -> tuple[bytes | None, str | None, str | None]:
-    """Провайдер пула api.apitoken.sale (GPT Image 2 / GPT Image 2.5 Flare / Sunburst —
+    """Провайдер пула router.apitoken.sale (GPT Image 2 / GPT Image 2.5 Flare / Sunburst —
     все три идут через один и тот же эндпоинт и формат ответа, отличается только
     model_id). Сигнатура и семантика возврата — как у _try_gemini_image (image, error,
     provider_label), чтобы generate_image_with_error мог звать оба backend'а единообразно.
@@ -4277,58 +4277,6 @@ def build_group_messages(chat_id: int, reply_context: str = "", limit: int = GRO
         messages.append({"role": "user", "content": "(…)"})
 
     return messages
-
-
-# --- Captcha handler ---
-
-async def handle_captcha(update: Update, user: dict) -> bool:
-    if not CAPTCHA_ENABLED:
-        return False
-    if not needs_captcha(user):
-        return False
-
-    user_id = user["telegram_id"]
-    uid = str(user_id)
-
-    state = captcha_state.get(uid)
-    if state and state.get("banned_until", 0) > time.time():
-        remaining = int(state["banned_until"] - time.time())
-        mins = remaining // 60 + 1
-        await update.message.reply_text(f"Слишком много неправильных ответов. Попробуй через {mins} мин.")
-        return True
-
-    user_text = update.message.text
-    if not user_text:
-        return True
-
-    if uid in captcha_state and "question" in captcha_state[uid]:
-        question = captcha_state[uid]["question"]
-        attempts = captcha_state[uid].get("attempts", 0) + 1
-        captcha_state[uid]["attempts"] = attempts
-
-        if await call_claude_aux(check_captcha_answer, question, user_text, label="captcha_check"):
-            db.set_verified(user_id, True)
-            captcha_state.pop(uid, None)
-            await update.message.reply_text("Добро пожаловать! Теперь можешь общаться со мной свободно.")
-            return True
-        else:
-            if attempts >= MAX_CAPTCHA_ATTEMPTS:
-                captcha_state[uid] = {"banned_until": time.time() + BAN_DURATION}
-                await update.message.reply_text("Неправильно. Слишком много попыток. Попробуй через час.")
-                return True
-            remaining = MAX_CAPTCHA_ATTEMPTS - attempts
-            await update.message.reply_text(f"Неправильно. Осталось попыток: {remaining}\n\nВопрос: {question}")
-            return True
-    else:
-        try:
-            question = await call_claude_aux(generate_captcha_question, user_text, label="captcha_gen")
-            captcha_state[uid] = {"question": question, "attempts": 0}
-            await update.message.reply_text(
-                f"Привет! Для начала ответь на вопрос, чтобы я убедился что ты человек:\n\n{question}"
-            )
-        except Exception as e:
-            logger.error(f"Captcha generation error: {e}")
-        return True
 
 
 # --- Daily review ---
