@@ -1,0 +1,18 @@
+# Поиск платного режима через Claude Haiku 5.5 (feat/haiku-search, docs/claude/native-search.md → «Поиск Claude Haiku 5.5»).
+# Нужно: TESTER_GROUP платная (баланс > 0), на стенде CLAUDE_API_KEY. Тратит ≈ $0.05 (Haiku + 2–3 поиска, GPT для контроля).
+# После прогона сверить в БД стенда: usage_log label='claude_search' (kind llm и search/claude) и label='gpt_search' после /searchmode gpt.
+to group
+timeout 120
+a: /searchmode auto
+expect: поиск — auto
+expect: сейчас: Claude Haiku
+a: ${TESTER_BOT} какой сегодня официальный курс евро к доллару по ЕЦБ? Коротко, с датой.
+expect: 🔗
+expect_not: Traceback|Exception
+a: /searchmode gpt
+expect: сейчас: GPT
+a: ${TESTER_BOT} какая погода завтра в Берлине? Коротко.
+expect: .{10,}
+expect_not: Traceback|Exception
+a: /searchmode auto
+expect: сейчас: Claude Haiku
