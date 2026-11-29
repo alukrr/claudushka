@@ -49,7 +49,7 @@
 - Prompt caching (`build_system`, `service_block`, `mark_cache_tail`, `pick_history_window`,
   `PROMPT_CACHE`, `HISTORY_STEP`, `CACHE_TTL_PERSONA`) — `docs/claude/prompt-cache.md`
 - Поиск (`sources_line`, провайдеры gpt/tavily, `/searchmode`, `chat_search_mode`, `search_provider_for`, `_gpt_web_search`, `SEARCH_PROVIDER_FREE`, `SEARCH_GPT_*`;
-  нативный web_search Anthropic удалён 2026-10-28, файл — история) — `docs/claude/native-search.md`
+  нативный web_search Anthropic удалён 2026-10-28, файл — история) — `docs/claude/native-search.md`; ТЗ «сравнение провайдеров поиска: GPT, Tavily, Google grounding, Claude API» (`scripts/bench_search.py`, замер без правки бота; issue #27, не сделано) — `docs/claude/tz-search-bench.md`
 - Деньги и доступ (`usage_log`, `chat_credits`, баланс, тарифы paid/free, `usage_ctx`,
   `_record_usage`, `gate_update`, `/cost`, `/topup`, `/verify /unverify /ban /unban`,
   лимиты непроверенных, стартовый бонус, `/fable`-подтверждение; пополнение звёздами Telegram — `/pay` `/terms` `/paysupport` `/refund`,
