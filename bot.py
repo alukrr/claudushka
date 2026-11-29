@@ -171,7 +171,7 @@ REACTION_DRAW = ReactionEmoji.WRITING_HAND.value    # ✍
 # Google Search (grounding Gemini) НЕ используем: условия Google запрещают пересказ результата (ТЗ, 1.4).
 # SEARCH_PROVIDER_FREE — провайдер бесплатного режима (там ручного выбора нет): tavily | gpt, дефолт tavily, пока не
 # замерена цена вызова поиска GPT. В платном чате провайдер решает режим /searchmode (chat_search_mode).
-SEARCH_MODES = ("auto", "gpt", "tavily")
+SEARCH_MODES = ("auto", "haiku", "gpt", "tavily")
 SEARCH_PROVIDER_FREE = os.environ.get("SEARCH_PROVIDER_FREE", "tavily").strip().lower()
 if SEARCH_PROVIDER_FREE not in ("tavily", "gpt"):
     SEARCH_PROVIDER_FREE = "tavily"
@@ -185,6 +185,20 @@ SEARCH_GPT_MAX_SOURCES = 5
 # $ за один поиск GPT через пул. НЕ ИЗВЕСТНО (OpenAI: «Search actions incur a tool call cost», без цифры) —
 # замерить по балансу пула, как цену нативного поиска 2026-10-10. Пока 0.0: токены считаются отдельно (gpt_search).
 GPT_SEARCH_PRICE = 0.0
+# haiku — поиск Claude Haiku 5.5 НАПРЯМУЮ в Claude API (НЕ пул: пул Claude не отдаёт с 2026-10-28), ключ CLAUDE_API_KEY,
+# серверный инструмент web_search. Решение Алексея 2026-11-29 по замеру #27 (docs/claude/native-search.md → «Сравнение
+# провайдеров»): в платном режиме auto = haiku. Без ключа auto = gpt, как раньше. Сбой haiku → gpt → Tavily.
+# base_url ЯВНО: ANTHROPIC_BASE_URL контейнера указывает на пул — без него запрос ушёл бы в пул чужим ключом.
+CLAUDE_API_KEY = os.environ.get("CLAUDE_API_KEY", "").strip()
+CLAUDE_API_BASE_URL = "https://api.anthropic.com"
+SEARCH_HAIKU_MODEL = "claude-haiku-5-5"              # цена — LEGACY_PRICES (лист $0.10/$0.50)
+SEARCH_HAIKU_TOOL = {"type": "web_search_20250305", "name": "web_search", "max_uses": 3}   # тот, что в замере
+SEARCH_HAIKU_TIMEOUT = 40.0          # в замере медиана 6.8 с, максимум 13 с
+SEARCH_HAIKU_MAX_TOKENS = 1500
+SEARCH_HAIKU_MAX_TURNS = 3           # pause_turn → продолжаем не больше стольких раз
+CLAUDE_SEARCH_PRICE = 0.010          # $ за один поиск Claude API ($10 / 1000, сверено 2026-11-29)
+claude_search_client = (anthropic.Anthropic(api_key=CLAUDE_API_KEY, base_url=CLAUDE_API_BASE_URL, max_retries=1,
+                                            timeout=SEARCH_HAIKU_TIMEOUT) if CLAUDE_API_KEY else None)
 
 # --- Prompt caching (ТЗ feat/prompt-cache, docs/claude/prompt-cache.md) ---
 # PROMPT_CACHE=0 — откат без правки кода: system снова одной строкой без cache_control,
@@ -1596,22 +1610,127 @@ async def _gpt_web_search(query: str) -> tuple[str, list[tuple[str, str]]] | Non
     return _clean_urls_in_text(text)[:SEARCH_GPT_MAX_CHARS], sources
 
 
+SEARCH_HAIKU_PROMPT = ("Поисковый запрос: {query}\n\nСегодня {today} (Берлин). Найди в интернете актуальные факты и дай сжатую "
+                       "выжимку: цифры, даты событий, названия, без вступлений и без рассказа о том, как искала. "
+                       "Если найти не удалось или события не было — так и скажи. Отвечай на языке запроса.")
+
+
+def parse_claude_search(blocks: list) -> tuple[str, list[str], list[str]]:
+    """Блоки content ответа Claude с web_search (dict'ы, как model_dump) → (текст, url, коды ошибок поиска).
+    Текст — склейка ВСЕХ text-блоков без разделителя (цитаты рвут предложение на блоки). URL — сначала из citations
+    (то, на что модель сослалась), потом из выдачи web_search_tool_result. Ошибка поиска приходит НЕ исключением, а
+    блоком web_search_tool_result с content-объектом (error_code)."""
+    texts, cited, found, errors = [], [], [], []
+    for b in blocks:
+        kind = b.get("type")
+        if kind == "text":
+            texts.append(b.get("text") or "")
+            cited += [c.get("url") for c in b.get("citations") or [] if c.get("url")]
+        elif kind == "web_search_tool_result":
+            cont = b.get("content")
+            if isinstance(cont, list):
+                found += [x.get("url") for x in cont if x.get("url")]
+            elif isinstance(cont, dict):
+                errors.append(cont.get("error_code") or "error")
+    return "".join(texts).strip(), cited + found, errors
+
+
+def _claude_search_call(query: str) -> tuple[str, list[str], list[str]] | None:
+    """Синхронный вызов (зовётся через asyncio.to_thread): Haiku 5.5 + web_search, pause_turn → продолжение
+    (≤ SEARCH_HAIKU_MAX_TURNS). Каждая итерация — в usage_log (LLM-строка claude_search и по строке kind=search/claude
+    на каждый web_search_requests). Любая ошибка — None, вызывающий идёт дальше по цепочке."""
+    today = datetime.now(BERLIN_TZ).strftime("%Y-%m-%d")
+    messages = [{"role": "user", "content": SEARCH_HAIKU_PROMPT.format(query=query, today=today)}]
+    blocks: list = []
+    for _ in range(SEARCH_HAIKU_MAX_TURNS):
+        try:
+            resp = claude_search_client.messages.create(model=SEARCH_HAIKU_MODEL, max_tokens=SEARCH_HAIKU_MAX_TOKENS,
+                                                        tools=[SEARCH_HAIKU_TOOL], messages=messages)
+        except Exception as e:
+            # Статус и тип, не тело: в теле ошибки может быть эхо запроса.
+            logger.warning(f"claude_search: запрос не прошёл: {type(e).__name__} "
+                           f"status={getattr(e, 'status_code', None)}")
+            return None
+        try:
+            u = resp.usage
+            stu = getattr(u, "server_tool_use", None)
+            searches = (getattr(stu, "web_search_requests", 0) or 0) if stu else 0
+            inp, out = u.input_tokens or 0, u.output_tokens or 0
+            cw = getattr(u, "cache_creation_input_tokens", 0) or 0
+            cr = getattr(u, "cache_read_input_tokens", 0) or 0
+            _record_usage("llm", SEARCH_HAIKU_MODEL, "claude_search",
+                          calc_llm_cost(SEARCH_HAIKU_MODEL, inp, out, cache_write_5m=cw, cache_read=cr), inp, out, cw, cr)
+            for _ in range(searches):
+                _record_usage("search", "claude", "claude_search", CLAUDE_SEARCH_PRICE)
+            turn = [b.model_dump() for b in resp.content]
+        except Exception as e:
+            logger.warning(f"claude_search: неожиданная форма ответа: {type(e).__name__}: {e}")
+            return None
+        blocks += turn
+        if resp.stop_reason != "pause_turn":
+            break
+        messages = messages + [{"role": "assistant", "content": turn}]
+    return parse_claude_search(blocks)
+
+
+async def _claude_web_search(query: str) -> tuple[str, list[tuple[str, str]]] | None:
+    """Поиск Claude Haiku 5.5 через Claude API (не пул). Возвращает (выжимка, [(домен, url)]) как _gpt_web_search
+    или None (ключа нет / ошибка / пустой текст / все поиски с ошибкой)."""
+    if claude_search_client is None:
+        return None
+    got = await asyncio.to_thread(_claude_search_call, query)
+    if got is None:
+        return None
+    text, urls, errors = got
+    if errors:
+        logger.warning(f"claude_search: ошибки поиска {errors}")
+    if not text or (errors and not urls):
+        logger.warning(f"claude_search: пустой результат (текст {len(text)} знаков, url {len(urls)})")
+        return None
+    sources, seen = [], set()
+    for u in urls:
+        if u not in seen:
+            seen.add(u)
+            sources.append((urlparse(u).netloc.lower().removeprefix("www."), u))
+            if len(sources) == SEARCH_GPT_MAX_SOURCES:
+                break
+    return text[:SEARCH_GPT_MAX_CHARS], sources
+
+
 def search_provider_for(chat_id: int, model_id: str) -> str:
-    """'gpt' | 'tavily' — откуда берёт данные поиска ЭТОТ чат. free: SEARCH_PROVIDER_FREE (ручного выбора нет).
-    paid: режим /searchmode; auto = gpt. model_id оставлен в сигнатуре: провайдер поиска больше не зависит от модели
-    чата (нативного поиска у моделей пула нет), но все вызывающие передают модель."""
+    """'haiku' | 'gpt' | 'tavily' — откуда берёт данные поиска ЭТОТ чат. free: SEARCH_PROVIDER_FREE (ручного выбора нет).
+    paid: режим /searchmode; auto = haiku (есть CLAUDE_API_KEY) или gpt; haiku без ключа — gpt. model_id оставлен в
+    сигнатуре: провайдер поиска не зависит от модели чата, но все вызывающие передают модель."""
     if chat_tier(chat_id) == "free":
         return SEARCH_PROVIDER_FREE
     mode = db.get_chat_search_mode_db(chat_id)
+    if mode in ("auto", "haiku"):
+        return "haiku" if claude_search_client is not None else "gpt"
     return mode if mode in ("gpt", "tavily") else "gpt"
+
+
+# Кого звать после сбоя провайдера (Tavily — последним, его зовёт вызывающий). Один провайдер второй раз не зовём.
+SEARCH_CHAIN = {"haiku": ("haiku", "gpt"), "gpt": ("gpt",)}
+_SEARCH_FN = {"haiku": lambda q: _claude_web_search(q), "gpt": lambda q: _gpt_web_search(q)}
+
+
+async def provider_search(provider: str, query: str) -> tuple[str, list[tuple[str, str]]] | None:
+    """Цепочка провайдера (SEARCH_CHAIN): первый непустой результат. None — пусть вызывающий идёт на Tavily."""
+    for i, p in enumerate(SEARCH_CHAIN.get(provider, ())):
+        if i:
+            logger.warning(f"поиск {SEARCH_CHAIN[provider][i - 1]} не дал результата — пробую {p} ({query!r})")
+        found = await _SEARCH_FN[p](query)
+        if found:
+            return found
+    return None
 
 
 async def search_with_provider(update, user_id: int, chat_id: int, is_group: bool, user_text: str,
                                reply_context: str, provider: str) -> tuple[str, str, list]:
-    """should_search → провайдер поиска (gpt | tavily; всё прочее — tavily). Возвращает (запрос, результаты,
-    источники); источники — [(подпись, url)] только у gpt. gpt вернул None → Tavily как запасной (с пометкой в логе),
-    если он настроен; второй раз тот же провайдер не зовём — иначе платим дважды."""
-    if provider != "gpt":
+    """should_search → провайдер поиска (haiku | gpt | tavily; всё прочее — tavily). Возвращает (запрос, результаты,
+    источники); источники — [(подпись, url)] только у haiku/gpt. Цепочка provider_search (haiku → gpt) пуста → Tavily
+    как запасной (с пометкой в логе), если он настроен; второй раз тот же провайдер не зовём — иначе платим дважды."""
+    if provider not in SEARCH_CHAIN:
         sq, sr = await _tavily_search(update, user_id, chat_id, is_group, user_text, reply_context)
         return sq, sr, []
     if not _search_allowed(user_id, chat_id, is_group):
@@ -1620,13 +1739,13 @@ async def search_with_provider(update, user_id: int, chat_id: int, is_group: boo
     if not search_query:
         return "", "", []
     react(update.message, REACTION_SEARCH)
-    found = await _gpt_web_search(search_query)
+    found = await provider_search(provider, search_query)
     if found:
         return search_query, found[0], found[1]
     if tavily:
-        logger.warning(f"gpt_search не дал результата, запасной провайдер — Tavily (запрос {search_query!r})")
+        logger.warning(f"поиск {provider} не дал результата, запасной провайдер — Tavily (запрос {search_query!r})")
         return search_query, await call_claude_aux(web_search, search_query, label="web_search") or "", []
-    logger.warning(f"gpt_search не дал результата, Tavily не настроен — отвечаю без поиска ({search_query!r})")
+    logger.warning(f"поиск {provider} не дал результата, Tavily не настроен — отвечаю без поиска ({search_query!r})")
     return "", "", []
 
 
@@ -7452,7 +7571,7 @@ async def cmd_lite(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _set_chat_model(update, context, "lite")
 
 
-SEARCH_PROVIDER_LABELS = {"gpt": "GPT", "tavily": "Tavily"}
+SEARCH_PROVIDER_LABELS = {"haiku": "Claude Haiku", "gpt": "GPT", "tavily": "Tavily"}
 
 
 def _search_status_line(chat_id: int) -> str:
@@ -7461,18 +7580,19 @@ def _search_status_line(chat_id: int) -> str:
     if chat_tier(chat_id) == "free":
         return f"Поиск: {actual} (бесплатный режим, выбор — после пополнения). /searchmode"
     mode = db.get_chat_search_mode_db(chat_id)
-    return f"Поиск: {mode} (сейчас: {actual}). /searchmode auto|gpt|tavily"
+    return f"Поиск: {mode} (сейчас: {actual}). /searchmode auto|haiku|gpt|tavily"
 
 
 SEARCHMODE_USAGE = (
-    "/searchmode auto|gpt|tavily\n"
-    "  auto — поиск GPT (при любой модели чата) · gpt — то же явно · tavily — Tavily.\n"
+    "/searchmode auto|haiku|gpt|tavily\n"
+    "  auto — поиск Claude Haiku (при любой модели чата) · haiku — то же явно · gpt — поиск GPT · tavily — Tavily.\n"
+    "  Если источник не ответил — следующий: Haiku → GPT → Tavily.\n"
     "  Решение «искать ли» везде за службой (should_search), режим выбирает только источник."
 )
 
 
 async def cmd_searchmode(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/searchmode [auto|gpt|tavily] [chat_id] — режим поиска чата (chat_search_mode). Без аргумента —
+    """/searchmode [auto|haiku|gpt|tavily] [chat_id] — режим поиска чата (chat_search_mode). Без аргумента —
     текущий режим и варианты. Кто переключает — can_change("search_mode"): любой в личке и в группе; чужой чат
     (chat_id) — только админ бота. В free ручного выбора нет (цена поиска GPT неизвестна) — действует
     SEARCH_PROVIDER_FREE; админ может записать выбор, он включится после пополнения."""
@@ -7793,7 +7913,7 @@ USER_HELP = """\
   /argon         — Gemini 4 Argon (платный режим, самая сильная; кэша промпта нет)
   /neon          — Gemini 4 Neon (платный режим, для кода и сложных рассуждений; кэша промпта нет)
   /argon_g /neon_g /flash_g /lite — те же Argon, Neon и Flash и Gemini 3.1 Flash-Lite напрямую у Google (платный режим; цены — в /models)
-  /searchmode    — откуда брать данные для поиска: auto|gpt|tavily (платный режим; без аргумента — текущий)
+  /searchmode    — откуда брать данные для поиска: auto|haiku|gpt|tavily (платный режим; без аргумента — текущий)
   /imagemodels   — какой провайдер картинок сейчас у чата
   /banana        — рисовать через Nano Banana 2.1 (платный режим)
   /bananapro     — рисовать через Nano Banana Pro (платный режим, 2K; в группе — админам чата и бота)
@@ -7857,7 +7977,7 @@ ADMIN_HELP = """\
   /haiku /sonnet /opus /fable больше нет (пул закрыл Claude) — отвечают подсказкой выбрать другую модель.
 
 Поиск (без аргумента — текущий режим чата; chat_id вторым аргументом — любой чат, только админу):
-  /searchmode [auto|gpt|tavily] [chat_id] — auto = поиск GPT при любой модели.
+  /searchmode [auto|haiku|gpt|tavily] [chat_id] — auto = поиск Claude Haiku (Claude API), без CLAUDE_API_KEY — GPT.
                            В бесплатном режиме выбора нет (SEARCH_PROVIDER_FREE)
 
 Провайдер картинок (без аргумента — текущий чат; с chat_id — любой, только админу):
@@ -8228,13 +8348,14 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
     try:
         results, search_sources = "", []
-        # /search: провайдер чата; claude (нативный поиск живёт только в диалоге) → Tavily, как раньше.
-        if search_provider_for(update.effective_chat.id, get_chat_model(update.effective_chat.id)) == "gpt":
-            found = await _gpt_web_search(query)
+        # /search: провайдер чата и его цепочка (haiku → gpt), пусто → Tavily.
+        provider = search_provider_for(update.effective_chat.id, get_chat_model(update.effective_chat.id))
+        if provider in SEARCH_CHAIN:
+            found = await provider_search(provider, query)
             if found:
                 results, search_sources = found
             elif tavily:
-                logger.warning(f"gpt_search не дал результата, запасной провайдер — Tavily (/search {query!r})")
+                logger.warning(f"поиск {provider} не дал результата, запасной провайдер — Tavily (/search {query!r})")
         if not results:
             results = await call_claude_aux(web_search, query, label="web_search")
     except BaseException:

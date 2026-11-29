@@ -1,8 +1,30 @@
 > **НЕ ДЕЙСТВУЕТ с 2026-10-28 (v2.0.0).** Нативный `web_search` Anthropic удалён вместе с моделями Claude: `call_dialog_native`,
 > `native_answer`, `NATIVE_SEARCH*`, `pause_turn`, режим `claude` в `/searchmode`, `_native_search_on` — в коде нет.
-> Действует только раздел «Провайдеры поиска» (`gpt` / `tavily`): `search_provider_for` → `auto` = `gpt` при любой модели
-> чата; free — `SEARCH_PROVIDER_FREE`; `chat_search_mode = 'claude'` мигрирован в `auto`. Реакция 👀 ставится в
+> Действуют раздел «Поиск Claude Haiku 5.5 (провайдер `haiku`)» ниже и раздел «Провайдеры поиска» (`gpt` / `tavily`): `search_provider_for` →
+> `auto` = `haiku` (есть `CLAUDE_API_KEY`) или `gpt`; free — `SEARCH_PROVIDER_FREE`; `chat_search_mode = 'claude'` мигрирован в `auto`. Реакция 👀 ставится в
 > `search_with_provider`, когда реально ищем (`should_search` сказал «да»). Остальной файл — история.
+
+## Поиск Claude Haiku 5.5 (провайдер `haiku`, решение Алексея 2026-11-29)
+По итогам замера ниже Алексей решил: платный режим ищет через Claude Haiku 5.5 (ветка `feat/haiku-search`).
+- **Где:** Claude API НАПРЯМУЮ (`claude_search_client`, `base_url=CLAUDE_API_BASE_URL` = `https://api.anthropic.com` ЯВНО — `ANTHROPIC_BASE_URL`
+  контейнера указывает на пул), ключ `CLAUDE_API_KEY` (Claude API Console, свой биллинг; не пул — пул Claude не отдаёт с 2026-10-28).
+  Это единственный вызов Claude в боте; модели чата и служебные вызовы по-прежнему только через пул.
+- **Режим:** `chat_search_mode` = `auto|haiku|gpt|tavily`. В paid `auto` и `haiku` → `haiku`, если клиент есть; без ключа — `gpt` (как раньше).
+  В free — без изменений (`SEARCH_PROVIDER_FREE`, Tavily). Режим назван `haiku`, не `claude`: значение `claude` в старых БД — наследие нативного
+  поиска, его однажды перевела в `auto` миграция `no_anthropic_models`.
+- **Цепочка:** `provider_search` по `SEARCH_CHAIN`: `haiku` → `gpt`; пусто → Tavily (в `search_with_provider` и `/search`). Один провайдер дважды не зовём.
+- **Вызов** (`_claude_search_call`, в потоке через `asyncio.to_thread`): `claude-haiku-5-5`, `tools=[web_search_20250305, max_uses=3]` (как в замере),
+  `max_tokens=1500`, таймаут 40 с, `max_retries=1`; промпт `SEARCH_HAIKU_PROMPT` — «выжимка: цифры, даты, названия; не нашла — так и скажи», дата
+  Берлина в тексте (это не system — system у вызова нет, кэш не нужен). `pause_turn` → повтор с assistant-контентом как есть, до `SEARCH_HAIKU_MAX_TURNS` (3).
+- **Разбор** (`parse_claude_search`, чистая функция): текст — склейка всех text-блоков без разделителя; URL — сначала `citations`, потом выдача
+  `web_search_tool_result`; ошибка поиска — блок с `error_code` (HTTP 200, не исключение). Результат None (идём дальше по цепочке): исключение
+  SDK, пустой текст, ошибки поиска без единого URL. Текст режется до `SEARCH_GPT_MAX_CHARS` (3000), источников ≤ `SEARCH_GPT_MAX_SOURCES` (5) —
+  выжимка идёт в `service_block`, как у GPT.
+- **Учёт:** на каждую итерацию — LLM-строка `claude_search` по `calc_llm_cost("claude-haiku-5-5", …)` (цена из `LEGACY_PRICES`, лист $0.10/$0.50;
+  запись/чтение кэша, если API их вернул) и по строке `kind=search`, `model=claude`, `label=claude_search`, `CLAUDE_SEARCH_PRICE` = $0.010 на каждый
+  `server_tool_use.web_search_requests`. По замеру ≈ $0.02 за ответ (против ≈ $0.001 + неизвестная цена поиска у GPT) — пользователь платит больше.
+- **Логи:** статус и тип ошибки, не тело и не ключ.
+- Тесты — `scripts/test_claude_search.py`. Не проверено вживую в боте (только замер `bench_search.py`) — стенд перед продом.
 
 ## Сравнение провайдеров (2026-11, issue #27)
 

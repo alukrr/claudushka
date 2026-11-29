@@ -48,8 +48,8 @@
   `docs/claude/tz-neon.md` (сделано, v2.18.0), чек-лист стенда — `docs/claude/staging-checklist-neon.md`
 - Prompt caching (`build_system`, `service_block`, `mark_cache_tail`, `pick_history_window`,
   `PROMPT_CACHE`, `HISTORY_STEP`, `CACHE_TTL_PERSONA`) — `docs/claude/prompt-cache.md`
-- Поиск (сравнение провайдеров 2026-11-29, issue #27: `scripts/bench_search.py`, раздел «Сравнение провайдеров» в `docs/claude/native-search.md`, ТЗ `docs/claude/tz-search-bench.md`; `sources_line`, провайдеры gpt/tavily, `/searchmode`, `chat_search_mode`, `search_provider_for`, `_gpt_web_search`, `SEARCH_PROVIDER_FREE`, `SEARCH_GPT_*`;
-  нативный web_search Anthropic удалён 2026-10-28, файл — история) — `docs/claude/native-search.md`; ТЗ «сравнение провайдеров поиска: GPT, Tavily, Google grounding, Claude API» (`scripts/bench_search.py`, замер без правки бота; issue #27, не сделано) — `docs/claude/tz-search-bench.md`
+- Поиск (платный режим на Claude Haiku 5.5 через Claude API — `_claude_web_search`, `parse_claude_search`, `provider_search`, `SEARCH_CHAIN`, `CLAUDE_API_KEY`, `SEARCH_HAIKU_*`, `CLAUDE_SEARCH_PRICE`, режим `haiku`, раздел «Поиск Claude Haiku 5.5» в `docs/claude/native-search.md`; сравнение провайдеров 2026-11-29, issue #27: `scripts/bench_search.py`, раздел «Сравнение провайдеров» в `docs/claude/native-search.md`, ТЗ `docs/claude/tz-search-bench.md`; `sources_line`, провайдеры gpt/tavily, `/searchmode`, `chat_search_mode`, `search_provider_for`, `_gpt_web_search`, `SEARCH_PROVIDER_FREE`, `SEARCH_GPT_*`;
+  нативный web_search Anthropic удалён 2026-10-28, файл — история) — `docs/claude/native-search.md`; ТЗ «сравнение провайдеров поиска: GPT, Tavily, Google grounding, Claude API» (`scripts/bench_search.py`, замер без правки бота; issue #27, замер сделан 2026-11-29) — `docs/claude/tz-search-bench.md`
 - Деньги и доступ (`usage_log`, `chat_credits`, баланс, тарифы paid/free, `usage_ctx`,
   `_record_usage`, `gate_update`, `/cost`, `/topup`, `/verify /unverify /ban /unban`,
   лимиты непроверенных, стартовый бонус, `/fable`-подтверждение; пополнение звёздами Telegram — `/pay` `/terms` `/paysupport` `/refund`,
@@ -160,9 +160,9 @@
   чата. Ключ режима в личке — `user_id`. `docs/claude/personas.md`.
 - Новая настройка чата — только через `SETTINGS`; права на неё — только `can_change`, не в хендлере (`docs/claude/settings.md`).
 - Модель чата — только `get_chat_model` (free → всегда Luna, `chat_models` в free не трогаем; paid → `chat_models` или Flash).
-  Режим поиска чата — `chat_search_mode` через `search_provider_for`, не читать напрямую. Параметры вызова под модель — только
+  Режим поиска чата — `chat_search_mode` через `search_provider_for`, не читать напрямую; поиск провайдера — только `provider_search` (цепочка `SEARCH_CHAIN` haiku → gpt, затем Tavily). Параметры вызова под модель — только
   `kwargs_for_model` (первый вызов и фолбэк). `docs/claude/models-and-costs.md`, `docs/claude/native-search.md`.
-- **С 2026-10-28 пул НЕ отдаёт модели Anthropic** (403 `model_blocked`): Claude в `MODELS` нет, новых вызовов на Claude не добавлять.
+- **С 2026-10-28 пул НЕ отдаёт модели Anthropic** (403 `model_blocked`): Claude в `MODELS` нет, новых вызовов на Claude не добавлять. Единственное исключение — поиск платного режима: Claude Haiku 5.5 НАПРЯМУЮ в Claude API (`CLAUDE_API_KEY`, `claude_search_client` с явным `base_url`, не пул; `_claude_web_search`, `docs/claude/native-search.md` → «Поиск Claude Haiku 5.5»).
   `MODELS` — Gemini (Flash, Argon, Neon) и GPT-6 Luna через `/v1/messages` (с 2026-11-14 Luna вместо убранной пулом Flash-Lite: free и ВСЕ
   служебные вызовы); фолбэк — цепочка ДО ДВУХ переходов (`FALLBACK_CHAINS`: Luna → Flash у Google → Flash пула; Flash → Flash у Google → Terra; Argon и Neon → та же у Google → Sol; GPT — только последним звеном, у Luna его нет;
   без `GEMINI_API_KEY` нативные звенья пропускаются), Gemini → Luna нет; других GPT-моделей чата нет. Голос — только Gemini (`gemini-3.8-flash` через пул; запасной путь — `gemini-3.1-flash-lite` напрямую у Google по `GEMINI_API_KEY`, метка `voice_fallback`, `docs/claude/media.md`; аудио у GPT в пуле не
