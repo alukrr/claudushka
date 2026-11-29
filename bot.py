@@ -73,6 +73,12 @@ ANTHROPIC_API_KEY = os.environ["ANTHROPIC_API_KEY"]
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 ADMIN_IDS = {592441, 63014107}
+# Только тестовый стенд: ещё админы бота через запятую (аккаунт тестера, docs/claude/staging.md → «Тестер стенда»). В боевом .env НЕ задавать.
+_EXTRA_ADMIN_IDS = {int(x) for x in os.environ.get("EXTRA_ADMIN_IDS", "").replace(" ", "").split(",") if x.isdecimal()}
+ADMIN_IDS |= _EXTRA_ADMIN_IDS
+if os.environ.get("EXTRA_ADMIN_IDS", "").strip():
+    # Переменная расширяет is_admin: случайное появление в проде должно быть видно. Только число — id в лог не пишем.
+    logging.getLogger(__name__).warning(f"EXTRA_ADMIN_IDS: {len(_EXTRA_ADMIN_IDS)} id")
 
 # ZoneInfo вместо жёсткого timezone(timedelta(hours=N)) — тот держит фиксированное
 # смещение круглый год и врёт на час при переходе CET/CEST (2026-09-19, b72e96e).
@@ -7954,6 +7960,8 @@ ADMIN_HELP = """\
   /cost <chat_id>          — детализация чата за 7 дней (модели, метки, дни), по неделям KW (12) и месяцам (12), оценка цены подписки
 
 Пользователи и чаты:
+  /memory <user_id>        — в группе (или ответом на сообщение человека): что я помню о нём в этом чате; ответ — тебе в личку
+  /memory <chat_id> <user_id> — в личке: его память в группе; /memory 0 <user_id> — личная
   /users                   — все пользователи
   /chats                   — группы и пользователи: проверка, бан, модель, баланс
 
@@ -8398,30 +8406,120 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE):
         unreact(update.message)
 
 
-async def _send_memory(update: Update, long_limit: int, medium_limit: int, header: str, label: str) -> None:
+def _memory_data(target_uid: int, ctx: str, chat_id: int | None, long_limit: int, medium_limit: int) -> tuple[dict, list[str]]:
+    """(проверенный профиль, факты) человека в одном контексте — то, что он сам увидел бы, вызвав /memory там.
+    ctx 'group' — этот чат (chat_id); 'private' — личка: личные факты плюс всё групповое про него, профиль личный."""
+    if ctx == "group":
+        facts = db.get_memory(target_uid, "group", chat_id, long_limit=long_limit, medium_limit=medium_limit)
+        return db.get_profile(target_uid, "group", chat_id), facts
+    facts = db.get_memory_for_private(target_uid, long_limit=long_limit, medium_limit=medium_limit)
+    return db.get_profile(target_uid, "private", 0), facts
+
+
+async def _reply_memory(reply, prof: dict, facts: list[str], header: str, empty: str) -> None:
+    """Профиль, затем факты — в `reply(text, **kw)`; `empty` — если нет ни того, ни другого."""
+    # Профиль — перед фактами и без сворачивания (он короткий, до 1200 знаков)
+    if prof:
+        lines = [f"{db.PROFILE_LABELS[f]}: {v}" for f, v in prof.items()]
+        await reply("Профиль (проверен):\n" + "\n".join(lines))
+    if facts:
+        # Даже с потолком список фактов — простыня, которая раньше валилась в чат
+        # целиком; сворачиваем тегом <blockquote expandable> (найдено 2026-08-31,
+        # "потестировал на себе, засрал чат").
+        body = "\n".join(f"• {f}" for f in facts)
+        await reply_expandable(reply, body, header=header)
+    elif not prof:
+        await reply(empty)
+
+
+# --- /memory админа бота: память другого человека (issue #28, docs/claude/memory.md → «Чужая память для админа бота») ---
+
+MEMORY_ADMIN_USAGE = ("Память другого человека (только админу бота):\n"
+                      "в группе: /memory <user_id> или /memory ответом на его сообщение;\n"
+                      "в личке: /memory <chat_id> <user_id>, личная память — /memory 0 <user_id> (или private).")
+MEMORY_ADMIN_BOT = "Это бот — о ботах я ничего не помню."
+MEMORY_ADMIN_SENT = "Отправила в личку."
+MEMORY_ADMIN_NO_PM = "Не могу написать тебе в личку: сначала напиши мне там /start."
+MEMORY_ADMIN_EMPTY = "О нём ничего не помню."
+
+
+def parse_memory_target(args: list, is_group: bool, message, bot_id: int) -> tuple:
+    """Чью память просит админ бота. -> ("own",) | ("usage",) | ("bot",) | ("other", user_id, "group"|"private", chat_id|None).
+    Только по user_id (аргумент или автор сообщения, на которое ответили) — по нику не ищем (инцидент 2026-09-28)."""
+    args = list(args or [])
+    if not args:
+        replied = message.reply_to_message if is_group else None
+        # В теме форума reply_to_message без настоящего ответа указывает на служебное «тема создана» — это не реплай.
+        if replied is None or getattr(replied, "forum_topic_created", None):
+            return ("own",)
+        author = replied.from_user
+        # sender_chat — анонимный админ или пост канала: from_user там подставной
+        if author is None or author.is_bot or getattr(replied, "sender_chat", None):
+            return ("bot",)
+        return ("other", author.id, "group", message.chat.id)
+    if len(args) != (1 if is_group else 2) or not re.fullmatch(r"[1-9][0-9]{0,17}", args[-1]):
+        return ("usage",)
+    uid = int(args[-1])
+    if uid == bot_id:
+        return ("bot",)
+    if is_group:
+        return ("other", uid, "group", message.chat.id)
+    if args[0] == "0" or args[0].lower() == "private":
+        return ("other", uid, "private", None)
+    if not re.fullmatch(r"-[1-9][0-9]{0,17}", args[0]):
+        return ("usage",)
+    return ("other", uid, "group", int(args[0]))
+
+
+def _memory_admin_header(uid: int, ctx: str, chat_id: int | None) -> str:
+    user = db.get_user(uid) or {}
+    name = (db.get_last_sender_name(chat_id, uid) if ctx == "group" else None) or user.get("full_name") or user.get("username")
+    who = f"{name} (id {uid})" if name else f"id {uid}"
+    where = f"в чате «{_chat_title(chat_id)}» ({chat_id})" if ctx == "group" else "в личке"
+    return f"Память о {who} {where}:"
+
+
+async def _send_other_memory(update: Update, context: ContextTypes.DEFAULT_TYPE, target: tuple,
+                             long_limit: int, medium_limit: int) -> None:
+    """Из группы — только в личку админу (в чате чужих фактов нет), из лички — в тот же чат."""
+    _, uid, ctx, chat_id = target
+    reply = update.effective_message.reply_text
+    is_group = update.effective_chat.type in ("group", "supergroup")
+    if is_group:
+        send = functools.partial(context.bot.send_message, update.effective_user.id)
+    else:
+        send = reply
+    prof, facts = _memory_data(uid, ctx, chat_id, long_limit, medium_limit)
+    try:
+        await send(_memory_admin_header(uid, ctx, chat_id))
+        await _reply_memory(send, prof, facts, "Факты:", MEMORY_ADMIN_EMPTY)
+    except (Forbidden, BadRequest) as e:
+        if not is_group or (isinstance(e, BadRequest) and "chat not found" not in str(e).lower()):
+            raise
+        await reply(MEMORY_ADMIN_NO_PM)
+        return
+    if is_group:
+        await reply(MEMORY_ADMIN_SENT)
+
+
+async def _send_memory(update: Update, context: ContextTypes.DEFAULT_TYPE, long_limit: int, medium_limit: int,
+                       header: str, label: str) -> None:
     try:
         is_group = update.effective_chat.type in ("group", "supergroup")
         uid = update.effective_user.id
-        if is_group:
-            facts = db.get_memory(uid, "group", update.effective_chat.id,
-                                   long_limit=long_limit, medium_limit=medium_limit)
-            prof = db.get_profile(uid, "group", update.effective_chat.id)
-        else:
-            facts = db.get_memory_for_private(uid, long_limit=long_limit, medium_limit=medium_limit)
-            prof = db.get_profile(uid, "private", 0)
-        reply = update.effective_message.reply_text
-        # Профиль — перед фактами и без сворачивания (он короткий, до 1200 знаков)
-        if prof:
-            lines = [f"{db.PROFILE_LABELS[f]}: {v}" for f, v in prof.items()]
-            await reply("Профиль (проверен):\n" + "\n".join(lines))
-        if facts:
-            # Даже с потолком список фактов — простыня, которая раньше валилась в чат
-            # целиком; сворачиваем тегом <blockquote expandable> (найдено 2026-08-31,
-            # "потестировал на себе, засрал чат").
-            body = "\n".join(f"• {f}" for f in facts)
-            await reply_expandable(reply, body, header=header)
-        elif not prof:
-            await reply("Пока ничего не помню. Поговорим — запомню!")
+        # Аргументы и реплай действуют только для админа бота; остальным — всегда своя память.
+        if is_admin(uid):
+            target = parse_memory_target(context.args, is_group, update.effective_message, context.bot.id)
+            if target[0] in ("usage", "bot"):
+                await update.effective_message.reply_text(MEMORY_ADMIN_USAGE if target[0] == "usage" else MEMORY_ADMIN_BOT)
+                return
+            if target[0] == "other":
+                await _send_other_memory(update, context, target, long_limit, medium_limit)
+                return
+        prof, facts = _memory_data(uid, "group" if is_group else "private", update.effective_chat.id if is_group else None,
+                                   long_limit, medium_limit)
+        await _reply_memory(update.effective_message.reply_text, prof, facts, header,
+                            "Пока ничего не помню. Поговорим — запомню!")
     except Exception as e:
         await api_errors.reply_api_error(
             update.effective_message.reply_text, e, context_label=label,
@@ -8429,8 +8527,8 @@ async def _send_memory(update: Update, long_limit: int, medium_limit: int, heade
 
 
 async def cmd_memory(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await _send_memory(update, db.MEMORY_LONG_DISPLAY, db.MEMORY_MEDIUM_DISPLAY,
-                        "Я помню о тебе:", "/memory")
+    await _send_memory(update, context, db.MEMORY_LONG_DISPLAY, db.MEMORY_MEDIUM_DISPLAY,
+                       "Я помню о тебе:", "/memory")
 
 
 async def cmd_memory_full(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -8438,8 +8536,8 @@ async def cmd_memory_full(update: Update, context: ContextTypes.DEFAULT_TYPE):
     почём зря (может уйти десятками сообщений на давнего активного участника, см.
     docs/claude/memory.md). Без потолка вообще — вся история, что накопилась."""
     UNBOUNDED = 10 ** 9
-    await _send_memory(update, UNBOUNDED, UNBOUNDED,
-                        "Я помню о тебе (полный список):", "/memory_full")
+    await _send_memory(update, context, UNBOUNDED, UNBOUNDED,
+                       "Я помню о тебе (полный список):", "/memory_full")
 
 
 FORGET_TEXT_GROUP = ("⚠️ СТОП. Сейчас я сотру всё, что помню о тебе в этом чате (фактов: {n}), и профиль. "
