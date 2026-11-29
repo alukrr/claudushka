@@ -287,18 +287,19 @@ def _gprice(google_list_price: float) -> float:
 
 
 MODELS = {
+    # Пул тарифицирует Gemini по официальному прайсу Google (страница пула apitoken.sale/docs#models, сверка 2026-11-29: Argon
+    # $2/$10, Neon $3/$15, Flash $0.75/$3.75, кэш 5%/10%, записи кэша нет), минус скидка пула — поэтому ступени Google те же.
     "argon":  {"id": "gemini-4-argon",            "label": "Gemini 4 Argon", "provider": "gemini",
-               "in": 2.0,  "out": 10.0, "cache_read_mult": 0.05,
+               "in": 2.0,  "out": 10.0, "price_steps": [("2026-12-01", 4.0, 20.0)], "cache_read_mult": 0.05,
                "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
                "thinking_headroom": 4000},
-    # Neon (2026-11-19): листовая цена пула $3/$15 — ЭМПИРИЧЕСКАЯ (каталог пула 1.20/6.00 = ×0.4 к прайсу Google 3/15, как у
-    # Argon 0.80/4.00 к 2/10); на странице пула Neon не найден — оценка Claude Code, не сверено со страницей пула; сверить, когда пул вернёт Gemini.
+    # Neon: $3/$15 — сверено со страницей пула 2026-11-29 (раньше была оценка).
     "neon":   {"id": "gemini-4-neon",             "label": "Gemini 4 Neon", "provider": "gemini",
                "in": 3.0,  "out": 15.0, "cache_read_mult": 0.05,
                "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
                "thinking_headroom": 4000},
     "flash":  {"id": "gemini-3.8-flash",          "label": "Gemini 3.8 Flash", "provider": "gemini",
-               "in": 0.75, "out": 3.75, "cache_read_mult": 0.1,
+               "in": 0.75, "out": 3.75, "price_steps": [("2027-01-01", 1.5, 7.5)], "cache_read_mult": 0.1,
                "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
                "thinking_headroom": 4000},
     # Luna — служебные вызовы и free (с 2026-11-14, вместо убранной пулом Flash-Lite). GPT через /v1/messages: кэш

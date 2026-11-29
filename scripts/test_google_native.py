@@ -234,3 +234,17 @@ def test_call_claude_native_then_fallback_to_pool(net, monkeypatch):
     assert api_errors.response_text(r) == "из пула" and len(calls) == 2
     assert pool[0]["model"] == "gemini-4-argon" and pool[0]["max_tokens"] == bot.out_tokens("gemini-4-argon", 1000)
     assert rec[0][1:3] == ("gemini-4-argon", "dialog_fallback")
+
+
+def test_pool_gemini_price_steps_follow_google():
+    """Пул тарифицирует Gemini по прайсу Google (сверка 2026-11-29) — ступени у пула те же, без наценки +10%."""
+    tz = bot.BERLIN_TZ
+    a, f = bot.MODELS["argon"], bot.MODELS["flash"]
+    assert bot.effective_price(a, datetime(2026, 11, 30, 23, 59, tzinfo=tz)) == pytest.approx((2.0, 10.0))
+    assert bot.effective_price(a, datetime(2026, 12, 1, tzinfo=tz)) == pytest.approx((4.0, 20.0))
+    assert bot.effective_price(f, datetime(2026, 12, 31, tzinfo=tz)) == pytest.approx((0.75, 3.75))
+    assert bot.effective_price(f, datetime(2027, 1, 1, tzinfo=tz)) == pytest.approx((1.5, 7.5))
+    for k in ("argon", "flash"):  # ступень пула = ступень нативной без наценки
+        (d1, i1, o1), = bot.MODELS[k]["price_steps"]
+        (d2, i2, o2), = bot.MODELS[k + "_g"]["price_steps"]
+        assert d1 == d2 and i2 == pytest.approx(bot._gprice(i1)) and o2 == pytest.approx(bot._gprice(o1))
