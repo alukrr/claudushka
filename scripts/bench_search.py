@@ -32,6 +32,7 @@ ap.add_argument("--runs", type=int, default=2)
 ap.add_argument("--lanes", default="gpt,tavily,google_flash,google_argon,claude_haiku,claude_sonnet")
 ap.add_argument("--only", type=int, default=0)
 ap.add_argument("--dry", action="store_true")
+ap.add_argument("--budget", type=float, default=6.0, help="стоп, если накопленная цена по листу превысила, $")
 ap.add_argument("--seed", type=int, default=2711)
 A = ap.parse_args()
 LANES = [l for l in A.lanes.split(",") if l]
@@ -256,6 +257,8 @@ for q in QUESTIONS:
             r["searched"] = (r.get("searches") or 0) > 0
             r["unique_urls"] = len(set(r.get("urls") or []))
             RECORDS.append(r)
+            if sum(x['cost'] for x in RECORDS) > A.budget:
+                print(f'БЮДЖЕТ ${A.budget} превышен — остановка'); raise SystemExit(3)
             print(f"Q{q['n']:<2} {lane:14} run{run} {r['time']:>5}s ${r['cost']:<8} поисков={r.get('searches')} источников={r['unique_urls']} "
                   f"дата={r['date_in_answer']} " + (f"ОШИБКА {r['err']}" if r.get("err") else f"«{short(text, 90)}»"), flush=True)
 
