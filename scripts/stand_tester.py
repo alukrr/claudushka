@@ -39,6 +39,7 @@
                               попадает строка «реакции: 😁×1 👍×2» или «реакции: нет»
     a edit: 2 новый текст   — поправить 2-е с конца СВОЁ сообщение (у фото/файла — подпись); обычно `a!` + `silent N` (бот на правку не отвечает)
     a forward: 3            — переслать 3-е с конца сообщение чата (любой отправитель) в тот же чат; `a forward: 3 -> ${TESTER_GROUP_2}` — в другой
+    a read: N               — прочитать тексты N последних сообщений чата (от старых к новым): в лог и в `expect:`/`expect_not:`
     sleep 5 / timeout 180 / settle 6
 
 Файлы сессий (data-tester/<имя>.session) — полный доступ к аккаунту: каталог 700, не в git, не в чат.
@@ -59,10 +60,11 @@ SCEN_DIR = Path(os.environ.get("TESTER_SCENARIOS", "/app/scenarios"))
 CONF_FILE = DATA_DIR / "tester.env"
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
 VAR_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
-ACT_RE = re.compile(r"^([a-z][a-z0-9_]{0,15})(!?)(?:\s+(reply|click|file|voice|rename|react|see|edit|forward))?\s*:\s?(.*)$")
+ACT_RE = re.compile(r"^([a-z][a-z0-9_]{0,15})(!?)(?:\s+(reply|click|file|voice|rename|react|see|read|edit|forward))?\s*:\s?(.*)$")
 REACT_RE = re.compile(r"^(bot\s+)?(\d{1,3})\s+(\S+)$")      # `a react: [bot] N эмодзи|-`
 SEE_RE = re.compile(r"^(bot\s+)?(\d{1,3})$")                  # `a see: [bot] N`
 EDIT_RE = re.compile(r"^(\d{1,3})\s+(\S.*)$", re.S)          # `a edit: N новый текст`
+READ_RE = re.compile(r"^[1-9]\d?$")                          # `a read: N`
 FORWARD_RE = re.compile(r"^(\d{1,3})(?:\s*->\s*(\S+))?$")    # `a forward: N [-> чат]`
 RENAME_MAX = 64                       # лимит Telegram на first_name
 
@@ -94,7 +96,7 @@ class ScenarioError(Exception):
 
 @dataclass
 class Step:
-    kind: str            # to | send | reply | click | file | voice | rename | react | see | edit | forward | expect | expect_not | silent | sleep | timeout | settle
+    kind: str            # to | send | reply | click | file | voice | rename | react | see | read | edit | forward | expect | expect_not | silent | sleep | timeout | settle
     line: int
     arg: str = ""
     who: str = ""
@@ -165,6 +167,8 @@ def parse_scenario(text: str, conf: dict, strict: bool = True) -> list[Step]:
                 body = body.replace("\\n", "\n")
             if verb == "see" and not SEE_RE.match(body.strip()):
                 raise ScenarioError(f"строка {n}: `see` ждёт «[bot] N», а не {body!r}")
+            if verb == "read" and not READ_RE.match(body.strip()):
+                raise ScenarioError(f"строка {n}: `read` ждёт число 1–99, а не {body!r}")
             if verb == "react" and not REACT_RE.match(body.strip()):
                 raise ScenarioError(f"строка {n}: `react` ждёт «[bot] N эмодзи|-», а не {body!r}")
             if verb == "edit":
@@ -306,6 +310,12 @@ class Runner:
         parts = [f"{getattr(r.reaction, 'emoticon', '?')}×{r.count}" for r in res]
         self.last_text = "реакции: " + (" ".join(parts) if parts else "нет")
         self.log(f"{st.who} 👁 сообщение №{n} с конца{' бота' if only_bot else ''} — {self.last_text}")
+
+    async def _read(self, st: Step, c, ent):
+        """`a read: N` — тексты N последних сообщений чата → `last_text` для expect (напр. что бот прислал в личку из группы)."""
+        msgs = await c.get_messages(ent, limit=int(st.arg))
+        self.last_text = "\n".join(m.message or "" for m in reversed(list(msgs)))
+        self.log(f"{st.who} 👁 последние {st.arg}:\n{self.last_text}")
 
     async def _edit_or_forward(self, st: Step, c, ent):
         """`a edit: N текст` — правит N-е с конца СВОЁ сообщение актёра в чате (подпись у медиа — тем же вызовом).
@@ -457,6 +467,9 @@ class Runner:
         await self._pace()
         if st.kind == "react":
             await self._react(st, c, ent)
+            return
+        if st.kind == "read":
+            await self._read(st, c, ent)
             return
         if st.kind == "see":
             await self._see(st, c, ent)

@@ -293,6 +293,21 @@ def test_parse_react_and_see():
             st.parse_scenario(bad, CONF)
 
 
+def test_read_collects_texts_for_expect(monkeypatch):
+    r, fc, clock, lines = make_runner(monkeypatch, [[(1, "заголовок", None), (2, "факты", None)]])
+    steps = st.parse_scenario("a: /memory 0 5\na read: 2\nexpect: заголовок\\s+факты", CONF)
+
+    async def go():
+        for s in steps:
+            await r.do(s)
+
+    run(go())
+    assert r.last_text == "заголовок\nфакты" and r.failed == 0
+    for bad in ("a read: x", "a read: 0", "a read: 100", "a read:"):
+        with pytest.raises(st.ScenarioError):
+            st.parse_scenario(bad, CONF)
+
+
 def test_parse_edit_and_forward():
     a = st.parse_scenario("a! edit: 2 новый\\nтекст\nb forward: 3\na forward: 1 -> -100123", CONF)
     assert [(x.kind, x.who, x.arg, x.wait) for x in a] == [
