@@ -34,8 +34,15 @@ RETRY_DELAYS = (2, 6, 15)
 
 # Не чаще одного письма админу про пустой баланс в полчаса: 2026-08-03 таких ошибок
 # прилетело 41 штука за два часа — без кулдауна это 41 сообщение в личку подряд.
+# Кулдаун раздельный по кошельку ("pool" / "google"): пустой пул не должен глушить пустую предоплату Google и наоборот.
 BALANCE_ALERT_COOLDOWN = 1800
-_last_balance_alert = 0.0
+_last_balance_alert: dict[str, float] = {}
+BALANCE_ALERT_TEXTS = {
+    "pool": "💸 Кончились деньги на apitoken.sale — 402 insufficient balance.\n"
+            "Запросы не проходят, бот отвечает отказом. Пополни баланс пула.",
+    "google": "💸 Кончилась предоплата Google AI Studio — HTTP 402.\n"
+              "Запросы к Google не проходят, бот ответил отказом. Пополни: ai.studio/projects.",
+}
 _admin_notifier = None
 
 
@@ -50,20 +57,16 @@ def set_admin_notifier(fn) -> None:
 
 
 async def _alert_admin_balance(exc: BaseException) -> None:
-    """Сказать админу, что кончились деньги. Пользователь этого сам не починит."""
-    global _last_balance_alert
+    """Сказать админу, что кончились деньги и ГДЕ (пул или Google). Пользователь этого сам не починит."""
     if _admin_notifier is None:
         return
+    source = "google" if is_google_native_error(exc) else "pool"
     now = time.monotonic()
-    if now - _last_balance_alert < BALANCE_ALERT_COOLDOWN:
+    if now - _last_balance_alert.get(source, -BALANCE_ALERT_COOLDOWN) < BALANCE_ALERT_COOLDOWN:
         return
-    _last_balance_alert = now
+    _last_balance_alert[source] = now
     try:
-        await _admin_notifier(
-            "💸 Кончились деньги на apitoken.sale — 402 insufficient balance.\n"
-            "Запросы не проходят, бот отвечает всем отказом. Пополни баланс.\n"
-            f"({str(exc)[:200]})"
-        )
+        await _admin_notifier(f"{BALANCE_ALERT_TEXTS[source]}\n({str(exc)[:200]})")
     except Exception as notify_exc:
         logger.error(f"не смогла уведомить админа о балансе: {notify_exc}")
 
@@ -109,7 +112,8 @@ def is_safety_block(exc: BaseException) -> bool:
 
 
 def is_insufficient_balance(exc: BaseException) -> bool:
-    """402 — на прокси кончились деньги или упёрлись в лимит трат по ключу.
+    """402 — кончились деньги: на прокси (или лимит трат по ключу) либо предоплата Google AI Studio.
+    Чей кошелёк — решает is_google_native_error.
 
     Своего класса в SDK нет (402 не входит в маппинг), прилетает голый APIStatusError,
     поэтому смотрим на status_code. Отличать важно: ретраить бессмысленно, а пользователю
@@ -197,7 +201,7 @@ def should_fallback(exc: BaseException, next_model: str | None = None) -> bool:
 
     Переключаем: 5xx/529, 429, обрыв/таймаут, ошибка посреди стрима, 404 (модель не знает пул),
     401/403/404 пула с признаками апстрима, 400 «модель выключена, бери другую» (MODEL_UNAVAILABLE_MARKERS);
-    Google напрямую: 401/403/429 ВСЕГДА (ключ/биллинг/квота Google; у пула свой ключ и кошелёк), 400 — если в тексте
+    Google напрямую: 401/402/403/429 ВСЕГДА (ключ/биллинг/предоплата/квота Google; у пула свой ключ и кошелёк), 400 — если в тексте
     GOOGLE_KEY_BILLING_MARKERS; 402 пула — только если `next_model` нативная (у Google свой кошелёк).
     НЕ переключаем: 402 пула при следующем звене на том же пуле (баланс общий), прочие 400/422 (баг запроса, в т.ч.
     prompt is too long — его лечит обрезка — и safety-блок), 401/403 пула без признаков (ключ)."""
@@ -205,7 +209,7 @@ def should_fallback(exc: BaseException, next_model: str | None = None) -> bool:
     if is_google_native_error(exc):
         if is_prompt_too_long(exc) or is_safety_block(exc):
             return False
-        if status in (401, 403, 429):
+        if status in (401, 402, 403, 429):      # раньше проверки баланса ниже: она — про кошелёк пула (инцидент 2026-12-01)
             return True
         if status in (400, 422):
             text = f"{exc} {getattr(exc, 'body', '')}".lower()
@@ -236,6 +240,8 @@ def fallback_reason(exc: BaseException, google: bool | None = None) -> tuple[str
         google = is_google_native_error(exc)
     if google:
         text = f"{exc} {getattr(exc, 'body', '')}".lower()
+        if status == 402:
+            return "google_balance", "Google: кончилась предоплата AI Studio (HTTP 402)"
         if status == 429:
             return "google_quota", f"Google: кончились деньги или квота (HTTP {status})"
         if status in (401, 403) or (status in (400, 422) and any(m in text for m in GOOGLE_KEY_BILLING_MARKERS)):
@@ -518,7 +524,8 @@ def log_api_error(exc: BaseException, *, context_label: str) -> None:
             exc_info=True,
         )
     elif is_insufficient_balance(exc):
-        logger.error(f"{where} ПОПОЛНИ БАЛАНС на прокси — запросы не проходят: {exc}", exc_info=True)
+        what = "ПРЕДОПЛАТУ Google AI Studio (ai.studio/projects)" if is_google_native_error(exc) else "БАЛАНС на прокси"
+        logger.error(f"{where} ПОПОЛНИ {what} — запросы не проходят: {exc}", exc_info=True)
     else:
         logger.error(f"{where} {type(exc).__name__}: {exc}", exc_info=True)
 

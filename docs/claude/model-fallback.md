@@ -39,6 +39,7 @@ GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как после�
   Flash → Terra, Argon/Neon → Sol (поведение прежних `FALLBACK_PAIRS_NO_GOOGLE`, которых больше нет). Нативная основная без ключа вообще не вызывается.
 - **Дневной обзор** (`DAILY_REVIEW_MODEL_ID` = Argon у Google) и **автодедуп** (`_DedupClientShim`, Flash пула) зовут `sync_create(..., max_hops=1)`:
   GPT в их цепочку не входит (решение Алексея: обзор от GPT «скучный»; слияние фактов GPT не поручаем). Лежат оба — ошибка, как раньше.
+  С v2.27.1 402 Google на основной Argon обзора переводит его на Argon пула (раньше — сразу ошибка).
   **Ручной `/review` — на полной цепочке (с GPT), это сознательное решение Алексея, не недосмотр: «ручной обзор просят явно, и ответ от GPT лучше ошибки»; автообзор 21:00 — без GPT.**
   `fallback=False` (пробы `_probe_model`, safety-скан) — цепочки нет вовсе. Голос, картинки, поиск, `whatsapp.py` — не затронуты.
 - Модель любого звена должна быть в `MODELS`/`LEGACY_PRICES` (иначе `usage_log` посчитает по цене дефолтной); при старте `check_fallback_models`
@@ -69,9 +70,10 @@ GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как после�
 ## Когда переключаемся — `api_errors.should_fallback(exc, next_model=None)`
 Повод зависит от того, КТО вернул ошибку и КУДА идём дальше.
 - **Ошибка Google напрямую** (тело `{"error": {"type": "google_native"}}`, его ставит `_google_status_error`, `api_errors.is_google_native_error`):
-  **401/403/429 — ВСЕГДА повод** (ключ, биллинг или квота Google; у пула свой ключ и кошелёк); **400/422 — повод, только если в тексте** есть признак
+  **401/402/403/429 — ВСЕГДА повод** (ключ, предоплата, биллинг или квота Google; у пула свой ключ и кошелёк; 402 — с v2.27.1,
+  проверяется ДО правила про 402 пула); **400/422 — повод, только если в тексте** есть признак
   `GOOGLE_KEY_BILLING_MARKERS` (`api key`, `billing`, `permission`); `prompt is too long` и safety-блок — нет; 5xx/таймаут/сеть — да (общее правило).
-- **402 пула (баланс)** — повод, только если `next_model` нативная (`google-direct/…`): у Google отдельный кошелёк. Следующее звено на том же
+- **402 пула (баланс)** — не путать с 402 Google выше — повод, только если `next_model` нативная (`google-direct/…`): у Google отдельный кошелёк. Следующее звено на том же
   пуле (Flash → Terra) — нет, баланс общий (`_alert_admin_balance`).
 - **Остальное — как раньше:** да — 5xx/529, 429, обрыв/таймаут, ошибка посреди стрима, 404, 401/403 пула с признаками апстрима (`UPSTREAM_MARKERS`),
   400/422 «модель выключена» (`is_model_unavailable`: «currently unavailable», «use another model»; повтора нет, сразу следующее звено и окно);
@@ -81,16 +83,16 @@ GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как после�
 - **Неверный ключ — проверено вживую 2026-11-25** (`generateContent`, `x-goog-api-key: xxx`): **HTTP 400**, `status: INVALID_ARGUMENT`, текст
   «API key not valid. Please pass a valid API key.», `details[0].reason = API_KEY_INVALID`. НЕ 401/403 — поэтому правило «Google 400 + `api key`».
 - **Запрос без ключа** — проверено: **HTTP 403** `PERMISSION_DENIED`, «Permission denied on the service.» (`reason = ACCESS_DENIED`).
-- **Нулевой prepay-баланс / выключенный биллинг / исчерпанная квота — НЕ проверено живьём** (проекта без денег нет). По документации Google и по
-  описаниям из практики: исчерпанные prepay-кредиты и квота отдаются как **429 `RESOURCE_EXHAUSTED`** (в тексте — про кредиты/квоту/биллинг), закрытый
-  биллинг — как 403/400 с «billing» в тексте. Все три варианта покрыты правилом выше (429/403 — всегда, 400 — по `billing`). Первая живая ошибка
-  должна быть сверена: статус и текст — в лог (`FALLBACK … причина=… HTTP …`), поправить `GOOGLE_KEY_BILLING_MARKERS`.
+- **Кончилась предоплата AI Studio — прод 2026-12-01:** **HTTP 402**, «Your prepayment credits are depleted … ai.studio/projects»
+  (не 429, как предполагали по документации; инцидент в `incidents.md`).
+- **Выключенный биллинг / исчерпанная квота — НЕ проверено живьём.** Ожидаются 429 `RESOURCE_EXHAUSTED` или 403/400 с «billing» в тексте —
+  покрыты правилом выше (429/403 — всегда, 400 — по `billing`).
 
 ## Алерты админам с причиной
 `_enter_fallback(model, fb_model, exc, label, tried)` — открывает липкое окно упавшего звена, пишет WARNING `FALLBACK a → b [label] причина=<ключ> …`,
-говорит админам (`notify_admins`) ПРИЧИНУ (`api_errors.fallback_reason`): «Google: кончились деньги или квота (HTTP 429)», «Google: ключ или биллинг
+говорит админам (`notify_admins`) ПРИЧИНУ (`api_errors.fallback_reason`): «Google: кончилась предоплата AI Studio (HTTP 402)», «Google: кончились деньги или квота (HTTP 429)», «Google: ключ или биллинг
 (HTTP 400/401/403)», «Google не отвечает (…)», «пул: кончился баланс (402)», «пул выключил модель (HTTP …)», «пул не отвечает (…)».
-**Кулдаун — по причине** (словарь `_last_fallback_alert`, ключи `google_quota`/`google_key`/`google_down`/`pool_balance`/`pool_model_off`/`pool_down`):
+**Кулдаун — по причине** (словарь `_last_fallback_alert`, ключи `google_balance`/`google_quota`/`google_key`/`google_down`/`pool_balance`/`pool_model_off`/`pool_down`):
 «Google без денег» не глушит «пул лежит». Алерт только при ОТКРЫТИИ окна (`newly`). **Фоновые метки** (`FALLBACK_QUIET_LABELS`,
 сейчас `activity_check` и `reaction_check` (v2.25.0, проверка «поставить реакцию?»)) — WARNING с пометкой «фоновый вызов: без окна и алерта», сам вызов уходит на следующее звено, но окно
 НЕ открывается и админу не пишем: единичный 429/529 пула на проверке активности переключал всю полосу Luna на час и будил админа
@@ -120,7 +122,7 @@ GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как после�
 Нативного поиска нет вообще (удалён). Поиск — `gpt` (`_gpt_web_search`, запасной Tavily), `docs/claude/native-search.md`.
 
 ## Открыто (проверить на стенде)
-- **Цепочка до двух переходов (v2.21.0):** что реально отдаёт Google при нулевом prepay-балансе (см. «Что Google отдаёт…»), время ответа при двух
+- **Цепочка до двух переходов (v2.21.0):** время ответа при двух
   переходах, качество/характер ответа GPT как последнего звена (`docs/claude/staging-checklist-fallback-chain.md`).
 - Приходят ли у GPT на `/v1/messages` `cache_read_input_tokens` в `usage` и считает ли `_track_response` их (п. 1.7 ТЗ).
 - Тарифицируется ли запись в кэш GPT (в `_GPT_MULTS` 1.25× по таблице пула; на `/v1/messages` не проверено).
@@ -177,5 +179,5 @@ GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как после�
 Месячный потолок расходов проекта Google (spend cap, ai.studio/spend) исчерпан — это НЕ конец денег на счёте. Ответ: HTTP **429**,
 `status: "RESOURCE_EXHAUSTED"`, текст «Your project has exceeded its monthly spending cap. Please go to AI Studio at
 https://ai.studio/spend to manage your project spend cap…», заголовка `Retry-After` нет. Для бота это обычный 429 Google → причина «Google: …»,
-фолбэк на пул включается, `GOOGLE_KEY_BILLING_MARKERS` править не нужно. Ответ на КОНЕЦ предоплаты (#10) этим не закрыт: если Google ответит иначе
+фолбэк на пул включается, `GOOGLE_KEY_BILLING_MARKERS` править не нужно. Конец предоплаты — другой ответ, HTTP 402 (см. «Что Google отдаёт…»). Если Google ответит иначе
 (не про потолок), сохранить статус и текст без ключа сюда и в #10.
