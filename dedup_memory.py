@@ -642,7 +642,8 @@ def apply_results(conn_rw, results: list[GroupResult]) -> ApplyReport:
     """Применение готовых результатов (без повторного вызова модели).
 
     Каждая группа — отдельная транзакция. Если хоть одной строки из row_ids уже нет
-    (бот удалил/просрочил после снимка) — группа пропускается целиком. Удаляем строго по id,
+    (бот удалил/просрочил после снимка) или её текст изменился (правка из мини-приложения) —
+    группа пропускается целиком. Удаляем строго по id,
     факты, добавленные ботом после снимка, не трогаются.
     """
     rep = ApplyReport()
@@ -660,6 +661,11 @@ def apply_results(conn_rw, results: list[GroupResult]) -> ApplyReport:
             if have != len(r.row_ids):
                 conn_rw.rollback()
                 rep.skipped.append((k, f"в БД осталось {have} из {len(r.row_ids)} строк снимка"))
+                continue
+            texts = [f for (f,) in conn_rw.execute(f"SELECT fact FROM memory WHERE id IN ({ph})", r.row_ids)]
+            if sorted(texts) != sorted(r.facts_before):
+                conn_rw.rollback()
+                rep.skipped.append((k, "факты изменены после снимка"))
                 continue
             now = int(time.time())
             # Срок слитых фактов = МИНИМУМ живых expires_at строк группы: слитый факт не живёт дольше

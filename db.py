@@ -783,6 +783,107 @@ def add_memory_facts(user_id: int, facts: list[str], context: str = "private", c
     conn.close()
 
 
+# --- Память по строкам: экран «Память» мини-приложения (issue #29, docs/claude/miniapp.md). В промпт эти функции ничего не отдают.
+
+MEMORY_FACT_MAX = 500       # символов в исправленном вручную факте (факт уходит в system-prompt)
+
+
+def _memory_scope(context: str, chat_id) -> tuple[str, tuple]:
+    """Условие области памяти: ('private', *) — личные строки (chat_id IS NULL), ('group', id) — этот чат. Остальное — ValueError."""
+    if context == "private":
+        return "context = 'private' AND chat_id IS NULL", ()
+    if context == "group" and chat_id:
+        return "context = 'group' AND chat_id = ?", (int(chat_id),)
+    raise ValueError(f"memory: неизвестная область {context!r}/{chat_id!r}")
+
+
+def list_memory_users(context: str, chat_id=None, limit: int = 1000) -> list[dict]:
+    """Люди, о которых в этой области есть живые факты или проверенный профиль: [{user_id, name, facts}], по имени.
+    Имя — последний ник в этом чате, иначе имя из users, иначе id."""
+    where, args = _memory_scope(context, chat_id)
+    cid = profile_chat_id(context, chat_id)
+    conn = get_conn()
+    try:
+        counts = {r["user_id"]: r["n"] for r in conn.execute(
+            f"SELECT user_id, COUNT(*) AS n FROM memory WHERE {where} AND (expires_at IS NULL OR expires_at > ?) GROUP BY user_id",
+            (*args, int(time.time())))}
+        for r in conn.execute("SELECT DISTINCT user_id FROM user_profile WHERE context = ? AND chat_id = ?", (context, cid)):
+            counts.setdefault(r["user_id"], 0)
+        out = [{"user_id": u, "name": _memory_user_name(conn, u, cid), "facts": n} for u, n in counts.items()]
+    finally:
+        conn.close()
+    out.sort(key=lambda p: (p["name"].lower(), p["user_id"]))
+    return out[:limit]
+
+
+def _memory_user_name(conn, user_id: int, chat_id: int) -> str:
+    row = None
+    if chat_id:
+        row = conn.execute("SELECT sender_name AS n FROM group_messages WHERE chat_id = ? AND user_id = ? AND sender_name IS NOT NULL "
+                           "ORDER BY id DESC LIMIT 1", (chat_id, user_id)).fetchone()
+    if not row:
+        row = conn.execute("SELECT COALESCE(full_name, username) AS n FROM users WHERE telegram_id = ?", (user_id,)).fetchone()
+    return (row["n"] if row and row["n"] else None) or str(user_id)
+
+
+def memory_user_name(user_id: int, chat_id: int = 0) -> str:
+    conn = get_conn()
+    try:
+        return _memory_user_name(conn, user_id, chat_id)
+    finally:
+        conn.close()
+
+
+def list_memory_rows(user_id: int, context: str, chat_id=None, limit: int = 200, offset: int = 0) -> tuple[list[dict], int]:
+    """(живые факты области строками [{id, fact, tier, created_at, expires_at}], новые сверху, страница; всего живых)."""
+    where, args = _memory_scope(context, chat_id)
+    cond = f"user_id = ? AND {where} AND (expires_at IS NULL OR expires_at > ?)"
+    params = (user_id, *args, int(time.time()))
+    conn = get_conn()
+    try:
+        total = conn.execute(f"SELECT COUNT(*) FROM memory WHERE {cond}", params).fetchone()[0]
+        rows = conn.execute(f"SELECT id, fact, COALESCE(tier, 'long') AS tier, created_at, expires_at FROM memory WHERE {cond} "
+                            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", (*params, limit, max(0, offset))).fetchall()
+    finally:
+        conn.close()
+    return [dict(r) for r in rows], total
+
+
+def delete_memory_fact(fact_id: int, user_id: int, context: str, chat_id=None) -> bool:
+    """Удалить ОДИН факт по id в пределах человека и области. False — такой строки там нет."""
+    where, args = _memory_scope(context, chat_id)
+    conn = get_conn()
+    try:
+        n = conn.execute(f"DELETE FROM memory WHERE id = ? AND user_id = ? AND {where}", (fact_id, user_id, *args)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return n > 0
+
+
+def update_memory_fact(fact_id: int, user_id: int, context: str, chat_id, text: str) -> bool:
+    """Заменить текст факта (дата, tier и срок прежние) и той же транзакцией снять отметку автодедупа этой группы фактов —
+    следующий прогон перепроверит. False — такой строки у человека в этой области нет. Длину проверяет вызывающий (MEMORY_FACT_MAX)."""
+    where, args = _memory_scope(context, chat_id)
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(f"SELECT COALESCE(tier, 'long') AS tier FROM memory WHERE id = ? AND user_id = ? AND {where}",
+                               (fact_id, user_id, *args)).fetchone()
+            if row is not None:
+                conn.execute("UPDATE memory SET fact = ? WHERE id = ?", (text, fact_id))
+                conn.execute("DELETE FROM memory_dedup_state WHERE user_id = ? AND context = ? AND chat_key = ? AND tier = ?",
+                             (user_id, context, args[0] if args else 0, row["tier"]))
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    finally:
+        conn.close()
+    return row is not None
+
+
 def purge_expired_memory() -> int:
     """Удалить просроченные факты (expires_at <= now). Возвращает число удалённых строк.
 
@@ -964,6 +1065,30 @@ def get_chat_profiles(chat_id: int, limit: int = 40, conn=None) -> list[dict]:
         out.append({"user_id": p["user_id"], "name": p["name"],
                     "profile": {f: p["raw"][f] for f in PROFILE_FIELDS if f in p["raw"]}})
     return out
+
+
+def get_profile_rows(user_id: int, context: str, chat_id, conn=None) -> tuple[dict, list[dict]]:
+    """Для экрана «Память»: ({field: {value, source, updated_at}}, ожидающие предложения [{field, new_value, op, created_at}])."""
+    cid = profile_chat_id(context, chat_id)
+    with _Conn(conn) as c:
+        fields = {r["field"]: {"value": r["value"], "source": r["source"], "updated_at": r["updated_at"]} for r in c.execute(
+            "SELECT field, value, source, updated_at FROM user_profile WHERE user_id = ? AND context = ? AND chat_id = ?",
+            (user_id, context, cid))}
+        pending = [dict(r) for r in c.execute(
+            "SELECT field, new_value, op, created_at FROM profile_proposals WHERE status = 'pending' AND user_id = ? AND context = ? "
+            "AND chat_id = ? ORDER BY id LIMIT 100", (user_id, context, cid))]
+    return fields, pending
+
+
+def profile_value_error(field: str, value) -> str | None:
+    """Причина, по которой значение нельзя принять из формы, или None. Нужна из-за того, что `("set", …)` в apply_profile_ops
+    значение длиннее PROFILE_VALUE_MAX молча режет, а форма обязана отказать."""
+    v = _clean_profile_value(field, value)
+    if v is None:
+        return "некорректное значение"
+    if len(v) > PROFILE_VALUE_MAX:
+        return f"поле переполнено ({len(v)} знаков из {PROFILE_VALUE_MAX})"
+    return None
 
 
 def get_pending_map(context: str, chat_id, conn=None) -> dict:

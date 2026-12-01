@@ -39,7 +39,7 @@ the Mini App» (https://core.telegram.org/bots/webapps#validating-data-received-
 для третьей стороны. Берём из `initData` только `user.id`. `initData` и токен не логируются. Нет/неверная подпись → 401.
 
 ## Эндпоинты (JSON, под `/api/`; `GET /` — `index.html` без данных)
-- `GET /api/chats` → `{chats: [{id, title, tier, is_group, is_admin, can_view_costs, banned?}]}` (`can_view_costs` — показывать ли кнопку «Расходы»; сервер всё равно проверяет сам): своя личка + группы, которые бот знает (`allowed_chats`, не забанены) и где человек
+- `GET /api/chats` → `{can_view_memory, chats: [{id, title, tier, is_group, is_admin, can_view_costs, banned?}]}` (`can_view_costs` — показывать ли кнопку «Расходы»; сервер всё равно проверяет сам): своя личка + группы, которые бот знает (`allowed_chats`, не забанены) и где человек
   **писал** (`group_messages`) **или он управляющий** (`chat_managers`), и **сейчас состоит** в них (`getChatMember`, не `left`/`kicked`). Админ бота — все группы из `allowed_chats` + своя личка.
 - `GET /api/chats/{chat_id}/costs` → экран «Расходы» (v2, раздел «Расходы» ниже): `{chat, balance, rate_7d_per_day, days_left, months[12], weeks[12], days[7], by_model, by_label, by_kind_week, show_free, subscription}`. 401 — подпись; 403 — не участник / не админ чата («Расходы видят админы чата.») / чужая личка; 500 — «Не удалось загрузить расходы.» (текст исключения не отдаётся).
 - `GET /api/chats/{chat_id}/settings` → `{chat, settings: [{key, label, kind, choices, int_range, value, stored, note, can_change, reason}]}`; у `choice`
@@ -71,6 +71,39 @@ the Mini App» (https://core.telegram.org/bots/webapps#validating-data-received-
   назначает после подтверждения — запросом с числовым `user_id` найденного (не с ником: между «нашли» и «подтвердили» ник мог перейти к другому). В `chat_managers` пишется `user_id`.
 - **Единственное исключение из инварианта «поиск `user_id` по нику не делать»** (он про автоматическую атрибуцию памяти и профилей): здесь явное действие админа с подтверждением найденного человека.
 - Только `textContent` (имена пользователей — внешние данные). Выкатка — `docker restart claudushka` (`.env` и compose не менялись; `index.html`/`server.py` монтируются томом `./miniapp`).
+
+## Экран «Память» (v2.29.0, issue #29)
+Просмотр и правка памяти людей для **админа бота** — то, что `/memory <user_id>` показывает (`docs/claude/memory.md`), плюс удаление и исправление
+без SSH и dedup TUI. Чек-лист стенда — `docs/claude/staging-checklist-miniapp-memory.md`.
+- **Доступ — только `is_admin`.** Админы чата и управляющие не видят ничего (это память людей, а не настройка чата). Проверка на каждом эндпоинте
+  ДО разбора тела (`server.py → _memory` → `deps.memory_allowed`) и повторно в функциях bot.py (`_ma_memory_scope`). Новый маршрут `/api/memory/…`
+  заводить только через `_memory`; тест `test_every_memory_route_is_bot_admin_only` перебирает все маршруты (и их число). Кнопка «Память» на
+  экране «Чаты» — по флагу `can_view_memory` из `GET /api/chats`; она ничего не разрешает. При открытии по `startapp`/`?chat=` кнопка — через «Назад».
+- **Эндпоинты** (`chat_id` 0 — личка, `uid` — чей):
+
+| метод и путь | что |
+|---|---|
+| `GET /api/memory/chats` | «Личка» + все группы `allowed_chats` (забаненные с пометкой) |
+| `GET /api/memory/{chat_id}/users` | у кого есть живые факты или подтверждённый профиль: `user_id`, имя, число фактов (до 1000) |
+| `GET /api/memory/{chat_id}/users/{uid}?offset=` | профиль (все `PROFILE_FIELDS`), ожидающие предложения (только чтение), живые факты по 200, новые сверху |
+| `POST …/users/{uid}/facts/{fact_id}` `{"text"}` | исправить факт |
+| `DELETE …/users/{uid}/facts/{fact_id}` | удалить факт |
+| `POST …/users/{uid}/profile/{field}` `{"value"}` | записать поле профиля |
+| `DELETE …/users/{uid}/profile/{field}` | очистить поле |
+
+  Коды: 400 — неверный ввод; 403 — не админ бота; 404 — чат/факт/поле/пользователь не найден; 409 — отказ по лимиту или значению профиля.
+- **Личка здесь — только личные строки** (`context='private'`) и личный профиль. Этим она отличается от `/memory 0 <user_id>`, который показывает
+  то, что бот видит в личке (личное + все групповые): каждый факт правится в том чате, где лежит. Поэтому карточка читает строки
+  (`db.list_memory_rows`), а не `_memory_data` (там тексты без id и лички вперемешку с группами). Просроченные факты не показываются.
+- **Факты:** `db.delete_memory_fact` / `db.update_memory_fact` — по `id` В ПРЕДЕЛАХ человека и области (чужой `id` в адресе — 404), с `rowcount`.
+  Правка меняет только текст (дата, tier, срок прежние), схлопывает переводы строк, не длиннее `db.MEMORY_FACT_MAX` (500) и той же транзакцией
+  снимает отметку `memory_dedup_state` этой группы фактов. Идущий в это время дедуп правку не затрёт (`apply_results` сверяет тексты).
+- **Профиль:** только `db.apply_profile_ops` (`set`/`delete`, `by` — id админа). `set` слишком длинное значение режет молча, поэтому форма сначала
+  спрашивает `db.profile_value_error` и отказывает текстом; суммарный лимит отказывает сам `apply_profile_ops`. Профиль пишется только известному
+  боту пользователю.
+- **Лог:** одна строка `miniapp memory <fact edit id=…|fact delete id=…|profile set field=…|profile delete field=…> target=… chat=… by uid=…`;
+  текстов фактов и значений нет.
+- Удаление и очистка — после подтверждения в интерфейсе. Массового удаления нет (стереть всё о человеке — `/forget`). Только `textContent`.
 
 ## Расходы (v2, `GET /api/chats/{chat_id}/costs`)
 - Права — только существующие функции, новых правил нет. Группа: `_ma_access` (членство, `allowed_chats`, не `banned`) + `is_chat_admin` (админы чата и управляющие; кэш 5 мин, как у настроек — это чтение) или админ бота (чат из `allowed_chats`). Своя личка — самому человеку; чужая личка — только админ бота. Остальным 403.

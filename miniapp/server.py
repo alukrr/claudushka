@@ -54,6 +54,14 @@ class MiniappDeps(Protocol):
     async def managers_list(self, user_id: int, chat_id: int) -> dict: ...
     async def managers_add(self, user_id: int, chat_id: int, user: Any, confirm: bool) -> dict: ...
     async def managers_remove(self, user_id: int, chat_id: int, target_id: int) -> dict: ...
+    async def memory_allowed(self, user_id: int) -> bool: ...
+    async def memory_chats(self, user_id: int) -> dict: ...
+    async def memory_users(self, user_id: int, chat_id: int) -> dict: ...
+    async def memory_card(self, user_id: int, chat_id: int, target_id: int, offset: int) -> dict: ...
+    async def memory_fact_set(self, user_id: int, chat_id: int, target_id: int, fact_id: int, text: str) -> dict: ...
+    async def memory_fact_delete(self, user_id: int, chat_id: int, target_id: int, fact_id: int) -> dict: ...
+    async def memory_profile_set(self, user_id: int, chat_id: int, target_id: int, field: str, value: str) -> dict: ...
+    async def memory_profile_delete(self, user_id: int, chat_id: int, target_id: int, field: str) -> dict: ...
 
 
 def validate_init_data(init_data: str, bot_token: str, *, max_age: int = 3600, now: float | None = None) -> dict:
@@ -167,8 +175,65 @@ def create_app(*, bot_token: str, deps: MiniappDeps, max_age: int = 3600, rate_l
     @app.get("/api/chats")
     async def api_chats(request: Request):
         async def call(uid):
-            return {"chats": await deps.list_chats(uid)}
+            return {"chats": await deps.list_chats(uid), "can_view_memory": await deps.memory_allowed(uid)}
         return await _run(request, call)
+
+    # ---- Экран «Память»: чужая память людей — только админ бота, проверка ДО разбора тела (docs/claude/miniapp.md) ----
+    # chat_id 0 — личка. Id вне int64 отсекаются здесь (иначе OverflowError из sqlite).
+    async def _memory(request: Request, call):
+        async def checked(uid):
+            if not await deps.memory_allowed(uid):
+                raise MiniappError(403, "Память видит только админ бота.")
+            if any(abs(int(v)) >= 2 ** 63 for k, v in request.path_params.items() if k.endswith("_id")):
+                raise MiniappError(400, "Некорректный id.")
+            return await call(uid)
+        return await _run(request, checked)
+
+    async def _text_field(request: Request, name: str) -> str:
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        value = body.get(name) if isinstance(body, dict) else None
+        if not isinstance(value, str):
+            raise MiniappError(400, f"Ожидается JSON {{\"{name}\": \"…\"}}.")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:      # одиночный суррогат из JSON
+            raise MiniappError(400, "Некорректный текст.")
+        return value
+
+    @app.get("/api/memory/chats")
+    async def api_memory_chats(request: Request):
+        return await _memory(request, lambda uid: deps.memory_chats(uid))
+
+    @app.get("/api/memory/{chat_id}/users")
+    async def api_memory_users(chat_id: int, request: Request):
+        return await _memory(request, lambda uid: deps.memory_users(uid, chat_id))
+
+    @app.get("/api/memory/{chat_id}/users/{target_id}")
+    async def api_memory_card(chat_id: int, target_id: int, request: Request, offset: int = 0):
+        return await _memory(request, lambda uid: deps.memory_card(uid, chat_id, target_id, min(max(offset, 0), 10 ** 9)))
+
+    @app.post("/api/memory/{chat_id}/users/{target_id}/facts/{fact_id}")
+    async def api_memory_fact_set(chat_id: int, target_id: int, fact_id: int, request: Request):
+        async def call(uid):
+            return await deps.memory_fact_set(uid, chat_id, target_id, fact_id, await _text_field(request, "text"))
+        return await _memory(request, call)
+
+    @app.delete("/api/memory/{chat_id}/users/{target_id}/facts/{fact_id}")
+    async def api_memory_fact_delete(chat_id: int, target_id: int, fact_id: int, request: Request):
+        return await _memory(request, lambda uid: deps.memory_fact_delete(uid, chat_id, target_id, fact_id))
+
+    @app.post("/api/memory/{chat_id}/users/{target_id}/profile/{field}")
+    async def api_memory_profile_set(chat_id: int, target_id: int, field: str, request: Request):
+        async def call(uid):
+            return await deps.memory_profile_set(uid, chat_id, target_id, field, await _text_field(request, "value"))
+        return await _memory(request, call)
+
+    @app.delete("/api/memory/{chat_id}/users/{target_id}/profile/{field}")
+    async def api_memory_profile_delete(chat_id: int, target_id: int, field: str, request: Request):
+        return await _memory(request, lambda uid: deps.memory_profile_delete(uid, chat_id, target_id, field))
 
     @app.get("/api/chats/{chat_id}/settings")
     async def api_settings(chat_id: int, request: Request):

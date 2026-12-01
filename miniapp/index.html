@@ -33,6 +33,8 @@
   .hint { color: var(--hint); font-size: 13px; margin-top: 6px; overflow-wrap: anywhere; }
   .msg { font-size: 13px; margin-top: 6px; min-height: 0; overflow-wrap: anywhere; }
   .msg.ok { color: var(--ok); } .msg.err { color: var(--err); }
+  textarea { width: 100%; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--hint); background: var(--bg);
+             color: var(--text); resize: vertical; }
   select, input[type=number], input[type=text] { width: 100%; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--hint);
                                background: var(--bg); color: var(--text); }
   input[type=range] { width: 100%; }
@@ -82,7 +84,8 @@
   var initData = tg ? tg.initData : "";
   var current = null;      // id открытого чата (null — список)
   var directChat = null;   // чат из start_param (ссылка ?startapp=chat_n<id>) или ?chat=<id> из диплинка — не подписанный выбор экрана, права проверяет сервер
-  var screen = "list";     // "list" | "chat" | "costs" | "topup" — что назад вернёт BackButton
+  var screen = "list";     // "list" | "chat" | "costs" | "topup" | "memchats" | "memusers" | "memcard" — что назад вернёт BackButton
+  var memChat = 0;         // экран «Память»: выбранный чат (0 — личка)
 
   if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
 
@@ -108,7 +111,9 @@
     if (on) { tg.BackButton.show(); } else { tg.BackButton.hide(); }
   }
   if (tg && tg.BackButton) tg.BackButton.onClick(function () {
-    if ((screen === "costs" || screen === "topup") && current !== null) { openChat(current); } else { openList(); }
+    if (screen === "memcard") { openMemoryUsers(memChat); }
+    else if (screen === "memusers") { openMemoryChats(); }
+    else if ((screen === "costs" || screen === "topup") && current !== null) { openChat(current); } else { openList(); }
   });
 
   function openList() {
@@ -118,6 +123,11 @@
       if (r.status !== 200) return message(r.data.message || "Ошибка загрузки.");
       clear();
       app.appendChild(el("h1", "", "Чаты"));
+      if (r.data.can_view_memory) {   // только админ бота; сервер проверяет сам на каждом /api/memory/…
+        var mb = el("button", "btn", "Память");
+        mb.addEventListener("click", openMemoryChats);
+        app.appendChild(mb);
+      }
       r.data.chats.forEach(function (c) {
         var card = el("div", "card");
         var b = el("button", "chat");
@@ -416,6 +426,174 @@
         }
       });
     }).catch(function () { setBusy(buttons, false); msg.className = "msg err"; msg.textContent = "Нет связи с сервером."; });
+  }
+
+  // ---- Экран «Память» (issue #29): чат → человек → карточка. Только админ бота; тексты — только textContent. ----
+  function memLoad(name, path, draw) {
+    screen = name; current = null; showBack(true);
+    message("Загрузка…");
+    var ticket = ++memTicket;
+    api("GET", path).then(function (r) {
+      if (ticket !== memTicket || screen !== name) return;   // пока грузилось, ушли на другой экран
+      if (r.status !== 200) { message(r.data.message || "Ошибка загрузки."); return; }
+      clear(); draw(r.data);
+    }).catch(function () { message("Нет связи с сервером."); });
+  }
+  var memTicket = 0;
+
+  function listButton(title, tags, onClick) {
+    var card = el("div", "card"), b = el("button", "chat");
+    b.appendChild(el("span", "title", title));
+    var meta = el("span", "meta");
+    tags.forEach(function (t) { meta.appendChild(el("span", "tag", t)); });
+    b.appendChild(meta);
+    b.addEventListener("click", onClick);
+    card.appendChild(b);
+    return card;
+  }
+
+  function openMemoryChats() {
+    memLoad("memchats", "/api/memory/chats", function (d) {
+      app.appendChild(el("h1", "", "Память"));
+      d.chats.forEach(function (c) {
+        app.appendChild(listButton(c.title, c.banned ? ["забанен"] : [], function () { openMemoryUsers(c.id); }));
+      });
+    });
+  }
+
+  function openMemoryUsers(chatId) {
+    memChat = chatId;
+    memLoad("memusers", "/api/memory/" + chatId + "/users", function (d) {
+      app.appendChild(el("h1", "", "Память · " + d.chat.title));
+      var row = el("div", "addrow");
+      var inp = el("input"); inp.type = "text"; inp.inputMode = "numeric"; inp.placeholder = "user_id"; inp.maxLength = 18;
+      inp.setAttribute("autocomplete", "off");
+      var go = el("button", "mini primary", "Открыть");
+      var msg = el("div", "msg");
+      row.appendChild(inp); row.appendChild(go); app.appendChild(row); app.appendChild(msg);
+      go.addEventListener("click", function () {
+        var v = inp.value.trim();
+        if (!/^[1-9]\d{0,17}$/.test(v)) { msg.className = "msg err"; msg.textContent = "Нужен числовой user_id (поиска по нику нет)."; return; }
+        openMemoryCard(chatId, v, 0);     // строкой: большие id не теряют точность
+      });
+      if (!d.users.length) { app.appendChild(el("div", "center", "Здесь я ни о ком ничего не помню.")); return; }
+      d.users.forEach(function (u) {
+        app.appendChild(listButton(u.name, [String(u.user_id), "фактов: " + u.facts], function () { openMemoryCard(chatId, u.user_id, 0); }));
+      });
+    });
+  }
+
+  function openMemoryCard(chatId, uid, offset) {
+    memChat = chatId;
+    var base = "/api/memory/" + chatId + "/users/" + uid;
+    memLoad("memcard", base + "?offset=" + offset, function (d) {
+      app.appendChild(el("h1", "", d.user.name));
+      app.appendChild(el("div", "hint", "id " + uid + " · " + d.chat.title + (d.user.known ? "" : " · такого пользователя бот не знает")));
+      var prof = section("Профиль");
+      d.profile.forEach(function (f) {
+        if (f.value === null && !d.user.known) return;
+        prof.appendChild(editable({
+          title: f.label, text: f.value, meta: f.updated ? "изменено " + f.updated : "", max: d.value_max,
+          editLabel: f.value === null ? "Добавить" : "Изменить", removeLabel: f.value === null ? null : "Очистить",
+          confirm: "Очистить поле «" + f.label + "»?",
+          save: function (v) { return api("POST", base + "/profile/" + f.key, { value: v }); },
+          remove: function () { return api("DELETE", base + "/profile/" + f.key); },
+          saved: function () { openMemoryCard(chatId, uid, offset); },     // значение нормализует сервер — перечитываем
+          removed: function () { openMemoryCard(chatId, uid, offset); }
+        }));
+      });
+      if (!prof.querySelector(".mgr")) prof.appendChild(el("div", "hint", "Профиля нет."));
+      if (d.pending.length) {
+        var pend = section("Ждут решения (только чтение)");
+        d.pending.forEach(function (p) {
+          var item = el("div", "mgr");
+          item.appendChild(el("div", "who", p.label + (p.add ? " (добавить): " : ": ") + p.value));
+          item.appendChild(el("div", "hint", p.created || ""));
+          pend.appendChild(item);
+        });
+      }
+      var facts = section("Факты · " + d.total);
+      if (!d.facts.length) facts.appendChild(el("div", "hint", "Фактов нет."));
+      var shown = d.facts.length;      // сколько строк страницы осталось после удалений — от этого считается следующая
+      d.facts.forEach(function (f) {
+        var meta = (f.tier === "medium" ? "среднесрочный" : "долгий") + " · " + f.created + (f.expires ? " · до " + f.expires : "");
+        var node = editable({
+          title: null, text: f.text, meta: meta, max: d.fact_max, editLabel: "Изменить", removeLabel: "Удалить",
+          confirm: "Удалить этот факт? Вернуть его будет нельзя.",
+          save: function (v) { return api("POST", base + "/facts/" + f.id, { text: v }); },
+          remove: function () { return api("DELETE", base + "/facts/" + f.id); },
+          saved: function (r, view) { view.textContent = r.data.text; },
+          removed: function () {     // без перезагрузки карточки: лимит 30 запросов в минуту
+            facts.removeChild(node);
+            shown -= 1;
+            d.total -= 1; facts.firstChild.textContent = "Факты · " + d.total;
+          }
+        });
+        facts.appendChild(node);
+      });
+      var nav = el("div", "addrow");
+      if (offset > 0) {
+        var prev = el("button", "mini", "← Новее");
+        prev.addEventListener("click", function () { openMemoryCard(chatId, uid, Math.max(0, offset - 200)); });
+        nav.appendChild(prev);
+      }
+      if (offset + shown < d.total) {
+        var next = el("button", "mini", "Старше →");
+        next.addEventListener("click", function () { openMemoryCard(chatId, uid, offset + shown); });
+        nav.appendChild(next);
+      }
+      if (nav.firstChild) app.appendChild(nav);
+    });
+  }
+
+  // Строка «значение + Изменить/Удалить»: правка на месте, удаление только после подтверждения.
+  function editable(o) {
+    var item = el("div", "mgr");
+    if (o.title) item.appendChild(el("div", "label", o.title));
+    var view = el("div", "who", o.text === null ? "—" : o.text);
+    item.appendChild(view);
+    if (o.meta) item.appendChild(el("div", "hint", o.meta));
+    var tools = el("div"), msg = el("div", "msg");
+    item.appendChild(tools); item.appendChild(msg);
+    function note(text, ok) { msg.className = "msg " + (ok ? "ok" : "err"); msg.textContent = text; }
+    function reset() { while (tools.firstChild) tools.removeChild(tools.firstChild); view.style.display = ""; }
+    function buttons(list) {
+      var row = el("div", "addrow");
+      list.forEach(function (x) {
+        var b = el("button", x[2] ? "mini primary" : "mini", x[0]);
+        b.addEventListener("click", function () { x[1](b); });
+        row.appendChild(b);
+      });
+      tools.appendChild(row);
+    }
+    function send(btn, call, done) {
+      btn.disabled = true; msg.className = "msg"; msg.textContent = "";
+      call().then(function (r) {
+        btn.disabled = false;
+        if (r.status !== 200) { note(r.data.message || "Не получилось.", false); return; }
+        reset(); idle(); note(r.data.message || "Готово.", true); done(r, view);
+      }).catch(function () { btn.disabled = false; note("Нет связи с сервером.", false); });
+    }
+    function idle() {
+      var list = [[o.editLabel, edit]];
+      if (o.removeLabel) list.push([o.removeLabel, ask]);
+      buttons(list);
+    }
+    function edit() {
+      reset(); view.style.display = "none"; msg.textContent = "";
+      var ta = el("textarea"); ta.rows = 3; ta.maxLength = o.max;
+      ta.value = view.textContent === "—" && o.text === null ? "" : view.textContent;
+      tools.appendChild(ta);
+      buttons([["Сохранить", function (b) { send(b, function () { return o.save(ta.value); }, o.saved); }, true],
+               ["Отмена", function () { reset(); msg.textContent = ""; idle(); }]]);
+    }
+    function ask() {
+      reset(); msg.textContent = "";
+      tools.appendChild(el("div", "hint", o.confirm));
+      buttons([["Да", function (b) { send(b, o.remove, o.removed); }, true], ["Отмена", function () { reset(); idle(); }]]);
+    }
+    idle();
+    return item;
   }
 
   // start_param ссылки t.me/<bot>?startapp=chat_n<abs(chat_id)> → id чата (n — минус группы, p — плюс). Ничего не разрешает: права проверяет сервер.

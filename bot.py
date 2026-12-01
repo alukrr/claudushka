@@ -11202,6 +11202,118 @@ async def _ma_set_setting(user_id: int, chat_id: int, key: str, value) -> dict:
     return {"ok": True, "message": msg, "setting": _ma_setting(key, user_id, chat_id, fl)}
 
 
+# ---- Экран «Память» (issue #29): чужая память — только админ бота; chat_id 0 — личка. Факт-тексты в лог не пишем. ----
+
+MEMORY_PAGE = 200       # фактов на страницу карточки
+
+
+def _ma_memory_scope(user_id: int, chat_id: int) -> tuple[str, int | None, str]:
+    """(context, chat_id для db, название). Не админ бота — 403 (проверка второй раз, первая — в server.py); чужой чат — 404."""
+    if not is_admin(user_id):
+        raise MiniappError(403, "Память видит только админ бота.")
+    if chat_id == 0:
+        return "private", None, "Личка"
+    row = db.get_chat_row(chat_id) if chat_id < 0 else None
+    if row is None:
+        raise MiniappError(404, "Такого чата бот не знает.")
+    return "group", chat_id, _ma_title(chat_id, row)
+
+
+def _ma_memory_log(what: str, user_id: int, chat_id: int, target_id: int) -> None:
+    logger.info(f"miniapp memory {what} target={target_id} chat={chat_id} by uid={user_id}")
+
+
+async def _ma_memory_chats(user_id: int) -> dict:
+    if not is_admin(user_id):
+        raise MiniappError(403, "Память видит только админ бота.")
+    groups = sorted(({"id": r["chat_id"], "title": _ma_title(r["chat_id"], r), "banned": bool(r.get("banned"))}
+                     for r in db.list_group_chats()), key=lambda c: c["title"].lower())
+    return {"chats": [{"id": 0, "title": "Личка", "banned": False}] + groups}
+
+
+async def _ma_memory_users(user_id: int, chat_id: int) -> dict:
+    context, cid, title = _ma_memory_scope(user_id, chat_id)
+    users = await asyncio.to_thread(db.list_memory_users, context, cid)
+    return {"chat": {"id": chat_id, "title": title}, "users": users}
+
+
+def _ma_date(ts) -> str | None:
+    return datetime.fromtimestamp(ts, BERLIN_TZ).strftime("%d.%m.%Y") if ts else None
+
+
+def _ma_memory_profile(target_id: int, context: str, cid: int | None) -> tuple[list[dict], list[dict]]:
+    filled, pending = db.get_profile_rows(target_id, context, cid)
+    fields = [{"key": f, "label": db.PROFILE_LABELS[f], "value": (filled.get(f) or {}).get("value"),
+               "updated": _ma_date((filled.get(f) or {}).get("updated_at"))} for f in db.PROFILE_FIELDS]
+    return fields, [{"label": db.PROFILE_LABELS.get(p["field"], p["field"]), "value": p["new_value"],
+                     "add": db.profile_op(p["field"], p["op"]) == "add", "created": _ma_date(p["created_at"])} for p in pending]
+
+
+async def _ma_memory_card(user_id: int, chat_id: int, target_id: int, offset: int) -> dict:
+    context, cid, title = _ma_memory_scope(user_id, chat_id)
+    if target_id <= 0 or target_id == context_bot_id:
+        raise MiniappError(400, "Это не user_id человека.")
+    rows, total = db.list_memory_rows(target_id, context, cid, limit=MEMORY_PAGE, offset=offset)
+    profile, pending = _ma_memory_profile(target_id, context, cid)
+    return {"chat": {"id": chat_id, "title": title},
+            "user": {"id": target_id, "name": db.memory_user_name(target_id, cid or 0), "known": db.get_user(target_id) is not None},
+            "profile": profile, "pending": pending, "total": total, "offset": offset, "fact_max": db.MEMORY_FACT_MAX,
+            "value_max": db.PROFILE_VALUE_MAX,
+            "facts": [{"id": r["id"], "text": r["fact"], "tier": r["tier"], "created": _ma_date(r["created_at"]),
+                       "expires": _ma_date(r["expires_at"])} for r in rows]}
+
+
+async def _ma_memory_fact_set(user_id: int, chat_id: int, target_id: int, fact_id: int, text: str) -> dict:
+    context, cid, _ = _ma_memory_scope(user_id, chat_id)
+    text = " ".join(text.split())       # факт — одна строка
+    if not text:
+        raise MiniappError(400, "Пустой факт. Чтобы убрать его, нажмите «Удалить».")
+    if len(text) > db.MEMORY_FACT_MAX:
+        raise MiniappError(400, f"Факт длиннее {db.MEMORY_FACT_MAX} знаков ({len(text)}).")
+    if not db.update_memory_fact(fact_id, target_id, context, cid, text):
+        raise MiniappError(404, "Такого факта уже нет — обновите карточку.")
+    _ma_memory_log(f"fact edit id={fact_id}", user_id, chat_id, target_id)
+    return {"ok": True, "message": "Сохранено.", "text": text}
+
+
+async def _ma_memory_fact_delete(user_id: int, chat_id: int, target_id: int, fact_id: int) -> dict:
+    context, cid, _ = _ma_memory_scope(user_id, chat_id)
+    if not db.delete_memory_fact(fact_id, target_id, context, cid):
+        raise MiniappError(404, "Такого факта уже нет — обновите карточку.")
+    _ma_memory_log(f"fact delete id={fact_id}", user_id, chat_id, target_id)
+    return {"ok": True, "message": "Удалено."}
+
+
+def _ma_memory_field(field: str) -> None:
+    if field not in db.PROFILE_FIELDS:
+        raise MiniappError(404, "Такого поля в профиле нет.")
+
+
+async def _ma_memory_profile_set(user_id: int, chat_id: int, target_id: int, field: str, value: str) -> dict:
+    context, cid, _ = _ma_memory_scope(user_id, chat_id)
+    _ma_memory_field(field)
+    if db.get_user(target_id) is None:
+        raise MiniappError(404, "Такого пользователя бот не знает.")
+    why = db.profile_value_error(field, value)
+    if why is None:
+        rep = db.apply_profile_ops([("set", target_id, context, cid or 0, field, value)], by=user_id)
+        why = rep["failed"][0][1] if rep["failed"] else None
+    if why:
+        raise MiniappError(409, f"Не сохранено: {why}.")
+    _ma_memory_log(f"profile set field={field}", user_id, chat_id, target_id)
+    return {"ok": True, "message": "Сохранено."}
+
+
+async def _ma_memory_profile_delete(user_id: int, chat_id: int, target_id: int, field: str) -> dict:
+    context, cid, _ = _ma_memory_scope(user_id, chat_id)
+    _ma_memory_field(field)
+    rep = db.apply_profile_ops([("delete", target_id, context, cid or 0, field)], by=user_id)
+    if not rep["deleted"]:
+        raise MiniappError(404, "Поле уже пустое — обновите карточку.")
+    _ma_memory_log(f"profile delete field={field}", user_id, chat_id, target_id)
+    return {"ok": True, "message": "Поле очищено."}
+
+
 class _MiniappDeps:
     async def user_allowed(self, user_id: int) -> bool:
         return not db.is_user_banned(user_id)
@@ -11232,6 +11344,30 @@ class _MiniappDeps:
 
     async def managers_remove(self, user_id: int, chat_id: int, target_id: int) -> dict:
         return await _ma_managers_remove(user_id, chat_id, target_id)
+
+    async def memory_allowed(self, user_id: int) -> bool:
+        return is_admin(user_id)
+
+    async def memory_chats(self, user_id: int) -> dict:
+        return await _ma_memory_chats(user_id)
+
+    async def memory_users(self, user_id: int, chat_id: int) -> dict:
+        return await _ma_memory_users(user_id, chat_id)
+
+    async def memory_card(self, user_id: int, chat_id: int, target_id: int, offset: int) -> dict:
+        return await _ma_memory_card(user_id, chat_id, target_id, offset)
+
+    async def memory_fact_set(self, user_id: int, chat_id: int, target_id: int, fact_id: int, text: str) -> dict:
+        return await _ma_memory_fact_set(user_id, chat_id, target_id, fact_id, text)
+
+    async def memory_fact_delete(self, user_id: int, chat_id: int, target_id: int, fact_id: int) -> dict:
+        return await _ma_memory_fact_delete(user_id, chat_id, target_id, fact_id)
+
+    async def memory_profile_set(self, user_id: int, chat_id: int, target_id: int, field: str, value: str) -> dict:
+        return await _ma_memory_profile_set(user_id, chat_id, target_id, field, value)
+
+    async def memory_profile_delete(self, user_id: int, chat_id: int, target_id: int, field: str) -> dict:
+        return await _ma_memory_profile_delete(user_id, chat_id, target_id, field)
 
 
 def build_miniapp():
