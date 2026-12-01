@@ -1,0 +1,158 @@
+{
+ "1": {
+  "A": {
+   "model": "gpt-6-luna",
+   "seconds": 3.7,
+   "out_tokens": 131,
+   "err": null
+  },
+  "B": {
+   "model": "gemini-4-carbon",
+   "seconds": 21.24,
+   "out_tokens": 945,
+   "err": null
+  },
+  "C": {
+   "model": "gemini-4-hydrogen",
+   "seconds": 6.25,
+   "out_tokens": 988,
+   "err": null
+  },
+  "D": {
+   "model": "gemini-4-neon",
+   "seconds": 9.26,
+   "out_tokens": 859,
+   "err": null
+  }
+ },
+ "2": {
+  "A": {
+   "model": "gpt-6-luna",
+   "seconds": 3.86,
+   "out_tokens": 143,
+   "err": null
+  },
+  "B": {
+   "model": "gemini-4-carbon",
+   "seconds": 18.07,
+   "out_tokens": 1035,
+   "err": null
+  },
+  "C": {
+   "model": "gemini-4-hydrogen",
+   "seconds": 6.24,
+   "out_tokens": 802,
+   "err": null
+  },
+  "D": {
+   "model": "gemini-4-neon",
+   "seconds": 10.36,
+   "out_tokens": 669,
+   "err": null
+  }
+ },
+ "3": {
+  "A": {
+   "model": "gemini-4-neon",
+   "seconds": 8.73,
+   "out_tokens": 763,
+   "err": null
+  },
+  "B": {
+   "model": "gemini-4-carbon",
+   "seconds": 15.19,
+   "out_tokens": 685,
+   "err": null
+  },
+  "C": {
+   "model": "gpt-6-luna",
+   "seconds": 2.4,
+   "out_tokens": 46,
+   "err": null
+  },
+  "D": {
+   "model": "gemini-4-hydrogen",
+   "seconds": 6.0,
+   "out_tokens": 858,
+   "err": null
+  }
+ },
+ "4": {
+  "A": {
+   "model": "gemini-4-carbon",
+   "seconds": 21.19,
+   "out_tokens": 1013,
+   "err": null
+  },
+  "B": {
+   "model": "gemini-4-hydrogen",
+   "seconds": 6.99,
+   "out_tokens": 923,
+   "err": null
+  },
+  "C": {
+   "model": "gpt-6-luna",
+   "seconds": 2.67,
+   "out_tokens": 60,
+   "err": null
+  },
+  "D": {
+   "model": "gemini-4-neon",
+   "seconds": 11.73,
+   "out_tokens": 1104,
+   "err": null
+  }
+ },
+ "5": {
+  "A": {
+   "model": "gemini-4-neon",
+   "seconds": 10.57,
+   "out_tokens": 661,
+   "err": null
+  },
+  "B": {
+   "model": "gemini-4-carbon",
+   "seconds": 17.73,
+   "out_tokens": 778,
+   "err": null
+  },
+  "C": {
+   "model": "gemini-4-hydrogen",
+   "seconds": 5.75,
+   "out_tokens": 800,
+   "err": null
+  },
+  "D": {
+   "model": "gpt-6-luna",
+   "seconds": 3.24,
+   "out_tokens": 91,
+   "err": null
+  }
+ },
+ "6": {
+  "A": {
+   "model": "gpt-6-luna",
+   "seconds": 2.68,
+   "out_tokens": 69,
+   "err": null
+  },
+  "B": {
+   "model": "gemini-4-neon",
+   "seconds": 9.7,
+   "out_tokens": 865,
+   "err": null
+  },
+  "C": {
+   "model": "gemini-4-hydrogen",
+   "seconds": 4.85,
+   "out_tokens": 714,
+   "err": null
+  },
+  "D": {
+   "model": "gemini-4-carbon",
+   "seconds": 22.58,
+   "out_tokens": 1046,
+   "err": null
+  }
+ }
+}
