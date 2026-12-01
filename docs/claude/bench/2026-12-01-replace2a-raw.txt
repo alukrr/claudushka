@@ -1,0 +1,53 @@
+<stdin>:140: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+base=https://router.apitoken.sale key_len=56 gemini_key_len=39 now_utc=2026-12-01 21:41
+
+== /usage пула за месяц по моделям (cost = списано, list = лист провайдера)
+  balance: (скрыт)
+  gemini-4-argon           req=  1589 cost=$11.029530 list=$27.573827 in=11398730 out=394142
+  gemini-3.8-flash         req=  1444 cost=$5.215571 list=$13.041367 in=8581186 out=1747366
+  gpt-6-luna               req= 10316 cost=$3.683275 list=$9.208189 in=17715775 out=1323254
+  gemini-3.1-flash-lite    req=  7849 cost=$1.699891 list=$4.250738 in=12616689 out=693421
+  gpt-6.1-sol              req=   109 cost=$0.704792 list=$1.761980 in=791296 out=16440
+  gpt-image-2              req=    49 cost=$0.401428 list=$1.003570 in=4388 out=32721
+  gpt-6.1-terra            req=   238 cost=$0.357929 list=$0.894822 in=750882 out=22031
+  gemini-4-hydrogen        req=   107 cost=$0.311069 list=$0.777673 in=47049 out=94280
+  gemini-4-neon            req=    37 cost=$0.293365 list=$0.733413 in=11371 out=46620
+  gemini-4-carbon          req=    61 cost=$0.246347 list=$0.615868 in=32257 out=35702
+  gpt-image-2.5-sunburst   req=     3 cost=$0.024018 list=$0.060045 in=339 out=1945
+  gpt-image-2.5-flare      req=     3 cost=$0.018842 list=$0.047105 in=151 out=1545
+  gpt-6-astra              req=    13 cost=$0.017904 list=$0.044760 in=1241 out=647
+  gpt-5.6-sol              req=    13 cost=$0.010648 list=$0.026622 in=1241 out=868
+  gpt-6-sol                req=    13 cost=$0.005016 list=$0.012542 in=1241 out=1006
+  gpt-5.6-terra            req=    13 cost=$0.004333 list=$0.010834 in=1241 out=696
+  gpt-5.6-luna             req=    13 cost=$0.000561 list=$0.001402 in=1241 out=962
+
+== Контрольные вызовы: дельта /usage вокруг одного вызова (вход-тяжёлый, выход-тяжёлый)
+   {'model': 'gemini-4-hydrogen', 'kind': 'вход', 'resp_in': 15553, 'resp_out': 25, 'err': None, 'usage_d_requests': 1, 'usage_d_in': 15553, 'usage_d_out': 25, 'd_cost': 0.009407, 'd_list': 0.023517, 'd_list_str': ('$0.465444', '$0.441927')}
+   {'model': 'gemini-4-hydrogen', 'kind': 'выход', 'resp_in': 74, 'resp_out': 3500, 'err': None, 'usage_d_requests': 1, 'usage_d_in': 74, 'usage_d_out': 3500, 'd_cost': 0.010544, 'd_list': 0.026361, 'd_list_str': ('$0.491805', '$0.465444')}
+   {'model': 'gemini-4-neon', 'kind': 'вход', 'resp_in': 15553, 'resp_out': 117, 'err': None, 'usage_d_requests': 1, 'usage_d_in': 15553, 'usage_d_out': 117, 'd_cost': 0.019366, 'd_list': 0.048414, 'd_list_str': ('$0.779187', '$0.730773')}
+   {'model': 'gemini-4-neon', 'kind': 'выход', 'resp_in': 74, 'resp_out': 3500, 'err': None, 'usage_d_requests': 1, 'usage_d_in': 74, 'usage_d_out': 3500, 'd_cost': 0.021089, 'd_list': 0.052722, 'd_list_str': ('$0.831909', '$0.779187')}
+   {'model': 'gemini-4-carbon', 'kind': 'вход', 'resp_in': 15550, 'resp_out': 172, 'err': None, 'usage_d_requests': 1, 'usage_d_in': 15550, 'usage_d_out': 172, 'd_cost': 0.026256, 'd_list': 0.06564, 'd_list_str': ('$0.454308', '$0.388668')}
+   {'model': 'gemini-4-carbon', 'kind': 'выход', 'resp_in': 71, 'resp_out': 2349, 'err': None, 'usage_d_requests': 1, 'usage_d_in': 71, 'usage_d_out': 2349, 'd_cost': 0.018906, 'd_list': 0.047264, 'd_list_str': ('$0.501572', '$0.454308')}
+
+== Картинка у кандидатов: красная и двухцветная, max_tokens 500 / 4000, обе полосы пула
+   {'model': 'gemini-4-hydrogen', 'lane': 'native', 'max_tokens': 500, 'img': 'красная', 'ans': '', 'err': None, 'out': 500, 'thoughts': 500, 'stop': 'MAX_TOKENS', 's': 5.3}
+   {'model': 'gemini-4-hydrogen', 'lane': 'native', 'max_tokens': 500, 'img': 'два цвета', 'ans': '', 'err': None, 'out': 500, 'thoughts': 500, 'stop': 'MAX_TOKENS', 's': 6.0}
+   {'model': 'gemini-4-hydrogen', 'lane': 'messages', 'max_tokens': 500, 'img': 'красная', 'ans': '', 'err': None, 'out': 500, 'stop': 'max_tokens', 's': 4.6}
+   {'model': 'gemini-4-hydrogen', 'lane': 'native', 'max_tokens': 4000, 'img': 'красная', 'ans': 'Красный.', 'err': None, 'out': 872, 'thoughts': 868, 'stop': 'STOP', 's': 6.5}
+   {'model': 'gemini-4-hydrogen', 'lane': 'native', 'max_tokens': 4000, 'img': 'два цвета', 'ans': 'Слушай, Инкогнито: слева синий, справа жёлтый. Еле справилас…', 'err': None, 'out': 716, 'thoughts': 684, 'stop': 'STOP', 's': 5.7}
+   {'model': 'gemini-4-hydrogen', 'lane': 'messages', 'max_tokens': 4000, 'img': 'красная', 'ans': 'Красный', 'err': None, 'out': 2596, 'stop': 'end_turn', 's': 15.6}
+   {'model': 'gemini-4-neon', 'lane': 'native', 'max_tokens': 500, 'img': 'красная', 'ans': 'Красного.', 'err': None, 'out': 467, 'thoughts': 463, 'stop': 'STOP', 's': 7.5}
+   {'model': 'gemini-4-neon', 'lane': 'native', 'max_tokens': 500, 'img': 'два цвета', 'ans': '', 'err': None, 'out': 500, 'thoughts': 500, 'stop': 'MAX_TOKENS', 's': 7.3}
+   {'model': 'gemini-4-neon', 'lane': 'messages', 'max_tokens': 500, 'img': 'красная', 'ans': 'Красного.', 'err': None, 'out': 388, 'stop': 'end_turn', 's': 5.9}
+   {'model': 'gemini-4-neon', 'lane': 'native', 'max_tokens': 4000, 'img': 'красная', 'ans': 'Красного.', 'err': None, 'out': 484, 'thoughts': 480, 'stop': 'STOP', 's': 6.1}
+   {'model': 'gemini-4-neon', 'lane': 'native', 'max_tokens': 4000, 'img': 'два цвета', 'ans': 'Слева синий, справа жёлтый. Проверяешь меня на дальтонизм, Б…', 'err': None, 'out': 483, 'thoughts': 458, 'stop': 'STOP', 's': 6.4}
+   {'model': 'gemini-4-neon', 'lane': 'messages', 'max_tokens': 4000, 'img': 'красная', 'ans': 'Красного.', 'err': None, 'out': 595, 'stop': 'end_turn', 's': 7.8}
+   {'model': 'gemini-4-carbon', 'lane': 'native', 'max_tokens': 500, 'img': 'красная', 'ans': 'Красного.', 'err': None, 'out': 141, 'thoughts': 134, 'stop': 'STOP', 's': 6.9}
+   {'model': 'gemini-4-carbon', 'lane': 'native', 'max_tokens': 500, 'img': 'два цвета', 'ans': 'Слева синий, справа жёлтый, мой таинственный безымянный друг…', 'err': None, 'out': 125, 'thoughts': 81, 'stop': 'STOP', 's': 6.7}
+   {'model': 'gemini-4-carbon', 'lane': 'messages', 'max_tokens': 500, 'img': 'красная', 'ans': 'Красного.', 'err': None, 'out': 307, 'stop': 'end_turn', 's': 7.9}
+   {'model': 'gemini-4-carbon', 'lane': 'native', 'max_tokens': 4000, 'img': 'красная', 'ans': 'Красного.', 'err': None, 'out': 269, 'thoughts': 262, 'stop': 'STOP', 's': 9.6}
+   {'model': 'gemini-4-carbon', 'lane': 'native', 'max_tokens': 4000, 'img': 'два цвета', 'ans': 'Слева синий, справа жёлтый. Тест на дальтонизм успешно сдан!…', 'err': None, 'out': 165, 'thoughts': 120, 'stop': 'STOP', 's': 6.6}
+   {'model': 'gemini-4-carbon', 'lane': 'messages', 'max_tokens': 4000, 'img': 'красная', 'ans': 'Красного.', 'err': None, 'out': 490, 'stop': 'end_turn', 's': 13.3}
+
+== Эталон Google напрямую (402 — предоплата кончилась)
+  gemini-3.8-flash     проба: HTTP 200 Ок, безымянный повелитель чата (2.8s)
