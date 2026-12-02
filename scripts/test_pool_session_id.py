@@ -72,6 +72,13 @@ def test_value_stable_per_chat_and_lane_and_contains_no_ids():
         bot.POOL_SESSION_SALT = old
 
 
+def test_activity_shares_dialog_session_other_lanes_do_not():
+    d = bot.pool_session_id(CHAT, "dialog")
+    assert bot.pool_session_id(CHAT, "activity") == d == bot.pool_session_id(CHAT, "activity_fallback")
+    assert bot.pool_session_id(CHAT, "/review") != d and bot.pool_session_id(CHAT, "should_search") != d
+    assert bot.pool_session_id(CHAT + 1, "activity") != d
+
+
 def test_no_salt_falls_back_to_token_derived_key(monkeypatch):
     monkeypatch.setattr(bot, "POOL_SESSION_SALT", "")
     v = bot.pool_session_id(CHAT, "dialog")

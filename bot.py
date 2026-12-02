@@ -923,12 +923,15 @@ POOL_SESSION_SALT = os.environ.get("POOL_SESSION_SALT", "").strip()
 # POOL_SESSION_ID=0 — выключить заголовок без правки кода (A/B на стенде, откат); по умолчанию включён.
 POOL_SESSION_ID = os.environ.get("POOL_SESSION_ID", "1").strip() != "0"
 pool_lane: contextvars.ContextVar = contextvars.ContextVar("pool_lane", default="aux")
+# Полосы с тем же system и тем же транскриптом, что у диалога, идут под его id (один маршрут на чат, кэш префикса общий): активность.
+POOL_LANE_ALIAS = {"activity": "dialog"}
 
 
 def pool_session_id(chat_id: int | None, lane: str) -> str:
     """Стабильное на (чат, полоса) значение x-session-id: 16 hex от HMAC-SHA256; id в открытом виде не содержит и обратно не восстанавливается без соли."""
     key = (POOL_SESSION_SALT or f"claudushka-pool-session:{TELEGRAM_BOT_TOKEN}").encode()
     lane = (lane or "aux").removesuffix("_fallback")
+    lane = POOL_LANE_ALIAS.get(lane, lane)
     return hmac.new(key, f"{chat_id if chat_id is not None else 0}:{lane}".encode(), hashlib.sha256).hexdigest()[:16]
 
 
