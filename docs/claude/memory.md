@@ -108,9 +108,9 @@
 - **Ядро не копировано**: бот лениво (`_dm()`) импортирует `dedup_memory` и зовёт `load_groups` / `run_llm` / `apply_results` / `backup_db` / `estimate_group` /
   `finish_run` (журнал `data/dedup_runs/` + калибровка). `docker-compose.yml` монтирует `./dedup_memory.py` в оба сервиса — выкатка только
   `docker compose up -d --force-recreate claudushka`, не `/update` (импорт ленивый: бот без mount не падает на старте, ошибка будет только у задачи).
-- **Модель — только `sync_create`** (через «клиента»-прокладку `_DedupClientShim`): учёт в `usage_log` с меткой `memory_dedup`, фолбэк бота (Flash пула → Flash у Google).
+- **Модель — только `sync_create`** (через «клиента»-прокладку `_DedupClientShim`): учёт в `usage_log` с меткой `memory_dedup`, фолбэк бота (с 2026-12-02: Hydrogen пула → Neon пула; до того Flash пула → Flash у Google).
   Собственный фолбэк дедупа в процессе бота **выключен**: `state={"no_fallback": True}` в `create_with_fallback` — его `_native_create` делает `import bot`, а бот
-  запущен как `__main__` (выполнил бы bot.py второй раз). Модель — `DEDUP_AUTO_MODEL_ID` = Flash (третье сознательное исключение из «служебка — Luna»). Расход — на личный
+  запущен как `__main__` (выполнил бы bot.py второй раз). Модель — `DEDUP_AUTO_MODEL_ID` = Hydrogen пула (`SERVICE_MODELS`; с 2026-12-02, issue #32 — Flash пул убрал; третье сознательное исключение из «служебка — Luna»; замер #31: группа в 113 фактов → 48 без обрезки и выдумок, 14–37 с; запас на рассуждения в `dedup_memory.py` — `THINKING_HEADROOM` 6000, ~$0.03 на группу в 100 фактов). Расход — на личный
   чат админа (`usage_ctx` ставится до `to_thread`); недельный прогон — `min(ADMIN_IDS)`, ручной — тот, кто нажал. Цена в журнале прогона (`GroupResult.cost`) — по прайсу пула
   (`dm.PRICING`), при фолбэке на Google реальная чуть выше; настоящая сумма в отчёте — из `usage_log` по меткам `memory_dedup` И `memory_dedup_fallback` (`_dedup_auto_spent`; `sync_create` дописывает `_fallback` при фолбэке бота — без суммы по обеим метка давала «$0.0000», найдено на стенде).
 - **Когда**: понедельник 05:07 Berlin (`DEDUP_AUTO_WEEKDAY=1`, `DEDUP_AUTO_TIME`; PTB 22.8: 1 = понедельник), после чистки памяти 04:30.
@@ -208,8 +208,8 @@
   не выбирать только здоровье и личные/семейные беды, остальное чувствительным не считается (решение Алексея). Пусто, мусор, исключение,
   safety-блок — стираем всё без «сувениров», в ответе «даже на память ничего не выбрала»; сбой модели стиранию не мешает. Если годен один номер —
   оставляется один факт (отдельный текст). Оставленные строки не меняются (срок `medium` прежний).
-- **Модель выбора:** `chat_tier(chat_id) == "paid"` → `FORGET_PICK_MODEL_ID` = Argon (второе осознанное исключение из «служебное — только
-  Luna», `docs/claude/models-and-costs.md`; модель чата `/flash` не учитывается), иначе `DEFAULT_MODEL_ID`. Вызов — `aux_create`,
+- **Модель выбора:** `chat_tier(chat_id) == "paid"` → `FORGET_PICK_MODEL_ID` = Neon пула (с 2026-12-02: Argon пула убран; Neon дешевле Argon у Google в ~3.7 раза, тот же кошелёк, фолбэк Neon → Neon у Google → Sol; второе осознанное исключение из «служебное — только
+  Luna», `docs/claude/models-and-costs.md`; модель чата `/carbon` не учитывается), иначе `DEFAULT_MODEL_ID`. Вызов — `aux_create`,
   `label="forget"`, `out_tokens(model, 200)`, `**aux_params(model)`, фолбэк не отключён; без `thinking`/`tools`/`cache_control`.
 - **Тексты** — константы `FORGET_TEXT_*` / `FORGET_DONE_*` в `bot.py`, фиксированные, от режима характера не зависят (как остальные ответы
   команд; инвариант про `tone` относится к промптам модели, `docs/claude/personas.md`). Клодушка говорит о себе в женском роде.

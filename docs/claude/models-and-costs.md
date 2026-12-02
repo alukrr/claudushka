@@ -1,7 +1,26 @@
-# Модели per-chat (реестр MODELS: Gemini Flash/Argon и GPT-6 Luna; с 2026-11-14 Luna вместо Flash-Lite, v2.16.0)
+# Модели per-chat (реестр MODELS: Gemini Carbon/Neon и GPT-6 Luna + нативные Google; с 2026-12-02 Carbon — дефолт paid, Flash/Argon пула убраны, v2.30.0)
 
 Перед правкой `MODELS`, `_set_chat_model`, `/luna /flash /argon`, `/models`, `_track_response`, `calc_llm_cost`, `/cost` —
 читай этот файл. Учёт, тарифы, `/cost` — `docs/claude/billing.md`.
+
+## Актуальный реестр (с 2026-12-02, v2.30.0, issue #32, ТЗ `docs/claude/tz-flash-argon-gone.md`)
+2026-12-01 пул убрал `gemini-3.8-flash` и `gemini-4-argon` (404 без списания). Теперь:
+- **`MODELS` (выбираются в чате):** `carbon` (`gemini-4-carbon`, лист $4/$20, **дефолт paid**, `PAID_DEFAULT_MODEL_KEY`, ответ ~18–20 с), `neon`, `luna`
+  (free + служебка) и нативные Google `argon_g` `neon_g` `flash_g` `lite`. Цены — ЛИСТОВЫЕ (пул списывает Алексею 0.4 × лист — личная скидка, раздел
+  «Замер кандидатов…» ниже; учёт бота завышает расход пула ×2.5, не трогаем).
+- **`SERVICE_MODELS` (не выбираются, нет команды, нет в `/models` и в `SETTINGS["model"]`):** `hydrogen` (`gemini-4-hydrogen`, лист $1.5/$7.5, запас 4000):
+  автодедуп (`DEDUP_AUTO_MODEL_ID`), второе звено Luna, запасной путь голоса. `get_chat_model` принимает только `_CHAT_MODEL_IDS`.
+- **`LEGACY_PRICES`:** `gemini-3.8-flash` и `gemini-4-argon` (пул) — цены и подписи старых строк `usage_log` (ступени Google: Argon с 2026-12-01 $4/$20, Flash с 2027-01-01).
+- **Команды:** `/carbon` — модель. `/flash` и `/argon` (пул модели убрал) — **не заглушки**: выбирают `flash_g` / `argon_g` (те же модели у Google, цена ×1.10)
+  и добавляют строку «Пул убрал эту модель — работаю через Google напрямую» (`GONE_POOL_NOTE`, `_set_chat_model(note=…)`). Выбор: заглушка заставила бы
+  человека искать замену, а явно выбравший Argon хотел именно эту модель. Их можно убрать отдельным релизом.
+- **Миграция `flash_argon_gone`** (`db._mig_flash_argon_gone`, после `no_anthropic_models` и `lite_gone`): `chat_models` `gemini-3.8-flash` → `gemini-4-carbon`
+  (Flash выбирали как «дефолт»), `gemini-4-argon` → `google-direct/gemini-4-argon` (явный выбор Argon сохранён — та же модель у Google). Точное сравнение,
+  идемпотентна, счётчики в лог. Argon можно было вести и на Carbon — решение «сохранить модель» принято по ТЗ; спросить Алексея, если нужно иначе.
+- **Служебные роли:** автодедуп — Hydrogen (`dedup_memory.py`: алиасы `hydrogen carbon neon luna`, `THINKING_HEADROOM` Hydrogen 6000); выбор «сувениров» `/forget` —
+  Neon пула (`FORGET_PICK_MODEL_ID`); дневной обзор — `argon_g` (не менялось); голос — Flash-Lite у Google, запасной Hydrogen пула (`media.md`).
+- **Фолбэк:** `docs/claude/model-fallback.md` (Carbon → Neon → Sol; Luna → Flash у Google → Hydrogen; нативные → Neon пула → GPT).
+- **Запас токенов (замер #31):** Carbon, Neon, Hydrogen думают — `out_tokens` даёт `+4000`; служебный JSON при малом `max_tokens` пуст (Carbon/Neon стабильны от 600, Hydrogen от 1000), с запасом — ок.
 
 **`MODELS` в bot.py — единственный источник правды.** Команды, цены, гейтинг по ролям, окна контекста, `/models` — оттуда.
 Строки моделей по месту больше не писать.
