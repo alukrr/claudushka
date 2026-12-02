@@ -6,7 +6,9 @@
     two-hops   — несуществующая модель пула (404) → Flash у Google с НЕВЕРНЫМ ключом (400 «API key not valid») → GPT Terra. Цепочку и ключ
                  подменяем только в этом процессе; бот стенда не трогаем.
     google-key — модель чата /flash_g с неверным ключом Google → Flash пула (если жив; иначе дальше Terra).
-    real       — просто вызов STAND_MODEL (по умолчанию gemini-3.8-flash) как есть: нормальный путь для сравнения времени.
+    carbon-neon — (#32) Carbon недоступен (404) → настоящий Neon пула.
+    voice      — (#32) голос: Google Flash-Lite, затем с неверным ключом Google — Hydrogen пула (файл STAND_VOICE).
+    real       — просто вызов STAND_MODEL (по умолчанию gemini-4-carbon) как есть: нормальный путь для сравнения времени.
 Печатает: по звеньям (по логу FALLBACK), модель ответа, время, последние строки usage_log (метка *_fallback). Тексты алертов админам в
 этом процессе уходят в лог («бот ещё не поднят») — их видно в выводе. Расход — копейки со счёта пула/Google.
 """
@@ -60,8 +62,34 @@ def main():
         m = bot.MODELS["flash_g"]["id"]
         print("цепочка:", bot.fallback_chain(m))
         asyncio.run(ask(m))
+    elif scenario == "carbon-neon":
+        # issue #32: Carbon (дефолт paid) недоступен (404, несуществующая модель с цепочкой Carbon) → НАСТОЯЩИЙ Neon пула → ответ.
+        ghost = "gemini-9-nonexistent"
+        bot.FALLBACK_CHAINS[ghost] = bot.FALLBACK_CHAINS[bot.MODELS["carbon"]["id"]]
+        print("цепочка:", bot.fallback_chain(ghost))
+        asyncio.run(ask(ghost))
+        bot._fallback_until.pop(ghost, None)
+    elif scenario == "voice":
+        # issue #32: голос. 1) Google жив — ответ Flash-Lite у Google; 2) ключ Google неверный — запасной путь Hydrogen пула.
+        # Файл — STAND_VOICE (ogg/opus с речью; по умолчанию /app/data/voice-32.ogg).
+        path = os.environ.get("STAND_VOICE", "/app/data/voice-32.ogg")
+        data = open(path, "rb").read()
+        bot.usage_ctx.set((CHAT, "group", None))
+        for name, key in (("Google (основной)", bot.GEMINI_API_KEY), ("ключ Google неверный → пул Hydrogen", "bad-key-for-stand-test")):
+            bot.GEMINI_API_KEY = key
+            bot._audio_direct_down_until = 0.0
+            t0 = time.monotonic()
+            text = asyncio.run(bot._transcribe_audio_gemini(data, "audio/ogg"))
+            print(f"[{name}] за {time.monotonic() - t0:.1f} с: {text!r}")
+        c = db.get_conn()
+        try:
+            for r in c.execute("SELECT label, model, input, output, thinking, cost_usd FROM usage_log WHERE chat_id = ? AND label LIKE 'voice%' ORDER BY ts DESC LIMIT 2", (CHAT,)):
+                print("usage_log:", tuple(r))
+        finally:
+            c.close()
+        return
     elif scenario == "real":
-        m = os.environ.get("STAND_MODEL", "gemini-3.8-flash")
+        m = os.environ.get("STAND_MODEL", "gemini-4-carbon")
         print("цепочка:", bot.fallback_chain(m))
         asyncio.run(ask(m))
     else:
