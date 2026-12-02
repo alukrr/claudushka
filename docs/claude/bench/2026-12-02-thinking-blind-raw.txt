@@ -1,0 +1,53 @@
+phase=blind base=https://router.apitoken.sale key_len=56 budget=0.2 now_utc=2026-12-02 09:13
+
+<stdin>:158: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+q0 gemini-4-carbon none 15.1s out=843 
+q0 gemini-4-carbon b1024 11.9s out=119 
+q0 gemini-4-carbon b2048 10.7s out=117 
+q0 gemini-4-carbon b4095 5.4s out=106 
+q0 gemini-4-hydrogen none 7.3s out=1045 
+q0 gemini-4-hydrogen b1024 8.0s out=623 
+q0 gemini-4-hydrogen b2048 13.9s out=551 
+q0 gemini-4-hydrogen b4095 4.5s out=564 
+q1 gemini-4-carbon none 22.3s out=1012 
+q1 gemini-4-carbon b1024 5.1s out=91 
+q1 gemini-4-carbon b2048 7.1s out=139 
+q1 gemini-4-carbon b4095 9.5s out=103 
+q1 gemini-4-hydrogen none 7.1s out=744 
+q1 gemini-4-hydrogen b1024 4.7s out=570 
+q1 gemini-4-hydrogen b2048 5.4s out=631 
+q1 gemini-4-hydrogen b4095 5.6s out=582 
+q2 gemini-4-carbon none 43.6s out=650 
+q2 gemini-4-carbon b1024 7.8s out=62 
+q2 gemini-4-carbon b2048 4.6s out=57 
+q2 gemini-4-carbon b4095 6.0s out=71 
+q2 gemini-4-hydrogen none 7.2s out=751 
+q2 gemini-4-hydrogen b1024 4.6s out=481 
+q2 gemini-4-hydrogen b2048 5.2s out=553 
+q2 gemini-4-hydrogen b4095 5.3s out=503 
+q3 gemini-4-carbon none 27.2s out=1099 
+q3 gemini-4-carbon b1024 8.2s out=197 
+q3 gemini-4-carbon b2048 12.5s out=164 
+q3 gemini-4-carbon b4095 5.6s out=206 
+q3 gemini-4-hydrogen none 7.3s out=883 
+q3 gemini-4-hydrogen b1024 7.2s out=575 
+q3 gemini-4-hydrogen b2048 5.6s out=607 
+q3 gemini-4-hydrogen b4095 6.9s out=638 
+q4 gemini-4-carbon none 14.6s out=677 
+q4 gemini-4-carbon b1024 9.5s out=283 
+q4 gemini-4-carbon b2048 6.9s out=177 
+q4 gemini-4-carbon b4095 6.8s out=126 
+q4 gemini-4-hydrogen none 7.9s out=996 
+q4 gemini-4-hydrogen b1024 6.8s out=847 
+q4 gemini-4-hydrogen b2048 6.2s out=777 
+q4 gemini-4-hydrogen b4095 7.1s out=599 
+q5 gemini-4-carbon none 13.8s out=550 
+q5 gemini-4-carbon b1024 4.7s out=63 
+q5 gemini-4-carbon b2048 7.6s out=68 
+q5 gemini-4-carbon b4095 15.8s out=68 
+q5 gemini-4-hydrogen none 5.5s out=757 
+q5 gemini-4-hydrogen b1024 4.3s out=472 
+q5 gemini-4-hydrogen b2048 4.3s out=460 
+q5 gemini-4-hydrogen b4095 4.0s out=401 
+
+расход по оценке (фактическое списание, 0.4 × лист): $0.109

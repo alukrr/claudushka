@@ -1,0 +1,18 @@
+phase=price base=https://router.apitoken.sale key_len=56 budget=0.28 now_utc=2026-12-02 09:11
+
+<stdin>:158: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+{'model': 'gemini-4-carbon', 'variant': 'none', 'inp': 18772, 'out': 200, 'seconds': 9.3, 'cost_actual_est': 0.0316, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-carbon', 'variant': 'b1024', 'inp': 18772, 'out': 203, 'seconds': 9.1, 'cost_actual_est': 0.0317, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-carbon', 'variant': 'b2048', 'inp': 2049, 'out': 210, 'seconds': 13.9, 'cost_actual_est': 0.005, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-carbon', 'variant': 'b4095', 'inp': 2049, 'out': 239, 'seconds': 13.0, 'cost_actual_est': 0.0052, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-hydrogen', 'variant': 'none', 'inp': 18775, 'out': 1062, 'seconds': 9.9, 'cost_actual_est': 0.0145, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-hydrogen', 'variant': 'b1024', 'inp': 18775, 'out': 439, 'seconds': 7.2, 'cost_actual_est': 0.0126, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-hydrogen', 'variant': 'b2048', 'inp': 2049, 'out': 340, 'seconds': 4.9, 'cost_actual_est': 0.0022, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-hydrogen', 'variant': 'b4095', 'inp': 2049, 'out': 631, 'seconds': 6.9, 'cost_actual_est': 0.0031, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-neon', 'variant': 'none', 'inp': 18775, 'out': 1208, 'seconds': 19.5, 'cost_actual_est': 0.0298, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-neon', 'variant': 'b1024', 'inp': 18775, 'out': 699, 'seconds': 10.5, 'cost_actual_est': 0.0267, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-neon', 'variant': 'b2048', 'inp': 2057, 'out': 631, 'seconds': 9.7, 'cost_actual_est': 0.0063, 'empty': False, 'err': None, 'stop': 'end_turn'}
+{'model': 'gemini-4-neon', 'variant': 'b4095', 'inp': 2049, 'out': 560, 'seconds': 9.2, 'cost_actual_est': 0.0058, 'empty': False, 'err': None, 'stop': 'end_turn'}
+Traceback (most recent call last):
+  File "<stdin>", line 300, in <module>
+TypeError: unsupported operand type(s) for -: 'str' and 'str'
