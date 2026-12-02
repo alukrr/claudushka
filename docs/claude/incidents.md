@@ -9,6 +9,15 @@
 `daily_chat_review`, дубль `run_daily` в `main()`, инвертированные
 `cmd_whitelist_on` / `cmd_captcha_on` (теперь ставят `True`).
 
+## 2026-12-01 — пул убрал Gemini 3.8 Flash и 4 Argon: дефолт paid переехал на Carbon (v2.30.0, issue #32)
+
+Прод. С утра 2026-12-01 пул отдаёт 404 «model does not exist» на `gemini-3.8-flash` и `gemini-4-argon` (без списания). Бот жил на фолбэке:
+каждый запрос Flash/Argon → 404 → Google напрямую (полный лист +10%, со счёта AI Studio; у пула для Алексея — 40% листа, личная скидка).
+В 14:51 кончилась предоплата Google (инцидент ниже, #30). Замер замен — #31 (`docs/claude/bench/2026-12-01-*`), слепая оценка: лучший — Carbon.
+Решение Алексея 2026-12-02: дефолт paid — Carbon пула, автодедуп — Hydrogen, голос — Flash-Lite у Google (запасной Hydrogen), миграция
+`chat_models` (`flash_argon_gone`: Flash → Carbon, Argon → Argon у Google). Устройство — `docs/claude/tz-flash-argon-gone.md`.
+Сломано было (найдено при разборе): `FORGET_PICK_MODEL_ID` указывал на Argon пула, дефолт модели чата — на Flash пула, цепочки Luna и нативных — на мёртвые id.
+
 ## 2026-12-01 — кончилась предоплата Google, а фолбэк не пошёл на GPT и алерт звал пополнить пул (v2.27.1, issue #30)
 
 Прод. С утра пул сбоил на Gemini: 529 «Overloaded» (05:41–08:02), с 08:41 — 404 «model `gemini-4-argon` does not exist» на Argon и Flash.

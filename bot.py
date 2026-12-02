@@ -133,15 +133,19 @@ else:
 FALLBACK_ENABLED = os.environ.get("FALLBACK_ENABLED", "1").strip() != "0"
 FALLBACK_MAX_HOPS = 2                  # переходов в цепочке не больше двух
 FALLBACK_CHAINS = {
-    "gpt-6-luna": ("google-direct/gemini-3.8-flash", "gemini-3.8-flash"),
-    "gemini-3.8-flash": ("google-direct/gemini-3.8-flash", "gpt-6.1-terra"),
-    "gemini-4-argon": ("google-direct/gemini-4-argon", "gpt-6.1-sol"),
+    # 2026-12-02 (issue #32): пул убрал Flash и Argon, дефолт платного чата — Carbon пула. Мёртвых id в цепочках нет
+    # (тест test_chains_have_no_dead_ids). Пул (404/529) — следующая модель ТОГО ЖЕ пула: кошелёк тот же, но модель другая.
+    "gemini-4-carbon": ("gemini-4-neon", "gpt-6.1-sol"),             # у Google Carbon в боте нет (carbon_g — только после решения Алексея)
     "gemini-4-neon": ("google-direct/gemini-4-neon", "gpt-6.1-sol"),
-    # Нативная полоса Google → та же модель пула → GPT.
-    "google-direct/gemini-3.8-flash": ("gemini-3.8-flash", "gpt-6.1-terra"),
-    "google-direct/gemini-4-argon": ("gemini-4-argon", "gpt-6.1-sol"),
+    # Luna: Flash у Google (живой, ключ GEMINI_API_KEY) → Hydrogen пула (быстрая и дешёвая; служебный JSON и слияние фактов замерены, #31).
+    "gpt-6-luna": ("google-direct/gemini-3.8-flash", "gemini-4-hydrogen"),
+    # Служебная Hydrogen (дедуп памяти, запас Luna): Google-полосы у неё нет — Neon пула, затем GPT.
+    "gemini-4-hydrogen": ("gemini-4-neon", "gpt-6.1-terra"),
+    # Нативная полоса Google → Neon пула → GPT (та же модель пула мертва: Flash и Argon пул убрал 2026-12-01).
+    "google-direct/gemini-3.8-flash": ("gemini-4-neon", "gpt-6.1-terra"),
+    "google-direct/gemini-4-argon": ("gemini-4-neon", "gpt-6.1-sol"),
     "google-direct/gemini-4-neon": ("gemini-4-neon", "gpt-6.1-sol"),
-    "google-direct/gemini-3.1-flash-lite": ("gemini-3.8-flash", "gpt-6.1-terra"),   # Lite в пуле нет
+    "google-direct/gemini-3.1-flash-lite": ("gemini-4-neon", "gpt-6.1-terra"),   # Lite в пуле нет
 }
 # После сбоя модели X следующие N секунд запросы на X сразу идут дальше по цепочке (без попытки и ожидания).
 FALLBACK_STICKY_SECONDS = int(os.environ.get("FALLBACK_STICKY_SECONDS", "300") or 300)
@@ -307,19 +311,17 @@ def _gprice(google_list_price: float) -> float:
 
 
 MODELS = {
-    # Пул тарифицирует Gemini по официальному прайсу Google (страница пула apitoken.sale/docs#models, сверка 2026-11-29: Argon
-    # $2/$10, Neon $3/$15, Flash $0.75/$3.75, кэш 5%/10%, записи кэша нет), минус скидка пула — поэтому ступени Google те же.
-    "argon":  {"id": "gemini-4-argon",            "label": "Gemini 4 Argon", "provider": "gemini",
-               "in": 2.0,  "out": 10.0, "price_steps": [("2026-12-01", 4.0, 20.0)], "cache_read_mult": 0.05,
+    # Пул тарифицирует Gemini по официальному прайсу Google (страница пула apitoken.sale/docs#models, сверка 2026-11-29: Neon
+    # $3/$15, кэш 5%, записи кэша нет), минус скидку пула — поэтому цены в MODELS ЛИСТОВЫЕ. 2026-12-01 пул убрал Gemini 3.8 Flash
+    # и 4 Argon (404 без списания): их записей здесь больше нет, их id — в LEGACY_PRICES (цены старых строк usage_log).
+    # Carbon — дефолт платного чата (решение Алексея 2026-12-02 по слепой оценке #31): лист $4/$20, ответ ~18–20 с.
+    "carbon": {"id": "gemini-4-carbon",           "label": "Gemini 4 Carbon", "provider": "gemini",
+               "in": 4.0,  "out": 20.0, "cache_read_mult": 0.05,
                "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
                "thinking_headroom": 4000},
-    # Neon: $3/$15 — сверено со страницей пула 2026-11-29 (раньше была оценка).
+    # Neon: $3/$15 — сверено со страницей пула 2026-11-29 (раньше была оценка). Первое запасное звено Carbon.
     "neon":   {"id": "gemini-4-neon",             "label": "Gemini 4 Neon", "provider": "gemini",
                "in": 3.0,  "out": 15.0, "cache_read_mult": 0.05,
-               "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
-               "thinking_headroom": 4000},
-    "flash":  {"id": "gemini-3.8-flash",          "label": "Gemini 3.8 Flash", "provider": "gemini",
-               "in": 0.75, "out": 3.75, "price_steps": [("2027-01-01", 1.5, 7.5)], "cache_read_mult": 0.1,
                "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
                "thinking_headroom": 4000},
     # Luna — служебные вызовы и free (с 2026-11-14, вместо убранной пулом Flash-Lite). GPT через /v1/messages: кэш
@@ -354,6 +356,15 @@ MODELS = {
                 "cache_read_mult": 0.1, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0,
                 "context": 1_000_000, "thinking_headroom": 1000},
 }
+# Служебные модели: НЕ выбираются в чате (нет команды, нет в /models и в реестре настроек), но им нужны цена, запас на
+# рассуждения и звено в FALLBACK_CHAINS. Hydrogen (с 2026-12-02, issue #32) — автодедуп памяти, запасное звено Luna и
+# запасной путь голоса; замер #31: думает, при малом max_tokens ответ пуст (служебный JSON стабилен от 1000), быстрая (~7 с).
+SERVICE_MODELS = {
+    "hydrogen": {"id": "gemini-4-hydrogen",       "label": "Gemini 4 Hydrogen", "provider": "gemini",
+                 "in": 1.5,  "out": 7.5, "cache_read_mult": 0.05,
+                 "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
+                 "thinking_headroom": 4000},
+}
 DEFAULT_MODEL_KEY = "luna"
 DEFAULT_MODEL_ID = MODELS[DEFAULT_MODEL_KEY]["id"]
 
@@ -370,6 +381,14 @@ LEGACY_PRICES = {
     "claude-sonnet-5": {"label": "Sonnet 5", "in": 2.0, "out": 10.0, "cache_read_mult": 0.1, **_CLAUDE_MULTS},
     "claude-opus-5":   {"label": "Opus 5",   "in": 5.0, "out": 25.0, "cache_read_mult": 0.1, **_CLAUDE_MULTS},
     "claude-opus-4-8": {"label": "Opus 4.8", "in": 5.0, "out": 25.0, "cache_read_mult": 0.1, **_CLAUDE_MULTS},
+    # Убраны пулом 2026-12-01 (404): только подписи и цены старых строк usage_log (/cost). Цены — лист Google (как в MODELS
+    # до удаления): Argon со ступенью с 2026-12-01, Flash — с 2027-01-01.
+    "gemini-4-argon": {"label": "Gemini 4 Argon", "provider": "gemini", "in": 2.0, "out": 10.0,
+                       "price_steps": [("2026-12-01", 4.0, 20.0)], "cache_read_mult": 0.05,
+                       "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0},
+    "gemini-3.8-flash": {"label": "Gemini 3.8 Flash", "provider": "gemini", "in": 0.75, "out": 3.75,
+                         "price_steps": [("2027-01-01", 1.5, 7.5)], "cache_read_mult": 0.1,
+                         "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0},
     "gemini-2.5-flash-lite": {"label": "Gemini 2.5 Flash-Lite", "provider": "gemini", "in": 0.10, "out": 0.40,
                               "cache_read_mult": 0.1, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0},
     # Убрана пулом 2026-11-14: только подписи и цены старых строк usage_log (/cost).
@@ -387,8 +406,9 @@ LEGACY_PRICES = {
 }
 DEFAULT_CACHE_MULTS = {"cache_read_mult": 0.1, "cache_write_5m_mult": 1.25, "cache_write_1h_mult": 2.0}
 
-_MODELS_BY_ID = {m["id"]: m for m in MODELS.values()}
-# Всё, у чего есть цена: выбираемые модели + легаси. Выбираемые перекрывают легаси.
+_CHAT_MODEL_IDS = frozenset(m["id"] for m in MODELS.values())   # то, что чат может выбрать (get_chat_model)
+_MODELS_BY_ID = {m["id"]: m for m in [*MODELS.values(), *SERVICE_MODELS.values()]}
+# Всё, у чего есть цена: выбираемые модели + служебные + легаси. Выбираемые перекрывают легаси.
 _PRICES_BY_ID = {**LEGACY_PRICES, **_MODELS_BY_ID}
 
 
@@ -1240,7 +1260,7 @@ def chat_tier(chat_id: int) -> str:
     return "paid" if db.get_balance(chat_id) > db.PAID_MIN_BALANCE else "free"
 
 
-PAID_DEFAULT_MODEL_KEY = "flash"    # модель платного чата, который ничего не выбирал
+PAID_DEFAULT_MODEL_KEY = "carbon"   # модель платного чата, который ничего не выбирал (с 2026-12-02; до этого flash)
 FREE_IMAGE_PROVIDER = "gpt"         # единственный провайдер картинок в free
 
 
@@ -1249,12 +1269,12 @@ FREE_MODEL_KEYS = ("luna",)   # модели, доступные в free: тол
 
 def get_chat_model(chat_id: int) -> str:
     """Эффективная модель чата: free → всегда Luna (выбора нет); запись chat_models НЕ трогаем — при возврате в paid
-    прошлый выбор восстанавливается. paid → выбор чата, иначе Flash; строка не из реестра → тоже Flash."""
+    прошлый выбор восстанавливается. paid → выбор чата, иначе Carbon (PAID_DEFAULT_MODEL_KEY); строка не из реестра → тоже Carbon."""
     if chat_tier(chat_id) == "free":
         return DEFAULT_MODEL_ID
     default = MODELS[PAID_DEFAULT_MODEL_KEY]["id"]
     saved = db.get_chat_model_db(chat_id, default)
-    return saved if saved in _MODELS_BY_ID else default
+    return saved if saved in _CHAT_MODEL_IDS else default
 
 
 def get_chat_image_provider(chat_id: int) -> str:
@@ -1994,12 +2014,15 @@ def image_price_text(key: str) -> str:
 # пул», а второй независимый провайдер.
 # 2026-10-28: gemini-3.6-flash пропала из каталога пула, расшифровка отвечала 404 → gemini-3.1-flash-lite (по докам пула
 # аудио inline принимают все текстовые модели Gemini). 2026-11-14: пул убрал и Flash-Lite — голос на gemini-3.8-flash.
+# 2026-12-02 (issue #32): пул убрал Flash (404), голос переехал: ОСНОВНОЙ путь — Gemini 3.1 Flash-Lite напрямую у Google
+# (GEMINI_AUDIO_DIRECT_MODEL, метка `voice`), ЗАПАСНОЙ — Hydrogen пула (GEMINI_AUDIO_MODEL_NAME, метка `voice_fallback`; на тишине
+# отвечает «тишина», замер #31; живую запись — проверить на стенде). Без GEMINI_API_KEY — только Hydrogen пула.
 # Аудио в пуле принимает ТОЛЬКО Gemini через нативный generateContent: у GPT `input_audio` → 400, /v1/audio/transcriptions →
-# 404 (проверено 2026-11-14), поэтому запасного провайдера у голоса В ПУЛЕ нет (запасной — прямой Google, ниже). Flash думает всегда — части ответа с "thought": true
+# 404 (проверено 2026-11-14), поэтому запасной провайдер у голоса — Gemini же. Hydrogen думает всегда — части ответа с "thought": true
 # в текст не берём (_audio_text_from_parts), рассуждения тарифицируются как выход (_record_gemini_usage).
 # GEMINI_AUDIO_MODEL в .env — смена без правки кода (нужен --force-recreate). OGG/Opus из Telegram на Flash — проверить на
 # первом же голосовом (стенд, docs/claude/staging-checklist-lite-gone.md).
-GEMINI_AUDIO_MODEL_NAME = os.environ.get("GEMINI_AUDIO_MODEL", "").strip() or "gemini-3.8-flash"
+GEMINI_AUDIO_MODEL_NAME = os.environ.get("GEMINI_AUDIO_MODEL", "").strip() or SERVICE_MODELS["hydrogen"]["id"]   # запасной путь, пул
 # Запасной путь голоса (2026-11-14, Gemini в пуле лежал часами с 429): прямой Google API с GEMINI_API_KEY (тот же ключ, что у
 # banana), модель gemini-3.1-flash-lite — в пуле её нет, у Google жива, OGG/Opus принимает (проверено с сервера 2026-11-14).
 # Включается, только если пул не вернул 200 (сеть, 429, 5xx, 404); 200 с пустым текстом — «речи нет», запасной путь не зовём.
@@ -2009,7 +2032,7 @@ GOOGLE_API_BASE_URL = "https://generativelanguage.googleapis.com"
 GEMINI_AUDIO_DIRECT_MODEL = os.environ.get("GEMINI_AUDIO_DIRECT_MODEL", "").strip() or "gemini-3.1-flash-lite"
 GEMINI_AUDIO_DIRECT_PRICES = {"gemini-3.1-flash-lite": {"in": 0.25, "audio_in": 0.50, "out": 1.50}}
 GEMINI_AUDIO_STICKY_SECONDS = FALLBACK_STICKY_SECONDS
-_audio_pool_down_until = 0.0   # monotonic; состояние провайдера, не чата — гонка между чатами безвредна (лишний вызов пула)
+_audio_direct_down_until = 0.0   # monotonic; состояние провайдера, не чата — гонка между чатами безвредна (лишний вызов Google)
 # POOL_BASE_URL — общий пул router.apitoken.sale, не только для Gemini: с добавлением
 # GPT Image 2 через него же идёт и OpenAI-совместимый /v1/images/generations.
 POOL_BASE_URL = "https://router.apitoken.sale"
@@ -2146,8 +2169,8 @@ def _audio_text_from_parts(parts: list) -> str:
 
 
 async def _transcribe_audio_gemini(audio_bytes: bytes, mime_type: str) -> str | None:
-    """Расшифровывает речь из голосового/видео через Gemini на пуле router.apitoken.sale
-    (тот же ANTHROPIC_API_KEY, что и Claude — не GEMINI_API_KEY). None — при любой
+    """Расшифровывает речь из голосового/видео через Gemini: основной путь — Flash-Lite напрямую у Google (GEMINI_API_KEY),
+    запасной — Hydrogen на пуле router.apitoken.sale (ANTHROPIC_API_KEY); порядок — с 2026-12-02. None — при любой
     ошибке или отсутствии речи.
 
     Запрос идёт через asyncio.to_thread — не блокирует event loop, как и _try_gemini_image
@@ -2155,7 +2178,7 @@ async def _transcribe_audio_gemini(audio_bytes: bytes, mime_type: str) -> str | 
     query-параметром — в URL секрета нет, текст сетевого исключения requests безопасно
     попадает в лог как есть.
     """
-    global _audio_pool_down_until
+    global _audio_direct_down_until
     import base64
     payload = {
         "contents": [{
@@ -2165,26 +2188,24 @@ async def _transcribe_audio_gemini(audio_bytes: bytes, mime_type: str) -> str | 
             ]
         }],
     }
-    direct = bool(GEMINI_API_KEY)
-    if not (direct and _audio_pool_down_until > time.monotonic()):
-        ok, text = await _gemini_audio_call(POOL_BASE_URL, ANTHROPIC_API_KEY, GEMINI_AUDIO_MODEL_NAME, payload, "Gemini audio")
+    if GEMINI_API_KEY and _audio_direct_down_until <= time.monotonic():
+        ok, text = await _gemini_audio_call(GOOGLE_API_BASE_URL, GEMINI_API_KEY, GEMINI_AUDIO_DIRECT_MODEL, payload,
+                                            "Google audio", direct=True)
         if ok:
-            _audio_pool_down_until = 0.0
+            _audio_direct_down_until = 0.0
             return text
-        if not direct:
-            return None
-        _audio_pool_down_until = time.monotonic() + GEMINI_AUDIO_STICKY_SECONDS
-        logger.warning(f"VOICE FALLBACK {GEMINI_AUDIO_MODEL_NAME} (пул) → {GEMINI_AUDIO_DIRECT_MODEL} (Google напрямую), "
-                       f"ближайшие {GEMINI_AUDIO_STICKY_SECONDS // 60} мин голос идёт сразу в Google")
-    _, text = await _gemini_audio_call(GOOGLE_API_BASE_URL, GEMINI_API_KEY, GEMINI_AUDIO_DIRECT_MODEL, payload,
-                                       "Google audio (запасной)", direct=True)
+        _audio_direct_down_until = time.monotonic() + GEMINI_AUDIO_STICKY_SECONDS
+        logger.warning(f"VOICE FALLBACK {GEMINI_AUDIO_DIRECT_MODEL} (Google напрямую) → {GEMINI_AUDIO_MODEL_NAME} (пул), "
+                       f"ближайшие {GEMINI_AUDIO_STICKY_SECONDS // 60} мин голос идёт сразу в пул")
+    _, text = await _gemini_audio_call(POOL_BASE_URL, ANTHROPIC_API_KEY, GEMINI_AUDIO_MODEL_NAME, payload,
+                                       "Gemini audio (запасной, пул)")
     return text
 
 
 async def _gemini_audio_call(base_url: str, api_key: str, model: str, payload: dict, tag: str,
                              direct: bool = False) -> tuple[bool, str | None]:
     """Один провайдер расшифровки (пул или прямой Google): (ответил ли 200 с разборчивым JSON, текст или None).
-    Ключ — заголовком, в URL секрета нет. Учёт: пул — `voice` по цене модели, прямой Google — `voice_fallback` по прайсу Google."""
+    Ключ — заголовком, в URL секрета нет. Учёт: прямой Google (основной) — `voice` по прайсу Google, пул (запасной) — `voice_fallback` по цене модели."""
     url = f"{base_url}/v1beta/models/{model}:generateContent"
     headers = {"x-goog-api-key": api_key}
     for attempt in range(1, GEMINI_MAX_RETRIES + 1):
@@ -2208,7 +2229,7 @@ async def _gemini_audio_call(base_url: str, api_key: str, model: str, payload: d
             if direct:
                 _record_gemini_direct_audio_usage(meta, model)
             else:
-                _record_gemini_usage(meta, model, "voice")
+                _record_gemini_usage(meta, model, "voice_fallback")
             return True, (text[:GEMINI_AUDIO_TRANSCRIPT_MAX_CHARS] if text else None)
 
         if resp.status_code in (429, 500, 502, 503, 504) and attempt < GEMINI_MAX_RETRIES:
@@ -2222,7 +2243,7 @@ async def _gemini_audio_call(base_url: str, api_key: str, model: str, payload: d
 
 
 def _record_gemini_direct_audio_usage(meta: dict, model: str) -> None:
-    """Учёт расшифровки через прямой Google API (метка `voice_fallback`): цена Google без скидки пула, аудио-токены входа
+    """Учёт расшифровки через прямой Google API (метка `voice`, основной путь с 2026-12-02): цена Google без скидки пула, аудио-токены входа
     (promptTokensDetails, modality AUDIO) — по `audio_in`, остальной вход — по `in`, рассуждения — как выход."""
     try:
         price = GEMINI_AUDIO_DIRECT_PRICES.get(model) or GEMINI_AUDIO_DIRECT_PRICES["gemini-3.1-flash-lite"]
@@ -2232,9 +2253,9 @@ def _record_gemini_direct_audio_usage(meta: dict, model: str) -> None:
         thoughts = meta.get("thoughtsTokenCount") or 0
         out = (meta.get("candidatesTokenCount") or 0) + thoughts
         cost = ((inp - audio) * price["in"] + audio * price["audio_in"] + out * price["out"]) / 1_000_000
-        _record_usage("llm", model, "voice_fallback", cost, inp, out, 0, 0, thinking=thoughts)
+        _record_usage("llm", model, "voice", cost, inp, out, 0, 0, thinking=thoughts)
     except Exception:
-        logger.exception("usage_log: не удалось записать voice_fallback")
+        logger.exception("usage_log: не удалось записать voice")
 
 
 async def _try_gpt_image(prompt: str, model_id: str, label: str) -> tuple[bytes | None, str | None, str | None]:
@@ -3534,7 +3555,7 @@ async def cmd_memory_backfill(update: Update, context: ContextTypes.DEFAULT_TYPE
 # где появилось новое (`db.dedup_due_groups`, таблица `memory_dedup_state`). Режим — `data/dedup_auto.json`: off | estimate (дефолт) | apply.
 DEDUP_AUTO_WEEKDAY = 1                         # PTB 22.8: 0 = воскресенье, 1 = понедельник
 DEDUP_AUTO_TIME = dt_time(5, 7, tzinfo=BERLIN_TZ)   # после чистки памяти 04:30
-DEDUP_AUTO_MODEL_ID = MODELS["flash"]["id"]    # сознательное исключение «служебка — Luna» (третье): Flash, метка memory_dedup
+DEDUP_AUTO_MODEL_ID = SERVICE_MODELS["hydrogen"]["id"]    # сознательное исключение «служебка — Luna» (третье): Hydrogen пула (с 2026-12-02, #32; Flash пул убрал), метка memory_dedup
 DEDUP_AUTO_MIN_FACTS = 10                      # группа меньше — не проверяем
 DEDUP_AUTO_MIN_NEW = 5                         # «есть новое»: новых фактов с прошлой проверки >= max(MIN_NEW, NEW_RATIO × фактов после неё)
 DEDUP_AUTO_NEW_RATIO = 0.2
@@ -3588,7 +3609,7 @@ class _DedupClientShim:
     class _Messages:
         @staticmethod
         def create(**kw):
-            # max_hops=1: как до цепочки (Flash пула → Flash у Google); слияние фактов GPT не поручаем
+            # max_hops=1: Hydrogen пула → Neon пула; слияние фактов GPT не поручаем
             return sync_create(label="memory_dedup", max_hops=1, **aux_params(kw.get("model")), **kw)
     messages = _Messages()
 
@@ -4413,9 +4434,10 @@ def build_group_messages(chat_id: int, reply_context: str = "", limit: int = GRO
 DAILY_REVIEW_MODEL_ID = MODELS["argon_g"]["id"]
 
 # --- /forget: подтверждение, область, «сувениры» (docs/claude/memory.md → «/forget», ТЗ docs/claude/tz-forget-confirm.md) ---
-# Выбор «сувениров» на Argon в платном чате — ВТОРОЕ осознанное исключение из «служебное — только Luna» (первое — обзор выше);
-# модель чата (/flash) не учитывается. Free — DEFAULT_MODEL_ID.
-FORGET_PICK_MODEL_ID = MODELS["argon"]["id"]
+# Выбор «сувениров» на Neon пула в платном чате (с 2026-12-02, #32; раньше Argon пула — его пул убрал: Neon дешевле Argon у Google в 3.7 раза,
+# тот же кошелёк, фолбэк neon → neon_g → Sol) — ВТОРОЕ осознанное исключение из «служебное — только Luna» (первое — обзор выше);
+# модель чата (/carbon) не учитывается. Free — DEFAULT_MODEL_ID.
+FORGET_PICK_MODEL_ID = MODELS["neon"]["id"]
 FORGET_CONFIRM_TTL = 300             # сколько живут кнопки предупреждения, с
 FORGET_BACKUP_DAYS = 30              # сколько хранится файл-копия стёртых строк
 FORGET_BACKUP_DIR = DATA_DIR / "forget-backups"
@@ -7509,7 +7531,7 @@ def _parse_target_chat(update: Update, context: ContextTypes.DEFAULT_TYPE, cmd: 
         return cur, False, f"ID чата — это число (обычно с минусом). Формат: /{cmd} -1001234567890"
 
 
-async def _set_chat_model(update: Update, context: ContextTypes.DEFAULT_TYPE, key: str):
+async def _set_chat_model(update: Update, context: ContextTypes.DEFAULT_TYPE, key: str, note: str = ""):
     """Переключение модели чата. key — ключ реестра MODELS, не API-строка.
 
     Права — can_change("model"): всё, кроме Luna, — «админ ИЛИ платный режим»; restricted в группе — ещё и только админы
@@ -7534,26 +7556,35 @@ async def _set_chat_model(update: Update, context: ContextTypes.DEFAULT_TYPE, ke
     if not ok:
         await update.effective_message.reply_text(why)
         return
-    await update.effective_message.reply_text(f"{label} → {meta['label']}.{warn}")
+    await update.effective_message.reply_text(f"{label} → {meta['label']}.{note}{warn}")
 
 
 async def cmd_claude_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/haiku /sonnet /opus /fable — заглушка на один релиз: пул закрыл модели Anthropic (2026-10-28)."""
     await update.effective_message.reply_text(
         "Модели Claude мне больше недоступны — их закрыл поставщик. Выбери другую в /models: "
-        "/argon, /neon, /flash, /luna или модели напрямую у Google — /argon_g, /neon_g, /flash_g, /lite.")
+        "/carbon, /neon, /luna или модели напрямую у Google — /argon_g, /neon_g, /flash_g, /lite.")
 
 
-async def cmd_argon(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await _set_chat_model(update, context, "argon")
+GONE_POOL_NOTE = "\nℹ️ Пул убрал эту модель (2026-12-01) — работаю через Google напрямую (цена — прайс Google +10%, см. /models)."
+
+
+async def cmd_carbon(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _set_chat_model(update, context, "carbon")
 
 
 async def cmd_neon(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _set_chat_model(update, context, "neon")
 
 
+async def cmd_argon(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/argon — пул убрал Argon 2026-12-01: команда выбирает ту же модель у Google (/argon_g) с пояснением (issue #32)."""
+    await _set_chat_model(update, context, "argon_g", note=GONE_POOL_NOTE)
+
+
 async def cmd_flash(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await _set_chat_model(update, context, "flash")
+    """/flash — пул убрал Flash 2026-12-01: команда выбирает ту же модель у Google (/flash_g) с пояснением (issue #32)."""
+    await _set_chat_model(update, context, "flash_g", note=GONE_POOL_NOTE)
 
 
 async def cmd_luna(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -7650,7 +7681,7 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Заголовок — по провайдеру модели (model_provider): Luna (GPT) не должна оказаться под «Gemini».
     group_titles = {"gemini": "Gemini через пул (явного кэша промпта нет; неявный срабатывает не всегда):",
                     "openai": "GPT (кэш промпта автоматический):",
-                    "google": "Gemini напрямую у Google (без запасной GPT: при сбое — та же модель через пул):"}
+                    "google": "Gemini напрямую у Google (при сбое — Neon пула, затем GPT):"}
     shown_provider = None
     for key, meta in MODELS.items():
         prov = "google" if meta.get("native") else model_provider(meta["id"])
@@ -7687,7 +7718,7 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if saved and saved != DEFAULT_MODEL_ID:
             lines.append(f"Прошлый выбор ({model_meta(saved)['label']}) вернётся в платном режиме.")
     if admin:
-        lines.append("Переключить чужой чат: /flash <chat_id>")
+        lines.append("Переключить чужой чат: /carbon <chat_id>")
     await update.effective_message.reply_text("\n".join(lines))
 
 
@@ -7915,10 +7946,9 @@ USER_HELP = """\
                    или «нарисуй "…"» — дословно; без кавычек Клодушка сама придумает картинку
   /models        — модели, режим (платный/бесплатный) и что сейчас у чата
   /luna          — GPT-6 Luna (единственная модель бесплатного режима)
-  /flash         — Gemini 3.8 Flash (платный режим, дефолт; кэша промпта нет)
-  /argon         — Gemini 4 Argon (платный режим, самая сильная; кэша промпта нет)
+  /carbon        — Gemini 4 Carbon (платный режим, дефолт; самая сильная, отвечает ~20 с; кэша промпта нет)
   /neon          — Gemini 4 Neon (платный режим, для кода и сложных рассуждений; кэша промпта нет)
-  /argon_g /neon_g /flash_g /lite — те же Argon, Neon и Flash и Gemini 3.1 Flash-Lite напрямую у Google (платный режим; цены — в /models)
+  /argon_g /neon_g /flash_g /lite — Argon, Neon, Flash и Gemini 3.1 Flash-Lite напрямую у Google (платный режим; цены — в /models); /argon и /flash — то же, что /argon_g и /flash_g (пул убрал эти модели)
   /searchmode    — откуда брать данные для поиска: auto|haiku|gpt|tavily (платный режим; без аргумента — текущий)
   /imagemodels   — какой провайдер картинок сейчас у чата
   /banana        — рисовать через Nano Banana 2.1 (платный режим)
@@ -7968,17 +7998,17 @@ ADMIN_HELP = """\
 Модели (без аргумента — текущий чат; с chat_id — любой, только админу):
   /models [chat_id]        — список моделей, цены, окно; ▸ = текущая
   /luna [chat_id]          — GPT-6 Luna — $0.10/$0.50, окно 872K (единственная модель бесплатного режима и всех служебных вызовов)
-  /flash [chat_id]         — Gemini 3.8 Flash — $0.75/$3.75, окно 1M (дефолт платного режима)
-  /argon [chat_id]         — Gemini 4 Argon — $2/$10, окно 1M (платный режим)
+  /carbon [chat_id]        — Gemini 4 Carbon — $4/$20, окно 1M (дефолт платного режима; ответ ~18–20 с)
   /neon [chat_id]          — Gemini 4 Neon — $3/$15, окно 1M (платный режим)
+  /flash, /argon [chat_id] — пул убрал Flash и Argon 2026-12-01: выбирают /flash_g и /argon_g (те же модели у Google) с пояснением
   /argon_g [chat_id]       — Gemini 4 Argon напрямую у Google — прайс Google +10% ($2.2/$11, с 01.12.2026 $4.4/$22); модель дневного обзора
   /neon_g [chat_id]        — Gemini 4 Neon напрямую у Google — прайс Google +10%: $3.3/$16.5
   /flash_g [chat_id]       — Gemini 3.8 Flash напрямую у Google — $0.825/$4.125 (с 01.01.2027 $1.65/$8.25)
   /lite [chat_id]          — Gemini 3.1 Flash-Lite напрямую у Google — $0.275/$1.65
-                             нативные: ключ GEMINI_API_KEY, мимо пула; при сбое Google — та же модель через пул (Lite → Flash)
-  chat_id — число с минусом, например: /flash -1001109809707
+                             нативные: ключ GEMINI_API_KEY, мимо пула; при сбое Google — Neon пула, затем GPT
+  chat_id — число с минусом, например: /carbon -1001109809707
   Gemini-модели без кэша промпта: вход каждый раз по полной цене. Если модель чата упала, ответ даёт другой поставщик, до двух переходов
-  (luna → Flash у Google → Flash пула; flash → Flash у Google → GPT Terra; argon и neon → та же у Google → GPT Sol; нативные — через пул, затем GPT;
+  (carbon → Neon пула → GPT Sol; neon → Neon у Google → GPT Sol; luna → Flash у Google → Hydrogen пула; нативные Google → Neon пула → GPT Terra/Sol;
   без GEMINI_API_KEY нативные звенья пропускаются), в /cost такие строки с меткой *_fallback; админам приходит причина сбоя.
   Всё, кроме Luna, — админу или чату в платном режиме. Выбор постоянный (chat_models), в бесплатном режиме
   не применяется (там всегда Luna), но и не стирается. Перед записью — пробный запрос (кроме Luna).
@@ -11522,6 +11552,7 @@ def main():
     app.add_handler(CommandHandler("ratelimit", cmd_ratelimit))
     app.add_handler(CommandHandler("cost", cmd_cost))
     app.add_handler(CommandHandler(["haiku", "sonnet", "opus", "fable"], cmd_claude_gone))
+    app.add_handler(CommandHandler("carbon", cmd_carbon))
     app.add_handler(CommandHandler("argon", cmd_argon))
     app.add_handler(CommandHandler("neon", cmd_neon))
     app.add_handler(CommandHandler("flash", cmd_flash))

@@ -27,8 +27,10 @@ GOOG = {"x-goog-api-key": KEY}
 GPT = ["gpt-6-luna", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-6.1-terra", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-sol",
        "gpt-6-astra"]
 # 2026-11-14: пул убрал gemini-3.1-flash-lite / 2.5-flash-lite / 2.5-flash / 3-flash-preview, добавил Hydrogen и Carbon.
-GEMINI = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"]
-GEMINI_GONE = ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash-preview"]
+# 2026-12-01: пул убрал gemini-3.8-flash и gemini-4-argon (404) — замер кандидатов на замену (issue #31).
+GEMINI = ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"]
+GEMINI_GONE = ["gemini-3.8-flash", "gemini-4-argon", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash",
+               "gemini-3-flash-preview"]
 CLAUDE = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]   # только проверка «живы ли»
 EXTRA_IDS = ["gemini-3.6-flash"] + GEMINI_GONE     # GEMINI_AUDIO_MODEL_NAME — голос/видео; только наличие в каталоге
 
@@ -341,7 +343,7 @@ def _wav(sec=1, rate=16000):
     return (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
             + b"data" + struct.pack("<I", len(data)) + data)
 WAV = base64.b64encode(_wav()).decode()
-for m in GEMINI + ["gemini-3.1-flash-lite"]:
+for m in GEMINI:
     t0 = time.monotonic()
     try:
         r = requests.post(f"{BASE}/v1beta/models/{m}:generateContent", headers=GOOG, timeout=60, json={

@@ -61,6 +61,7 @@ def groups(n=2):
 def test_aliases_and_prices():
     assert dm.NATIVE_ALIASES == {"flash_g": "google-direct/gemini-3.8-flash", "argon_g": "google-direct/gemini-4-argon",
                                  "neon_g": "google-direct/gemini-4-neon"}
+    assert set(dm.MODEL_ALIASES) == {"luna", "hydrogen", "carbon", "neon"}      # Flash и Argon пул убрал 2026-12-01
     for pool, nat in dm.NATIVE_FALLBACK.items():
         assert nat in dm.PRICING and dm.THINKING_HEADROOM[nat] == dm.THINKING_HEADROOM[pool]
         assert dm.is_native(nat) and not dm.is_native(pool)
@@ -71,41 +72,44 @@ def test_aliases_and_prices():
 def test_pool_400_unavailable_goes_to_google_and_sticks(native):
     client = FakeClient(make_exc(400, UNAVAILABLE))
     state = {}
-    res = list(dm.run_llm(groups(2), "gemini-3.8-flash", client, state=state))
+    res = list(dm.run_llm(groups(2), "gemini-4-neon", client, state=state))
     assert [r.status for r in res] == ["ok", "ok"]
-    assert all(r.model_used == "google-direct/gemini-3.8-flash" for r in res)
-    assert client.calls == ["gemini-3.8-flash"]             # пул спросили один раз, дальше сразу Google
-    assert native == ["google-direct/gemini-3.8-flash"] * 2
-    assert state["fallback"] == "google-direct/gemini-3.8-flash"
-    expected = dm.request_cost("google-direct/gemini-3.8-flash", 100, 50, 0, 0, 0)
+    assert all(r.model_used == "google-direct/gemini-4-neon" for r in res)
+    assert client.calls == ["gemini-4-neon"]             # пул спросили один раз, дальше сразу Google
+    assert native == ["google-direct/gemini-4-neon"] * 2
+    assert state["fallback"] == "google-direct/gemini-4-neon"
+    expected = dm.request_cost("google-direct/gemini-4-neon", 100, 50, 0, 0, 0)
     assert res[0].cost == pytest.approx(expected)          # цена — по фактической модели
 
 
 def test_5xx_also_falls_back(native):
-    res = list(dm.run_llm(groups(1), "gemini-4-argon", FakeClient(make_exc(503, "overloaded")), state={}))
-    assert res[0].status == "ok" and res[0].model_used == "google-direct/gemini-4-argon"
+    res = list(dm.run_llm(groups(1), "gemini-4-neon", FakeClient(make_exc(503, "overloaded")), state={}))
+    assert res[0].status == "ok" and res[0].model_used == "google-direct/gemini-4-neon"
 
 
 def test_ordinary_400_no_fallback(native):
-    res = list(dm.run_llm(groups(1), "gemini-3.8-flash", FakeClient(make_exc(400, "bad param")), state={}))
+    res = list(dm.run_llm(groups(1), "gemini-4-neon", FakeClient(make_exc(400, "bad param")), state={}))
     assert res[0].status == "error" and native == []
 
 
-def test_luna_has_no_fallback(native):
-    res = list(dm.run_llm(groups(1), "gpt-6-luna", FakeClient(make_exc(503, "down")), state={}))
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gemini-4-hydrogen", "gemini-4-carbon"])
+def test_no_google_lane_models_have_no_fallback(native, model):
+    """Luna, Hydrogen и Carbon без фолбэка: другой модели в дедупе не подменяем, Google-полосы у Hydrogen/Carbon в боте нет."""
+    assert model not in dm.NATIVE_FALLBACK
+    res = list(dm.run_llm(groups(1), model, FakeClient(make_exc(503, "down")), state={}))
     assert res[0].status == "error" and native == []
 
 
 def test_no_google_key_no_fallback(native, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY")
-    res = list(dm.run_llm(groups(1), "gemini-3.8-flash", FakeClient(make_exc(400, UNAVAILABLE)), state={}))
+    res = list(dm.run_llm(groups(1), "gemini-4-neon", FakeClient(make_exc(400, UNAVAILABLE)), state={}))
     assert res[0].status == "error" and native == []
 
 
 def test_pool_ok_no_fallback(native):
     client = FakeClient()
-    res = list(dm.run_llm(groups(1), "gemini-3.8-flash", client))
-    assert res[0].status == "ok" and res[0].model_used == "gemini-3.8-flash" and native == []
+    res = list(dm.run_llm(groups(1), "gemini-4-neon", client))
+    assert res[0].status == "ok" and res[0].model_used == "gemini-4-neon" and native == []
 
 
 def test_native_model_chosen_directly(native):

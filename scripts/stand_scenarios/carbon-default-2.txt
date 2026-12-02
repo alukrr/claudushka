@@ -1,0 +1,16 @@
+# issue #32, часть 2 — вторая группа БЕЗ явного выбора модели (дефолт Carbon), автодедуп estimate, /forget, /review.
+# Нужно: TESTER_GROUP_2 платная, в chat_models для неё НЕТ строки (удалить: qw "DELETE FROM chat_models WHERE chat_id=<id>"), админ — тестер a.
+to ${TESTER_GROUP_2}
+timeout 150
+a: /models
+expect: ▸ /carbon
+a: ${TESTER_BOT} привет! Ответь одним коротким предложением, кто ты.
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает
+b: ${TESTER_BOT} а что умеешь лучше всего? Одной фразой.
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает
+to bot
+a: /dedup_auto estimate
+expect: .{20,}
+expect_not: Traceback|Exception

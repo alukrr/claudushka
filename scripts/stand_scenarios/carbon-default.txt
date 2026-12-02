@@ -1,0 +1,71 @@
+# issue #32 — дефолт платного чата Carbon, Flash/Argon пула убраны (docs/claude/staging-checklist-carbon-default.md).
+# Нужно: TESTER_GROUP платная; админ — тестер a (EXTRA_ADMIN_IDS); на стенде ключ Google (GEMINI_API_KEY); для шага голоса — файл
+# /data/voice-32.ogg (ogg/opus с русской речью, лежит в data-tester, не в git). Тратит ≈ $0.3 (Carbon, Neon, Argon/Flash у Google, фото, голос).
+# Время ответа смотреть в выводе тестера (секунды до первого ответа) и в логе стенда.
+
+# --- личка a (админ: личный чат всегда платный) ---
+to bot
+timeout 120
+a: /models
+expect: ▸ /carbon
+expect: \$4/\$20
+expect_not: /flash |/argon |ydrogen
+a: /carbon
+expect: Gemini 4 Carbon
+a: Привет! Ответь одним коротким предложением: как тебя зовут и что ты умеешь?
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает
+
+# --- личка b: сначала платный режим (пополнение делает a как админ) ---
+a: /topup ${TESTER_B_ID} 2 стенд-32
+expect: .
+b: /id
+expect: User ID: \d+
+b: /models
+expect: ▸ /carbon
+b: Привет! Ответь одним коротким предложением: какой сегодня день недели не знаешь, но скажи, как у тебя дела.
+expect: .{10,}
+expect_not: Traceback|Exception
+
+# --- группа: оба тестера ---
+to group
+# группа до прогона была на явно выбранном Argon: миграция flash_argon_gone оставила его у Google (явный выбор сохраняется)
+a: /models
+expect: ▸ /argon_g
+a: /carbon
+expect: Gemini 4 Carbon
+a: ${TESTER_BOT} привет! Ответь одним коротким предложением, кто ты.
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает
+b: ${TESTER_BOT} а что умеешь лучше всего? Одной фразой.
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает
+
+# --- фото при боевом лимите: Carbon, затем Neon ---
+a: /carbon
+a file: files/two-color.png | ${TESTER_BOT} какие два цвета на картинке? Одной фразой.
+expect: красн|син|red|blue
+expect_not: Traceback|Exception
+a: /neon
+a file: files/two-color.png | ${TESTER_BOT} какие два цвета на картинке? Одной фразой.
+expect: красн|син|red|blue
+expect_not: Traceback|Exception
+a: /carbon
+
+# --- команды ---
+a: /flash
+expect: Пул убрал эту модель
+expect: Gemini 3.8 Flash \(Google\)
+a: /argon
+expect: Пул убрал эту модель
+expect: Gemini 4 Argon \(Google\)
+a: /luna
+expect: Luna
+a: /carbon
+expect: Gemini 4 Carbon
+
+# --- голос (ogg/opus, синтез Gemini TTS): в личку боту — адресованное, бот отвечает по расшифровке ---
+to bot
+a voice: /data/voice-32.ogg
+expect: .{5,}
+expect_not: Не смогла разобрать

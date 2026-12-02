@@ -1,0 +1,14 @@
+# #32: /forget (выбор «сувениров» — Neon пула) и ручной /review (Argon у Google, цепочка → Neon пула → GPT). Затрагивает данные ТЕСТЕРА b в личке стенда
+# (/forget стирает память b в личке — стенд, не прод). Нужно: у b в личке есть факты памяти (иначе «нечего стирать»); тестер a — админ.
+to bot
+timeout 150
+b: /forget
+expect: .{20,}
+expect_not: Traceback|Exception
+b click: Да
+expect: .{10,}
+expect_not: Traceback|Exception
+to group
+a: /review
+expect: .{20,}
+expect_not: Traceback|Exception|не отвечает

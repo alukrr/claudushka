@@ -4,9 +4,9 @@
 `_enter_fallback`, `FALLBACK_*`, `kwargs_for_model`, цен GPT в `LEGACY_PRICES` — читай этот файл. Ошибки API вообще — `api-errors.md`.
 
 ## Идея
-Модели чата — Gemini (Flash, Argon, Neon) и GPT-6 Luna через пул `router.apitoken.sale` (`/v1/messages`) и Gemini напрямую у Google
+Модели чата — Gemini (Carbon, Neon) и GPT-6 Luna через пул `router.apitoken.sale` (`/v1/messages`) и Gemini напрямую у Google
 (нативная полоса, `GEMINI_API_KEY`). Если модель недоступна, тот же запрос уходит по **цепочке до двух переходов**: другой
-поставщик той же Gemini, а последним звеном — GPT пула (Terra для Flash, Sol для Argon/Neon). Решение Алексея 2026-11-24: лучше
+поставщик той же Gemini (у Carbon — Neon того же пула), а последним звеном — GPT пула (Sol; Terra у Luna-ветки и нативных Flash/Lite). Решение Алексея 2026-11-24: лучше
 ответить не так, как обычно, чем промолчать (19.11 лежали пул-Gemini, а Luna/Terra отвечали за 1–2 с).
 Ответ приходит в формате Anthropic, поэтому `response_text`, `_track_response`, групповой транскрипт и история не менялись.
 
@@ -22,22 +22,28 @@ Claude-модели на Gemini; v2.0.0 убрал Claude целиком: `CLAUD
 
 | Основная | 1-й переход | 2-й переход |
 |---|---|---|
-| `gpt-6-luna` (free, ВСЕ служебные вызовы) | `google-direct/gemini-3.8-flash` | `gemini-3.8-flash` (пул) |
-| `gemini-3.8-flash` (дефолт paid) | `google-direct/gemini-3.8-flash` | `gpt-6.1-terra` |
-| `gemini-4-argon` | `google-direct/gemini-4-argon` | `gpt-6.1-sol` |
+| `gemini-4-carbon` (дефолт paid с 2026-12-02) | `gemini-4-neon` (пул) | `gpt-6.1-sol` |
 | `gemini-4-neon` | `google-direct/gemini-4-neon` | `gpt-6.1-sol` |
-| `google-direct/gemini-3.8-flash` | `gemini-3.8-flash` | `gpt-6.1-terra` |
-| `google-direct/gemini-4-argon` | `gemini-4-argon` | `gpt-6.1-sol` |
-| `google-direct/gemini-4-neon` | `gemini-4-neon` | `gpt-6.1-sol` |
-| `google-direct/gemini-3.1-flash-lite` | `gemini-3.8-flash` | `gpt-6.1-terra` |
+| `gpt-6-luna` (free, ВСЕ служебные вызовы) | `google-direct/gemini-3.8-flash` | `gemini-4-hydrogen` (пул) |
+| `gemini-4-hydrogen` (служебная: автодедуп, запас Luna) | `gemini-4-neon` (пул) | `gpt-6.1-terra` |
+| `google-direct/gemini-3.8-flash` | `gemini-4-neon` (пул) | `gpt-6.1-terra` |
+| `google-direct/gemini-4-argon` | `gemini-4-neon` (пул) | `gpt-6.1-sol` |
+| `google-direct/gemini-4-neon` | `gemini-4-neon` (пул) | `gpt-6.1-sol` |
+| `google-direct/gemini-3.1-flash-lite` | `gemini-4-neon` (пул) | `gpt-6.1-terra` |
+
+**2026-12-02 (issue #32, `docs/claude/tz-flash-argon-gone.md`):** пул убрал Flash и Argon (404 с 2026-12-01), их пул-звенья из цепочек ушли
+(тест `test_chains_have_no_dead_ids`). Carbon → Neon — ДРУГАЯ модель ТОГО ЖЕ пула (404/529 `should_fallback` пропускает; 402 пула при следующем
+звене в том же пуле — нет, кошелёк общий). У Google Carbon в боте нет (`carbon_g` — только по решению Алексея); у Hydrogen тоже. Hydrogen —
+`SERVICE_MODELS` (не выбирается в чате). Последнее звено Luna — Hydrogen (быстрая и дешёвая, служебный JSON и слияние фактов замерены, #31),
+не Neon (медленнее, дороже, думает больше). Нативные Flash/Argon/Lite при сбое Google идут на Neon пула — «та же модель пула» мертва.
 
 GPT — всегда ТОЛЬКО последнее звено; у Luna GPT в цепочке нет (она сама GPT: Luna → Gemini у Google → Gemini пула). Для Terra и Sol цепочек нет.
 История: до 2026-11-19 Gemini пула уходили на GPT; в 2026-11-19 (пул выключил Gemini целиком, инцидент в `incidents.md`) GPT заменён Google, а
 GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как последний рубеж на случай, когда лежат и пул, и Google.
 
-- **Без `GEMINI_API_KEY`** нативные звенья выкидываются из цепочки (`fallback_chain` проверяет ключ в момент вызова): Luna → Flash пула,
-  Flash → Terra, Argon/Neon → Sol (поведение прежних `FALLBACK_PAIRS_NO_GOOGLE`, которых больше нет). Нативная основная без ключа вообще не вызывается.
-- **Дневной обзор** (`DAILY_REVIEW_MODEL_ID` = Argon у Google) и **автодедуп** (`_DedupClientShim`, Flash пула) зовут `sync_create(..., max_hops=1)`:
+- **Без `GEMINI_API_KEY`** нативные звенья выкидываются из цепочки (`fallback_chain` проверяет ключ в момент вызова): Luna → Hydrogen пула,
+  Carbon → Neon → Sol, Neon → Sol (поведение прежних `FALLBACK_PAIRS_NO_GOOGLE`, которых больше нет). Нативная основная без ключа вообще не вызывается.
+- **Дневной обзор** (`DAILY_REVIEW_MODEL_ID` = Argon у Google) и **автодедуп** (`_DedupClientShim`, Hydrogen пула → Neon пула) зовут `sync_create(..., max_hops=1)`:
   GPT в их цепочку не входит (решение Алексея: обзор от GPT «скучный»; слияние фактов GPT не поручаем). Лежат оба — ошибка, как раньше.
   С v2.27.1 402 Google на основной Argon обзора переводит его на Argon пула (раньше — сразу ошибка).
   **Ручной `/review` — на полной цепочке (с GPT), это сознательное решение Алексея, не недосмотр: «ручной обзор просят явно, и ответ от GPT лучше ошибки»; автообзор 21:00 — без GPT.**
@@ -45,7 +51,7 @@ GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как после�
 - Модель любого звена должна быть в `MODELS`/`LEGACY_PRICES` (иначе `usage_log` посчитает по цене дефолтной); при старте `check_fallback_models`
   (фон, только warning) сверяет `MODELS` и звенья с `GET /v1/models` и с таблицей цен. **Наличие в каталоге работу не гарантирует**
   (`gemini-3.6/3.7-flash` были в каталоге, а апстрим отвечал 404).
-- Переход Luna → Flash дороже ×8 ($0.825/$4.125 против $0.10/$0.50; с 2027-01-01 Google вдвое дороже), Flash думает всегда: `kwargs_for_model`
+- Переход Luna → Flash у Google дороже ×8 ($0.825/$4.125 против $0.10/$0.50; с 2027-01-01 Google вдвое дороже), Flash думает всегда: `kwargs_for_model`
   пересобирает запас под целевую модель (`visible + 4000` у Gemini, `+ 2000` у GPT) — для КАЖДОГО звена от параметров ОСНОВНОЙ модели.
   Расход на нативную идёт со счёта Google (`GEMINI_API_KEY`), не с баланса пула; лимиты ключа Google (RPM/TPM) не проверялись.
 

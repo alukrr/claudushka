@@ -25,6 +25,8 @@ ANTHROPIC_API_KEY`), а НЕ напрямую в Google с отдельным `G
 авторизации (вместо `?key=` в URL) для этой функции больше не актуален общий класс бага
 «ключ в тексте сетевого исключения requests» — секрета в URL просто нет.
 
+**С 2026-12-02 (issue #32) порядок перевёрнут: основной путь — Gemini 3.1 Flash-Lite НАПРЯМУЮ у Google (`GEMINI_AUDIO_DIRECT_MODEL`, метка `voice`, цена — прайс Google, `_record_gemini_direct_audio_usage`), запасной — Hydrogen пула (`GEMINI_AUDIO_MODEL_NAME` = `gemini-4-hydrogen`, метка `voice_fallback`, цена по `MODELS`/`SERVICE_MODELS`).** Причина: пул убрал Flash (404 с 2026-12-01). Липкое окно (`_audio_direct_down_until`, 5 мин) — теперь про Google: отказ Google → следующие 5 минут голос сразу в пул; без `GEMINI_API_KEY` — только пул; 200 с пустым текстом от Google — «речи нет», пул не зовётся. На тишине Hydrogen отвечал «тишина», а Flash и Flash-Lite у Google выдумывали текст (замер #31); живую запись ogg/opus проверять на стенде. Лог: `VOICE FALLBACK gemini-3.1-flash-lite (Google напрямую) → gemini-4-hydrogen (пул)`. Всё ниже про «пул — основной, Google — запасной» — ИСТОРИЯ до 2026-12-02.
+
 **С 2026-11-14 модель — `gemini-3.8-flash`** (env `GEMINI_AUDIO_MODEL` переопределяет, нужен `--force-recreate`): пул убрал
 `gemini-3.1-flash-lite` (404; до того с 2026-10-28 голос шёл на ней, после пропажи `gemini-3.6-flash`), расшифровка голоса/кружочков
 снова отвечала `Gemini audio non-retryable error: HTTP 404`. **Аудио в пуле принимает только Gemini, нативный `generateContent`:**

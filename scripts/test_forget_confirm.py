@@ -403,7 +403,7 @@ def test_prompt_marks_facts_as_data_and_restricts_only_two_kinds(env, model):
     assert call["label"] == "forget"
 
 
-@pytest.mark.parametrize("tier,expected", [("paid", bot.MODELS["argon"]["id"]), ("free", bot.DEFAULT_MODEL_ID)])
+@pytest.mark.parametrize("tier,expected", [("paid", bot.MODELS["neon"]["id"]), ("free", bot.DEFAULT_MODEL_ID)])
 def test_model_by_tier(env, model, monkeypatch, tier, expected):
     monkeypatch.setattr(bot, "chat_tier", lambda cid: tier)
     fill(U, 6)
@@ -429,8 +429,8 @@ def test_usage_logged_with_forget_label_on_chat_of_the_press(env, monkeypatch):
     c = db.get_conn()
     rows = c.execute("SELECT chat_id, label, model FROM usage_log").fetchall()
     c.close()
-    assert [tuple(r) for r in rows] == [(G1, "forget", bot.MODELS["argon"]["id"])]
-    assert "label" not in calls[0] and calls[0]["model"] == bot.MODELS["argon"]["id"]   # метка в API не уходит
+    assert [tuple(r) for r in rows] == [(G1, "forget", bot.MODELS["neon"]["id"])]
+    assert "label" not in calls[0] and calls[0]["model"] == bot.MODELS["neon"]["id"]   # метка в API не уходит
 
 
 def test_gate_update_sets_usage_ctx_for_button_press(env):

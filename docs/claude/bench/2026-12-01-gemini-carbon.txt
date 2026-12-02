@@ -1,0 +1,54 @@
+base=https://router.apitoken.sale key_len=56 runs=5 images=False lanes=['messages', 'native']
+
+== каталог GET /v1/models
+HTTP 200, всего 29; claude в каталоге: ['anthropic/claude-fable-5', 'anthropic/claude-fable-5-1', 'anthropic/claude-fable-5-2', 'anthropic/claude-haiku-5-5', 'anthropic/claude-opus-5', 'anthropic/claude-opus-5-5', 'anthropic/claude-sonnet-5', 'anthropic/claude-sonnet-5-5']
+  gpt-6-luna               есть
+  gpt-5.6-luna             есть
+  gpt-5.6-terra            есть
+  gpt-6.1-terra            есть
+  gpt-5.6-sol              есть
+  gpt-6.1-sol              есть
+  gpt-6-sol                есть
+  gpt-6-astra              есть
+  gemini-4-hydrogen        есть
+  gemini-4-carbon          есть
+  gemini-4-neon            есть
+  gemini-3.6-flash         НЕТ
+  gemini-3.8-flash         НЕТ
+  gemini-4-argon           НЕТ
+  gemini-3.1-flash-lite    НЕТ
+  gemini-2.5-flash-lite    НЕТ
+  gemini-2.5-flash         НЕТ
+  gemini-3-flash-preview   НЕТ
+
+== Claude: жив ли (1 вызов, /v1/messages)
+  claude-haiku-5-5         HTTP 529: {'error': {'message': 'Overloaded', 'type': 'overloaded_error'}, 'request_id': 'req_2884fc5aee3e46b4bc2459a639361a89', 'type': 'error'} (0.3s)
+  claude-sonnet-5-5        HTTP 529: {'error': {'message': 'Overloaded', 'type': 'overloaded_error'}, 'request_id': 'req_d8bb720c164649e2b1437645a47edadc', 'type': 'error'} (0.1s)
+  claude-opus-5-5          HTTP 529: {'error': {'message': 'Overloaded', 'type': 'overloaded_error'}, 'request_id': 'req_e6bb7c45732e4a5ea1072320e439b3c5', 'type': 'error'} (0.1s)
+
+== Убранные Gemini: жив ли (1 вызов, /v1/messages)
+  gemini-3.8-flash         HTTP 404: {'error': {'message': 'The model `gemini-3.8-flash` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_6decb59c534c4cb39c0f8637db70a65a', 'type': 'error'} (0.1s)
+  gemini-4-argon           HTTP 404: {'error': {'message': 'The model `gemini-4-argon` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_bd1ed8ab0e224edab7ad51295ca8dfcd', 'type': 'error'} (0.1s)
+  gemini-3.1-flash-lite    HTTP 404: {'error': {'message': 'The model `gemini-3.1-flash-lite` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_4f4f04cad2ea47c89db2499c82261913', 'type': 'er… (0.1s)
+  gemini-2.5-flash-lite    HTTP 404: {'error': {'message': 'The model `gemini-2.5-flash-lite` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_78175d288e6d4d39a852dfd18ededaa7', 'type': 'er… (0.1s)
+  gemini-2.5-flash         HTTP 404: {'error': {'message': 'The model `gemini-2.5-flash` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_3885812840914d509cbcea0500fe6b3f', 'type': 'error'} (0.1s)
+  gemini-3-flash-preview   HTTP 404: {'error': {'message': 'The model `gemini-3-flash-preview` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_4e26570f11c34fb38c9fdf9bb853d0fa', 'type': 'e… (0.1s)
+
+== Текст в характере, служебный JSON, картинка на входе, инструменты
+  gemini-4-carbon          messages  first 17.42s total 18.42s [18.42, 13.43, 9.32, 18.79, 23.07] stream=False out=898 reas=None ret='gemini-4-carbon'
+      aux={'json_ok': False, 'time': 14.02, 'out': 300, 'reasoning': None, 'empty': True, 'sample': ''} headroom={'json_ok': True, 'time': 8.52, 'out': 423, 'reasoning': None}
+      img='Красного.' tools=['get_weather'] cc=HTTP 400: {'error': {'message': "Unsupported parameter: 'cache_control' is not supported with this endpoint (in system.0).", 'type': 'invalid_request_error'}, 'type': 'error'}
+      «Алексей, ну не собирать же тебе каждый раз условный Postgres или Kafka с нуля, как средневековому ремесленнику. Когда готовые образы уже лежат на Docker Hub или заботливо собраны твоим же CI/CD, Compose просто связывает весь этот зоопарк единой сетью, томами и переменными. В общем, это твой легальны…»
+  gemini-4-carbon          native    first 17.59s total 18.79s [15.98, 18.79, 19.99, 18.11, 20.29] stream=False out=110 reas=728 ret='gemini-4-carbon'
+      aux={'json_ok': False, 'time': 8.7, 'out': 3, 'reasoning': 297, 'empty': True, 'sample': ''} headroom={'json_ok': True, 'time': 11.16, 'out': 42, 'reasoning': 469}
+      img='Красного.' tools=['get_weather'] cc=-
+      «Лёш, ну не собирать же тебе каждый раз условные Postgres, Redis и Nginx с нуля, словно ты средневековый кузнец! Docker Compose без Dockerfile нужен, чтобы элегантно стянуть уже готовые образы из реестра и поднять всю инфраструктуру одной ленивой командой. В конце концов, высшее искусство девопса — э…»
+
+== Голос: нативный generateContent, 1 с тишины audio/wav inline (проверяем только, что модель принимает аудио)
+  gemini-4-hydrogen        HTTP 200 2.5s тишина
+  gemini-4-carbon          HTTP 200 6.0s Тишина.
+  gemini-4-neon            HTTP 200 5.2s тишина
+
+BENCH_JSON_BEGIN
+[{"model": "claude-haiku-5-5", "lane": "messages", "alive_check": "HTTP 529: {'error': {'message': 'Overloaded', 'type': 'overloaded_error'}, 'request_id': 'req_2884fc5aee3e46b4bc2459a639361a89', 'type': 'error'}"}, {"model": "claude-sonnet-5-5", "lane": "messages", "alive_check": "HTTP 529: {'error': {'message': 'Overloaded', 'type': 'overloaded_error'}, 'request_id': 'req_d8bb720c164649e2b1437645a47edadc', 'type': 'error'}"}, {"model": "claude-opus-5-5", "lane": "messages", "alive_check": "HTTP 529: {'error': {'message': 'Overloaded', 'type': 'overloaded_error'}, 'request_id': 'req_e6bb7c45732e4a5ea1072320e439b3c5', 'type': 'error'}"}, {"model": "gemini-3.8-flash", "lane": "messages", "alive_check": "HTTP 404: {'error': {'message': 'The model `gemini-3.8-flash` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_6decb59c534c4cb39c0f8637db70a65a', 'type': 'error'}"}, {"model": "gemini-4-argon", "lane": "messages", "alive_check": "HTTP 404: {'error': {'message': 'The model `gemini-4-argon` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_bd1ed8ab0e224edab7ad51295ca8dfcd', 'type': 'error'}"}, {"model": "gemini-3.1-flash-lite", "lane": "messages", "alive_check": "HTTP 404: {'error': {'message': 'The model `gemini-3.1-flash-lite` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_4f4f04cad2ea47c89db2499c82261913', 'type': 'er…"}, {"model": "gemini-2.5-flash-lite", "lane": "messages", "alive_check": "HTTP 404: {'error': {'message': 'The model `gemini-2.5-flash-lite` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_78175d288e6d4d39a852dfd18ededaa7', 'type': 'er…"}, {"model": "gemini-2.5-flash", "lane": "messages", "alive_check": "HTTP 404: {'error': {'message': 'The model `gemini-2.5-flash` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_3885812840914d509cbcea0500fe6b3f', 'type': 'error'}"}, {"model": "gemini-3-flash-preview", "lane": "messages", "alive_check": "HTTP 404: {'error': {'message': 'The model `gemini-3-flash-preview` does not exist or you do not have access to it.', 'type': 'not_found_error'}, 'request_id': 'req_4e26570f11c34fb38c9fdf9bb853d0fa', 'type': 'e…"}, {"model": "gemini-4-carbon", "lane": "messages", "ttft": 17.42, "total": 18.42, "totals": [18.42, 13.43, 9.32, 18.79, 23.07], "out": 898, "inp": 107, "reasoning": null, "model_ret": "gemini-4-carbon", "sample": "Алексей, ну не собирать же тебе каждый раз условный Postgres или Kafka с нуля, как средневековому ремесленнику. Когда готовые образы уже лежат на Docker Hub или заботливо собраны твоим же CI/CD, Compose просто связывает весь этот зоопарк единой сетью, томами и переменными. В общем, это твой легальны…", "streams": false, "aux": {"json_ok": false, "time": 14.02, "out": 300, "reasoning": null, "empty": true, "sample": ""}, "aux_headroom": {"json_ok": true, "time": 8.52, "out": 423, "reasoning": null}, "image_in": "Красного.", "tools": ["get_weather"], "cache_control": "HTTP 400: {'error': {'message': \"Unsupported parameter: 'cache_control' is not supported with this endpoint (in system.0).\", 'type': 'invalid_request_error'}, 'type': 'error'}"}, {"model": "gemini-4-carbon", "lane": "native", "ttft": 17.59, "total": 18.79, "totals": [15.98, 18.79, 19.99, 18.11, 20.29], "out": 110, "inp": 107, "reasoning": 728, "model_ret": "gemini-4-carbon", "sample": "Лёш, ну не собирать же тебе каждый раз условные Postgres, Redis и Nginx с нуля, словно ты средневековый кузнец! Docker Compose без Dockerfile нужен, чтобы элегантно стянуть уже готовые образы из реестра и поднять всю инфраструктуру одной ленивой командой. В конце концов, высшее искусство девопса — э…", "streams": false, "aux": {"json_ok": false, "time": 8.7, "out": 3, "reasoning": 297, "empty": true, "sample": ""}, "aux_headroom": {"json_ok": true, "time": 11.16, "out": 42, "reasoning": 469}, "image_in": "Красного.", "tools": ["get_weather"]}, {"audio_model": "gemini-4-hydrogen", "status": 200}, {"audio_model": "gemini-4-carbon", "status": 200}, {"audio_model": "gemini-4-neon", "status": 200}]
+BENCH_JSON_END

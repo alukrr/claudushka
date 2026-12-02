@@ -62,7 +62,7 @@ def test_choices_match_source_registries():
     assert [v for v, _ in S["persona"].choices(0)] == list(bot.PERSONAS)
     assert [v for v, _ in S["review_persona"].choices(0)] == ["off", *bot.PERSONAS]
     assert [v for v, _ in S["search_mode"].choices(0)] == list(bot.SEARCH_MODES)
-    assert dict(S["model"].choices(0))["argon"] == bot.MODELS["argon"]["label"]
+    assert dict(S["model"].choices(0))["carbon"] == bot.MODELS["carbon"]["label"]
     assert dict(S["persona"].choices(0))["toxic"] == bot.PERSONAS["toxic"]["label"]
     assert S["activity"].int_range == (0, 100) and S["activity"].choices is None
 
@@ -75,13 +75,13 @@ def test_restricted_values_from_registries():
 
 # ---------- can_change: таблица ----------
 def test_can_change_foreign_chat_only_bot_admin():
-    for key, val in (("model", "argon"), ("persona", "toxic"), ("search_mode", "gpt"), ("activity", "10"),
+    for key, val in (("model", "carbon"), ("persona", "toxic"), ("search_mode", "gpt"), ("activity", "10"),
                      ("review_persona", "toxic"), ("image_provider", "gpt")):
         ok, why = cc(key, val, in_target=False, target=OTHER, chat_admin=True)
         assert not ok and "другого чата" in why, key
         assert cc(key, val, in_target=False, target=OTHER, bot_admin=True)[0], key
     # тексты отказа разные у разных команд (как было)
-    assert "Без аргумента команда переключит" in cc("model", "argon", in_target=False, target=OTHER)[1]
+    assert "Без аргумента команда переключит" in cc("model", "carbon", in_target=False, target=OTHER)[1]
     assert "Без аргумента" not in cc("activity", "10", in_target=False, target=OTHER)[1]
 
 
@@ -95,10 +95,10 @@ def test_can_change_group_only():
 
 
 def test_can_change_model_free_and_restricted():
-    assert cc("model", "argon", tier="free")[1].startswith("Gemini 4 Argon — доступно в платном режиме")
+    assert cc("model", "carbon", tier="free")[1].startswith("Gemini 4 Carbon — доступно в платном режиме")
     assert "я и так на" in cc("model", "luna", tier="free")[1]
-    assert cc("model", "argon", tier="free", bot_admin=True)[0]            # админ бота сохраняет (с пометкой в команде)
-    assert cc("model", "argon", tier="free", chat_admin=True)[0] is False  # админ чата — нет
+    assert cc("model", "carbon", tier="free", bot_admin=True)[0]            # админ бота сохраняет (с пометкой в команде)
+    assert cc("model", "carbon", tier="free", chat_admin=True)[0] is False  # админ чата — нет
     ok, why = cc("image_provider", "bananapro")
     assert not ok and "дорогая" in why and "только админы чата и админы бота" in why
     assert cc("image_provider", "bananapro", chat_admin=True)[0] and cc("image_provider", "bananapro", bot_admin=True)[0]
@@ -144,7 +144,7 @@ def test_can_change_is_pure(tmpdb, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("can_change не должна трогать БД")
     monkeypatch.setattr(db, "get_conn", boom)
-    for key, val in (("model", "argon"), ("search_mode", "gpt"), ("activity", "5"), ("review_enabled", True),
+    for key, val in (("model", "carbon"), ("search_mode", "gpt"), ("activity", "5"), ("review_enabled", True),
                      ("image_provider", "bananapro"), ("autoignore", "off")):
         cc(key, val, chat_admin=True)
         cc(key, val, tier="free")
@@ -199,8 +199,8 @@ def test_apply_model_probe(tmpdb, monkeypatch):
         probes.append((chat_id, model_id))
 
     monkeypatch.setattr(bot, "_probe_model", fake_probe)
-    ok, _ = run(bot.apply_setting("model", GROUP, "argon", context=None, probe_chat_id=777))
-    assert ok and probes == [(777, "gemini-4-argon")] and db.get_chat_model_db(GROUP) == "gemini-4-argon"
+    ok, _ = run(bot.apply_setting("model", GROUP, "carbon", context=None, probe_chat_id=777))
+    assert ok and probes == [(777, "gemini-4-carbon")] and db.get_chat_model_db(GROUP) == "gemini-4-carbon"
     # Luna (дефолт) — без пробы
     probes.clear()
     ok, _ = run(bot.apply_setting("model", GROUP, "luna", context=None, probe_chat_id=777))
@@ -212,7 +212,7 @@ def test_apply_model_probe_failure_writes_nothing(tmpdb, monkeypatch):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(bot, "_probe_model", bad_probe)
-    ok, why = run(bot.apply_setting("model", GROUP, "argon", context=None, probe_chat_id=GROUP))
+    ok, why = run(bot.apply_setting("model", GROUP, "carbon", context=None, probe_chat_id=GROUP))
     assert not ok and "сейчас недоступна — модель не меняю" in why
     assert db.get_chat_model_db(GROUP) is None
 
@@ -224,8 +224,8 @@ def test_apply_model_free_skips_probe(tmpdb, monkeypatch):
         raise AssertionError("в free пробы нет")
 
     monkeypatch.setattr(bot, "_probe_model", bad_probe)
-    ok, _ = run(bot.apply_setting("model", GROUP, "argon"))
-    assert ok and db.get_chat_model_db(GROUP) == "gemini-4-argon"
+    ok, _ = run(bot.apply_setting("model", GROUP, "carbon"))
+    assert ok and db.get_chat_model_db(GROUP) == "gemini-4-carbon"
 
 
 # ---------- get ----------
