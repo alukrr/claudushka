@@ -281,11 +281,17 @@ elif args.phase == "price":
     for m in MODELS:
         for name, bud in VARIANTS:
             user = f"[журнал беседы, фон]\n{ctx_text}\n\n{PROMPTS[3]}"
+            b0 = (monthly().get(m) or {})
             r = call(m, SYSTEM, user, 4000, bud)
+            time.sleep(3)   # /usage обновляется с задержкой
+            a0 = (monthly().get(m) or {})
+            num2 = lambda d, k: float((d or {}).get(k) or 0)
+            real = {k: round(num2(a0, k) - num2(b0, k), 6) for k in ("cost", "list_cost", "input_tokens", "output_tokens")}
             p = LIST[m]
             cost = DISCOUNT * ((r.get("inp") or 0) * p[0] + (r.get("out") or 0) * p[1]) / 1e6 if not r.get("err") else None
             rec = {"model": m, "variant": name, "inp": r.get("inp"), "out": r.get("out"), "seconds": round(r["total"], 1),
-                   "cost_actual_est": round(cost, 4) if cost is not None else None, "empty": not (r.get("text") or "").strip(), "err": r.get("err"), "stop": r.get("stop")}
+                   "cost_actual_est": round(cost, 4) if cost is not None else None, "empty": not (r.get("text") or "").strip(), "err": r.get("err"), "stop": r.get("stop"),
+                   "usage_delta": real}
             rows.append(rec)
             OUT.append(rec)
             print(rec, flush=True)
@@ -295,9 +301,10 @@ elif args.phase == "price":
             break
     after = monthly()
     delta = {}
+    num = lambda d, k: float((d or {}).get(k) or 0)   # /usage отдаёт числа строками ("0.123") — приводим явно
     for m in MODELS:
         b, a = before.get(m) or {}, after.get(m) or {}
-        delta[m] = {k: round((a.get(k) or 0) - (b.get(k) or 0), 6) for k in ("cost", "list_cost", "input_tokens", "output_tokens", "requests")}
+        delta[m] = {k: round(num(a, k) - num(b, k), 6) for k in ("cost", "list_cost", "input_tokens", "output_tokens", "requests")}
     OUT.append({"usage_delta": delta})
     print("дельта /usage за фазу (cost — фактическое списание):", delta, flush=True)
 
