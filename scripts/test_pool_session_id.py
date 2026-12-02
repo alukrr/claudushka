@@ -136,7 +136,10 @@ def test_single_place_sets_the_header():
     src = (Path(bot.__file__)).read_text(encoding="utf-8")
     assert src.count('"x-session-id"') == 1
     code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#") and '"""' not in l)
-    assert code.count("sdk_client.messages.create(") == 1 and "client_noretry.messages.create(" not in code and " client.messages.create(**" not in code
+    fn = code[code.index("def _messages_create"):]
+    fn = fn[:fn.index("\n\n\n")]
+    assert code.count("sdk_client.messages.create(") == fn.count("sdk_client.messages.create(") == 2   # с заголовком и без (флаг POOL_SESSION_ID=0)
+    assert "client_noretry.messages.create(" not in code and " client.messages.create(**" not in code
 
 
 def test_flag_off_sends_no_header(monkeypatch):
