@@ -116,7 +116,8 @@ GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как после�
 ## `kwargs_for_model` — параметры под звено
 - `kwargs_for_model(kwargs, model)` — одна функция и для первого вызова, и для фолбэка (на КОПИИ — оригиналы нужны ветке
   обрезки): убирает `thinking`, `output_config`, `tools`, `tool_choice`, **все `cache_control`**; `max_tokens` = видимая часть
-  + `thinking_headroom` целевой модели (Gemini 4000, GPT 2000; при Luna → Flash запас 2000 заменяется на 4000). Для GPT `cache_control` на `/v1/messages` пул принимает
+  + `thinking_headroom` целевой модели (Gemini пула с `thinking` — 2000, Google напрямую — 4000, GPT 2000; при Luna → Flash у Google запас 2000 заменяется на 4000).
+  **С 2026-12-02 (issue #34):** после очистки `thinking` СТАВИТСЯ заново, но только если у ЦЕЛЕВОЙ модели есть поле `thinking_budget` (`thinking_budget(model)`: Carbon, Neon, Hydrogen — 1024; `native`, GPT, LEGACY — нет) — `{"type": "enabled", "budget_tokens": 1024}`, `max_tokens` не ниже 2000. Поэтому Carbon → Neon сохраняет бюджет, → Sol и → `google-direct/*` его не получает; вызывающие `thinking` не передают. `dedup_memory.py` (CLI) берёт ту же функцию через ленивый `import bot` (`_prepare`), из бота (`no_fallback`) бюджет ставит `sync_create`. Для GPT `cache_control` на `/v1/messages` пул принимает
   (200, бенч 28.10), но действие не доказано — не шлём; кэш у GPT автоматический.
 
 ## Липкое окно (circuit breaker)

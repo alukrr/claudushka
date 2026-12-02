@@ -63,7 +63,7 @@ def test_aliases_and_prices():
                                  "neon_g": "google-direct/gemini-4-neon"}
     assert set(dm.MODEL_ALIASES) == {"luna", "hydrogen", "carbon", "neon"}      # Flash и Argon пул убрал 2026-12-01
     for pool, nat in dm.NATIVE_FALLBACK.items():
-        assert nat in dm.PRICING and dm.THINKING_HEADROOM[nat] == dm.THINKING_HEADROOM[pool]
+        assert nat in dm.PRICING and dm.THINKING_HEADROOM[nat] >= dm.THINKING_HEADROOM[pool]   # Google без thinking — запас не меньше
         assert dm.is_native(nat) and not dm.is_native(pool)
     assert "gpt-6-luna" not in dm.NATIVE_FALLBACK          # Luna не подменяем другой моделью
     assert set(dm.MODEL_ALIASES.values()).isdisjoint(dm.NATIVE_ALIASES.values())   # TUI видит только пул

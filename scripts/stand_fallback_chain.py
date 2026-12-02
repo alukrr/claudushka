@@ -7,6 +7,8 @@
                  подменяем только в этом процессе; бот стенда не трогаем.
     google-key — модель чата /flash_g с неверным ключом Google → Flash пула (если жив; иначе дальше Terra).
     carbon-neon — (#32) Carbon недоступен (404) → настоящий Neon пула.
+    carbon-neon-sol — (#34) Carbon 404 → Neon (синтетический 529) → Sol: параметры каждого звена, без 400.
+    hydrogen-control — (#34) Hydrogen на группе ~100 фактов: 3 вызова без thinking и 3 с ним (токены/время).
     voice      — (#32) голос: Google Flash-Lite, затем с неверным ключом Google — Hydrogen пула (файл STAND_VOICE).
     real       — просто вызов STAND_MODEL (по умолчанию gemini-4-carbon) как есть: нормальный путь для сравнения времени.
 Печатает: по звеньям (по логу FALLBACK), модель ответа, время, последние строки usage_log (метка *_fallback). Тексты алертов админам в
@@ -69,6 +71,42 @@ def main():
         print("цепочка:", bot.fallback_chain(ghost))
         asyncio.run(ask(ghost))
         bot._fallback_until.pop(ghost, None)
+    elif scenario == "carbon-neon-sol":
+        # issue #34: Carbon 404 → настоящий Neon пула, Neon «падает» (синтетический 529) → настоящий Sol. Печатает параметры КАЖДОГО звена:
+        # thinking у Neon есть (1024), у Sol нет; 400 быть не должно.
+        import anthropic, httpx2
+        ghost = "gemini-9-nonexistent"
+        bot.FALLBACK_CHAINS[ghost] = bot.FALLBACK_CHAINS[bot.MODELS["carbon"]["id"]]
+        orig = bot._messages_create
+
+        def spy(sdk, kw):
+            print(f"  звено {kw['model']}: thinking={kw.get('thinking')} max_tokens={kw.get('max_tokens')}")
+            if kw["model"] == bot.MODELS["neon"]["id"]:
+                raise anthropic.APIStatusError("synthetic overload", response=httpx2.Response(529, request=httpx2.Request("POST", "http://x")), body=None)
+            return orig(sdk, kw)
+        bot._messages_create = spy
+        print("цепочка:", bot.fallback_chain(ghost))
+        asyncio.run(ask(ghost))
+        bot._messages_create = orig
+    elif scenario == "hydrogen-control":
+        # issue #34: поддержка пула говорит, что thinking у Hydrogen рассуждения не меняет — контрольный замер: 3 вызова с параметром и 3 без, одна группа из копии БД.
+        import json as _json, dedup_memory as dm
+        conn, tmp = dm.get_conn(False)
+        gs = [g for g in dm.load_groups(conn, min_facts=20) if len(g.facts) <= 140]
+        conn.close()
+        if tmp:
+            os.unlink(tmp)
+        g = min(gs, key=lambda x: abs(len(x.facts) - 100))
+        print("группа фактов:", len(g.facts))
+        payload = _json.dumps({"profile": g.profile, "facts": g.facts} if g.profile else g.facts, ensure_ascii=False)
+        system = dm.SYSTEM_PROMPT_PROFILE if g.profile else dm.SYSTEM_PROMPT
+        m = bot.SERVICE_MODELS["hydrogen"]["id"]
+        for name, extra in (("без thinking", {}), ("thinking 1024", {"thinking": {"type": "enabled", "budget_tokens": 1024}})):
+            for i in range(3):
+                t0 = time.monotonic()
+                r = bot.client_noretry.messages.create(model=m, max_tokens=8192 + 3000, system=system, messages=[{"role": "user", "content": payload}], **extra)
+                print(f"  {name} #{i + 1}: {time.monotonic() - t0:.1f} с, выход {r.usage.output_tokens}, stop={r.stop_reason}")
+        return
     elif scenario == "voice":
         # issue #32: голос. 1) Google жив — ответ Flash-Lite у Google; 2) ключ Google неверный — запасной путь Hydrogen пула.
         # Файл — STAND_VOICE (ogg/opus с речью; по умолчанию /app/data/voice-32.ogg).

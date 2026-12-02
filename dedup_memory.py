@@ -147,13 +147,13 @@ PRICING = {
 # а входят ли они в usage.output_tokens Anthropic-полосы — не проверено (docs/claude/model-fallback.md).
 # Лимит нестримового вывода Gemini — 32K (доки пула): MAX_OUT_TOKENS + запас = 12192, в лимит укладываемся.
 # Luna (GPT, пул «принимает и игнорирует» max_tokens) — запас 2000 как в bot.py; thinking/output_config вызов не шлёт никому.
-# Hydrogen (автодедуп): группа ~100 фактов даёт 9–12k токенов выхода с рассуждениями (замер #31, issue #32) — запас 6000 (max_tokens 14192,
-# в лимит нестримового вывода 32K укладываемся); Neon на 113 фактах упёрся в 12192 — обрезанные группы дедуп не применяет.
-THINKING_HEADROOM = {"gemini-4-hydrogen": 6000, "gemini-4-carbon": 4000, "gemini-4-neon": 4000, "gpt-6-luna": 2000}
-THINKING_EST = {"gemini-4-hydrogen": 1500, "gemini-4-carbon": 500, "gemini-4-neon": 500, "gpt-6-luna": 500}
-for _pool, _native in NATIVE_FALLBACK.items():   # нативная — та же модель, тот же запас
-    THINKING_HEADROOM[_native], THINKING_EST[_native] = THINKING_HEADROOM[_pool], THINKING_EST[_pool]
-for _native in ("google-direct/gemini-3.8-flash", "google-direct/gemini-4-argon"):   # у Google живы, у пула убраны (2026-12-01)
+# Пул-модели Gemini (Carbon, Neon, Hydrogen) с 2026-12-02 (issue #34) получают `thinking` с бюджетом 1024 (его ставит bot.kwargs_for_model — см. `_prepare`).
+# Hydrogen (автодедуп): группа ~100 фактов дала с `thinking` 4.3–5.2k токенов выхода (109 фактов; без него 9.4k — замеры #31/#33) — запас 3000
+# (max_tokens 11192, вдвое выше наблюдаемого максимума; в лимит нестримового вывода 32K укладываемся); обрезанные группы дедуп не применяет.
+# Запас Carbon/Neon пула — 2000 (как в bot.MODELS): с `thinking` весь ответ 100–750 токенов. У нативных Google (Neon_g, Flash_g, Argon_g) `thinking` нет — запас 4000.
+THINKING_HEADROOM = {"gemini-4-hydrogen": 3000, "gemini-4-carbon": 2000, "gemini-4-neon": 2000, "gpt-6-luna": 2000}
+THINKING_EST = {"gemini-4-hydrogen": 700, "gemini-4-carbon": 300, "gemini-4-neon": 600, "gpt-6-luna": 500}
+for _native in ("google-direct/gemini-4-neon", "google-direct/gemini-3.8-flash", "google-direct/gemini-4-argon"):   # Google: рассуждения без thinking
     THINKING_HEADROOM[_native], THINKING_EST[_native] = 4000, 500
 
 
@@ -168,6 +168,17 @@ def _native_create(**kwargs):
     return bot.google_native_create(retries=1, **kwargs)
 
 
+def _prepare(model: str, kwargs: dict) -> dict:
+    """Параметры вызова под модель — ТЕ ЖЕ, что у бота: `bot.kwargs_for_model` (одно место: `thinking` с бюджетом только моделям Gemini пула,
+    max_tokens не ниже 2000; логику не копируем). Импорт ленивый: работает там, где bot.py импортируется (контейнер); без него (голый хост,
+    тест без токена) параметры остаются как есть — как до #34."""
+    try:
+        import bot
+        return bot.kwargs_for_model({"model": model, **kwargs}, model)
+    except Exception:
+        return {"model": model, **kwargs}
+
+
 def create_with_fallback(client, model: str, state: dict, **kwargs):
     """(ответ, фактическая модель). state — общий на прогон: после первого перехода на Google весь остаток прогона
     идёт сразу туда (state["fallback"]). Фолбэк — только NATIVE_FALLBACK и только по api_errors.should_fallback."""
@@ -179,7 +190,7 @@ def create_with_fallback(client, model: str, state: dict, **kwargs):
     if is_native(used):
         return _native_create(model=used, **kwargs), used
     try:
-        return client.messages.create(model=used, **kwargs), used
+        return client.messages.create(**_prepare(used, kwargs)), used
     except Exception as e:
         import api_errors
         fb = NATIVE_FALLBACK.get(used)

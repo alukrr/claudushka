@@ -79,11 +79,11 @@ UNAVAILABLE = "Gemini models are currently unavailable on this service. Retrying
 def test_fallback_kwargs_strips_and_copies():
     system = [{"type": "text", "text": "s", "cache_control": {"type": "ephemeral"}}]
     messages = [{"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}]}]
-    kw = dict(model=NEON, system=system, messages=messages, max_tokens=100 + 4000,
+    kw = dict(model=NEON, system=system, messages=messages, max_tokens=100 + bot._headroom(NEON),
               thinking={"type": "adaptive"}, output_config={"effort": "low"}, tools=[{"type": "web_search"}])
     out = bot.kwargs_for_model(kw, TERRA)
     assert out["model"] == TERRA
-    assert out["max_tokens"] == 100 + bot._headroom(TERRA)       # запас Gemini заменён запасом GPT
+    assert out["max_tokens"] == 100 + bot._headroom(TERRA)       # запас Gemini заменён запасом GPT (Neon 2000 → Terra 2000)
     assert not {"thinking", "output_config", "tools"} & out.keys()
     assert "cache_control" not in str(out["system"]) + str(out["messages"])
     assert "cache_control" in str(system) and "cache_control" in str(messages) and "thinking" in kw  # оригиналы целы
@@ -118,8 +118,8 @@ def test_no_google_key_chains_skip_native(monkeypatch):
 
 def test_luna_to_flash_headroom_is_4000():
     """Переход Luna → Flash (Google): запас на рассуждения заменяется запасом Flash (4000 вместо 2000)."""
-    assert bot._headroom(LUNA) == 2000 and bot._headroom(CARBON) == 4000 and bot._headroom(FLASH_G) == 4000
-    assert bot._headroom(HYDROGEN) == 4000 and bot._headroom(NEON) == 4000
+    assert bot._headroom(LUNA) == 2000 and bot._headroom(FLASH_G) == 4000       # Google без thinking — запас 4000
+    assert bot._headroom(CARBON) == bot._headroom(HYDROGEN) == bot._headroom(NEON) == 2000   # пул с thinking (#34) — 2000
     kw = dict(model=LUNA, max_tokens=bot.out_tokens(LUNA, 100), system="s", messages=[])
     assert kw["max_tokens"] == 2100
     assert bot.kwargs_for_model(kw, FLASH_G)["max_tokens"] == 100 + 4000
