@@ -15,7 +15,7 @@ KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 ac = anthropic.Anthropic(api_key=KEY, base_url=BASE, max_retries=0, timeout=240)
 CAND = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"]
 REF = "gpt-6-luna"
-# Цена пула за 1M токенов (вход, выход) — apitoken.sale/docs#models на 2026-12-01 (со скидкой 50%, «pay»-колонка).
+# Цена по странице пула (скидка 50%); ФАКТИЧЕСКИ списывается 0.4 × лист (личная скидка), см. models-and-costs.md.
 PRICE = {"gemini-4-hydrogen": (0.75, 3.75), "gemini-4-carbon": (2.0, 10.0), "gemini-4-neon": (1.5, 7.5),
          "gpt-6-luna": (0.05, 0.25)}
 BUDGET_USD = 0.60
