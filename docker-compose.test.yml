@@ -15,6 +15,10 @@ services:
       - ./data-test:/app/data
     env_file:
       - .env.test
+    # A/B заголовка x-session-id (issue #35): `POOL_SESSION_ID=0 docker compose -f docker-compose.test.yml up -d --force-recreate claudushka-test` — без него;
+    # по умолчанию (переменная не задана) — включён, как на проде.
+    environment:
+      - POOL_SESSION_ID=${POOL_SESSION_ID:-1}
     # НЕТ /var/run/docker.sock и НЕТ .:/repo — /update на стенде не нужен и опасен
     # (self-update стенда не предусмотрен, обновление — только git pull + пересборка).
     # Поэтому НЕТ и git/docker.io в command: они там были только ради /update.
