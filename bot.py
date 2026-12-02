@@ -10,6 +10,7 @@ import time
 import asyncio
 import functools
 import hashlib
+import hmac
 import base64
 import contextvars
 from dataclasses import dataclass, field
@@ -913,11 +914,30 @@ def google_native_create(*, retries: int = 0, **kwargs):
         raise _google_status_error(resp.status_code, message, url)
 
 
+# --- Неявный кэш Gemini у пула: заголовок x-session-id (issue #35, docs/claude/prompt-cache.md → «Неявный кэш Gemini у пула») ---
+# Совет поддержки пула 2026-12-02: запросы одного диалога с одним `x-session-id` идут на один и тот же аккаунт пула, и неявный кэш срабатывает
+# со второго запроса; без заголовка запросы разлетаются по аккаунтам. Значение — HMAC-хэш «чат:полоса» с солью, СЫРОЙ chat_id/user_id пулу не уходит.
+# Полоса — метка вызова (`dialog`, `should_search`, `extract_memory`, …): у разных вызовов разный system, общая «сессия» сбивала бы кэш друг другу.
+# Ставит заголовок ТОЛЬКО `_messages_create` (пул); нативная полоса Google — без него. Соль — env POOL_SESSION_SALT, без неё — производная от токена бота.
+POOL_SESSION_SALT = os.environ.get("POOL_SESSION_SALT", "").strip()
+pool_lane: contextvars.ContextVar = contextvars.ContextVar("pool_lane", default="aux")
+
+
+def pool_session_id(chat_id: int | None, lane: str) -> str:
+    """Стабильное на (чат, полоса) значение x-session-id: 16 hex от HMAC-SHA256; id в открытом виде не содержит и обратно не восстанавливается без соли."""
+    key = (POOL_SESSION_SALT or f"claudushka-pool-session:{TELEGRAM_BOT_TOKEN}").encode()
+    lane = (lane or "aux").removesuffix("_fallback")
+    return hmac.new(key, f"{chat_id if chat_id is not None else 0}:{lane}".encode(), hashlib.sha256).hexdigest()[:16]
+
+
 def _messages_create(sdk_client, kwargs: dict):
-    """Единственное место, где уходит вызов модели: нативная модель Google → google_native_create, остальные → SDK пула."""
+    """Единственное место, где уходит вызов модели: нативная модель Google → google_native_create, остальные → SDK пула
+    (с заголовком x-session-id: чат берётся из usage_ctx, полоса — из pool_lane, которую ставят call_claude/sync_create)."""
     if is_native_model(kwargs.get("model")):
         return google_native_create(retries=0 if sdk_client is client_noretry else 1, **kwargs)
-    return sdk_client.messages.create(**kwargs)
+    ctx = usage_ctx.get()
+    session = pool_session_id(ctx[0] if ctx else None, pool_lane.get())
+    return sdk_client.messages.create(**kwargs, extra_headers={"x-session-id": session})
 
 
 # --- Фолбэк между провайдерами (docs/claude/model-fallback.md) ---
@@ -1117,9 +1137,13 @@ async def call_claude(context, chat_id: int | None, *, label: str, usage_label: 
     if context is not None and chat_id is not None:
         keepalive = functools.partial(_keep_chat_action, context.bot, chat_id, "typing")
 
-    response, used = await _call_with_fallback(
-        kwargs, lambda kw: functools.partial(_messages_create, client_noretry, kw),
-        label=label, keepalive=keepalive, fallback=fallback, max_hops=max_hops)
+    lane_token = pool_lane.set(usage_label or label.split()[0])
+    try:
+        response, used = await _call_with_fallback(
+            kwargs, lambda kw: functools.partial(_messages_create, client_noretry, kw),
+            label=label, keepalive=keepalive, fallback=fallback, max_hops=max_hops)
+    finally:
+        pool_lane.reset(lane_token)
     _track_response(used, response, _usage_label(usage_label or label.split()[0], used, kwargs.get("model", "")))
     return response
 
@@ -1147,13 +1171,17 @@ def sync_create(**kwargs):
     model = kwargs.get("model", "")
     run = _FallbackRun(model, True, max_hops)
     base = kwargs_for_model(kwargs, model)
-    while True:
-        try:
-            response = _messages_create(client, kwargs_for_model(base, run.model))   # SDK-ретраи отработали, дальше — звено
-            break
-        except Exception as exc:
-            if not run.advance(exc, label):
-                raise
+    lane_token = pool_lane.set(label)
+    try:
+        while True:
+            try:
+                response = _messages_create(client, kwargs_for_model(base, run.model))   # SDK-ретраи отработали, дальше — звено
+                break
+            except Exception as exc:
+                if not run.advance(exc, label):
+                    raise
+    finally:
+        pool_lane.reset(lane_token)
     used = run.model
     _track_response(used, response, label + "_fallback" if used != model else label)
     return response
