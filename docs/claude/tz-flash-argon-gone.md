@@ -1,6 +1,6 @@
 # ТЗ: пул убрал Flash и Argon — дефолт paid Carbon, Hydrogen служебная, голос на Flash-Lite у Google (issue #32, v2.30.0)
 
-Статус: **сделано** (ветка `feat/carbon-default`), стенд — `docs/claude/staging-checklist-carbon-default.md`.
+Статус: **сделано** (ветка `feat/carbon-default`), стенд пройден 2026-12-02 — `docs/claude/staging-checklist-carbon-default.md`.
 Основание: замер и слепая оценка #31 (`docs/claude/bench/2026-12-01-*`, сводка в `docs/claude/models-and-costs.md`), решение Алексея 2026-12-02.
 
 ## Что случилось
