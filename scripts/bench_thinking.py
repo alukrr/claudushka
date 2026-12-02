@@ -270,17 +270,19 @@ elif args.phase == "dedup":
 
 # ------------------------------------------------------------------ price (~25k входа)
 elif args.phase == "price":
-    rnd = random.Random(33)
     words = "стол окно река мост город чай книга дождь свет улица кошка лето холм ветер поезд берег лампа сад дверь облако хлеб гора лес песок".split()
-    ctx = []
-    while sum(len(x) for x in ctx) < 62000:
-        ctx.append(" ".join(rnd.choice(words) for _ in range(rnd.randint(6, 14))).capitalize() + ".")
-    ctx_text = " ".join(ctx)
+
+    def make_ctx(seed):   # свой фон на каждый вызов: иначе неявный кэш пула занижает вход (в замере 2026-12-02 input_tokens падал до 2049)
+        rnd = random.Random(seed)
+        ctx = []
+        while sum(len(x) for x in ctx) < 62000:
+            ctx.append(" ".join(rnd.choice(words) for _ in range(rnd.randint(6, 14))).capitalize() + ".")
+        return " ".join(ctx)
     before = monthly()
     rows = []
     for m in MODELS:
         for name, bud in VARIANTS:
-            user = f"[журнал беседы, фон]\n{ctx_text}\n\n{PROMPTS[3]}"
+            user = f"[журнал беседы, фон]\n{make_ctx(random.random())}\n\n{PROMPTS[3]}"
             b0 = (monthly().get(m) or {})
             r = call(m, SYSTEM, user, 4000, bud)
             time.sleep(3)   # /usage обновляется с задержкой
