@@ -920,6 +920,8 @@ def google_native_create(*, retries: int = 0, **kwargs):
 # Полоса — метка вызова (`dialog`, `should_search`, `extract_memory`, …): у разных вызовов разный system, общая «сессия» сбивала бы кэш друг другу.
 # Ставит заголовок ТОЛЬКО `_messages_create` (пул); нативная полоса Google — без него. Соль — env POOL_SESSION_SALT, без неё — производная от токена бота.
 POOL_SESSION_SALT = os.environ.get("POOL_SESSION_SALT", "").strip()
+# POOL_SESSION_ID=0 — выключить заголовок без правки кода (A/B на стенде, откат); по умолчанию включён.
+POOL_SESSION_ID = os.environ.get("POOL_SESSION_ID", "1").strip() != "0"
 pool_lane: contextvars.ContextVar = contextvars.ContextVar("pool_lane", default="aux")
 
 
@@ -935,6 +937,8 @@ def _messages_create(sdk_client, kwargs: dict):
     (с заголовком x-session-id: чат берётся из usage_ctx, полоса — из pool_lane, которую ставят call_claude/sync_create)."""
     if is_native_model(kwargs.get("model")):
         return google_native_create(retries=0 if sdk_client is client_noretry else 1, **kwargs)
+    if not POOL_SESSION_ID:
+        return sdk_client.messages.create(**kwargs)
     ctx = usage_ctx.get()
     session = pool_session_id(ctx[0] if ctx else None, pool_lane.get())
     return sdk_client.messages.create(**kwargs, extra_headers={"x-session-id": session})
