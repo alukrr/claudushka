@@ -21,7 +21,9 @@ from test_model_fallback import make_exc  # noqa: E402  (импортирует 
 import bot  # noqa: E402
 import db  # noqa: E402
 
-FLASH, ARGON, LUNA = (bot.MODELS[k]["id"] for k in ("flash", "argon", "luna"))
+CARBON, NEON, LUNA = (bot.MODELS[k]["id"] for k in ("carbon", "neon", "luna"))
+HYDROGEN = bot.SERVICE_MODELS["hydrogen"]["id"]
+FLASH, ARGON = "gemini-3.8-flash", "gemini-4-argon"   # убраны пулом 2026-12-01: только строки старых данных (миграция, usage_log)
 LITE_OLD = "gemini-3.1-flash-lite"   # убрана пулом 2026-11-14
 
 
@@ -30,8 +32,9 @@ def run(coro):
 
 
 def test_registry_has_no_claude():
-    assert set(bot.MODELS) == {"argon", "neon", "flash", "luna", "argon_g", "neon_g", "flash_g", "lite"}
-    for key, provider, price, headroom in (("argon", "gemini", (2.0, 10.0), 4000), ("neon", "gemini", (3.0, 15.0), 4000), ("flash", "gemini", (0.75, 3.75), 4000),
+    assert set(bot.MODELS) == {"carbon", "neon", "luna", "argon_g", "neon_g", "flash_g", "lite"}
+    assert set(bot.SERVICE_MODELS) == {"hydrogen"} and not set(bot.SERVICE_MODELS) & set(bot.MODELS)   # служебная: в чате не выбирается
+    for key, provider, price, headroom in (("carbon", "gemini", (4.0, 20.0), 4000), ("neon", "gemini", (3.0, 15.0), 4000),
                                            ("luna", "openai", (0.10, 0.50), 2000)):
         m = bot.MODELS[key]
         assert m["provider"] == provider and (m["in"], m["out"]) == price
@@ -42,12 +45,15 @@ def test_registry_has_no_claude():
     assert luna["id"] == "gpt-6-luna" and luna["label"] == "GPT-6 Luna" and luna["context"] == 872_000
     assert luna["cache_read_mult"] == 0.1 and luna["cache_write_5m_mult"] == 1.25 and luna["cache_write_1h_mult"] == 1.25
     assert bot.DEFAULT_MODEL_KEY == "luna" and bot.DEFAULT_MODEL_ID == LUNA
-    assert bot.MODELS[bot.PAID_DEFAULT_MODEL_KEY]["id"] == FLASH
+    assert bot.PAID_DEFAULT_MODEL_KEY == "carbon" and bot.MODELS[bot.PAID_DEFAULT_MODEL_KEY]["id"] == CARBON
+    h = bot.SERVICE_MODELS["hydrogen"]
+    assert (h["in"], h["out"], h["thinking_headroom"], h["provider"]) == (1.5, 7.5, 4000, "gemini")
     assert bot.FREE_MODEL_KEYS == ("luna",)
     assert bot.DAILY_REVIEW_MODEL_ID == "google-direct/gemini-4-argon"      # обзор — Argon напрямую у Google (2026-11-15)
-    assert bot.FALLBACK_CHAINS[bot.DAILY_REVIEW_MODEL_ID][0] == ARGON
+    assert bot.FALLBACK_CHAINS[bot.DAILY_REVIEW_MODEL_ID][0] == NEON       # Argon пула убран 2026-12-01 → Neon пула
+    assert bot.DEDUP_AUTO_MODEL_ID == HYDROGEN and bot.FORGET_PICK_MODEL_ID == NEON
     assert bot.model_provider("claude-opus-5-5") == "anthropic" and bot.model_provider(LITE_OLD) == "gemini"
-    assert not {FLASH, ARGON, LUNA} & bot.LEGACY_PRICES.keys()   # одна цена на строку
+    assert not {CARBON, NEON, HYDROGEN, LUNA} & bot.LEGACY_PRICES.keys()   # одна цена на строку
 
 
 def test_old_lite_rows_keep_label_and_price():
@@ -71,14 +77,18 @@ def test_calc_cost_gpt_cache_read():
 
 def test_get_chat_model(monkeypatch):
     monkeypatch.setattr(bot, "chat_tier", lambda c: "free")
-    monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None: ARGON)    # платный выбор в free не влияет
+    monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None: NEON)    # платный выбор в free не влияет
     assert bot.get_chat_model(1) == LUNA
     monkeypatch.setattr(bot, "chat_tier", lambda c: "paid")
-    assert bot.get_chat_model(1) == ARGON
+    assert bot.get_chat_model(1) == NEON
     monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None: "claude-sonnet-5-5")   # строка не из реестра
-    assert bot.get_chat_model(1) == FLASH
+    assert bot.get_chat_model(1) == CARBON
+    monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None: FLASH)    # Flash/Argon пула убраны — не выбираются
+    assert bot.get_chat_model(1) == CARBON
+    monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None: HYDROGEN)  # служебная Hydrogen — тоже не модель чата
+    assert bot.get_chat_model(1) == CARBON
     monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None: d)
-    assert bot.get_chat_model(1) == FLASH
+    assert bot.get_chat_model(1) == CARBON
 
 
 class Msg:
@@ -105,7 +115,7 @@ def test_set_model_free_flow(monkeypatch):
     upd, m = make_update()
     run(bot._set_chat_model(upd, ctx, "luna"))
     assert "и так" in m.sent[-1] and "GPT-6 Luna" in m.sent[-1]
-    run(bot._set_chat_model(upd, ctx, "flash"))
+    run(bot._set_chat_model(upd, ctx, "carbon"))
     assert "платном режиме" in m.sent[-1] and writes == []
 
 
@@ -124,7 +134,7 @@ def test_set_model_paid_probe_failure_does_not_write(monkeypatch):
         raise make_exc(529)
     _paid_setup(monkeypatch, writes, probe)
     upd, m = make_update()
-    run(bot._set_chat_model(upd, SimpleNamespace(args=[], bot=None), "argon"))
+    run(bot._set_chat_model(upd, SimpleNamespace(args=[], bot=None), "neon"))
     assert writes == [] and "недоступна" in m.sent[-1]
 
 
@@ -135,14 +145,14 @@ def test_set_model_paid_writes(monkeypatch):
         return None
     _paid_setup(monkeypatch, writes, probe)
     upd, m = make_update()
-    run(bot._set_chat_model(upd, SimpleNamespace(args=[], bot=None), "argon"))
-    assert writes == [ARGON]
+    run(bot._set_chat_model(upd, SimpleNamespace(args=[], bot=None), "neon"))
+    assert writes == [NEON]
 
 
 def test_claude_commands_are_stubs():
     upd, m = make_update()
     run(bot.cmd_claude_gone(upd, None))
-    assert "/argon" in m.sent[0] and "Claude" in m.sent[0] and "/luna" in m.sent[0] and "/argon_g" in m.sent[0]
+    assert "/carbon" in m.sent[0] and "Claude" in m.sent[0] and "/luna" in m.sent[0] and "/argon_g" in m.sent[0]
 
 
 def test_lite_is_native_model_again_and_luna_command_switches(monkeypatch):
@@ -150,7 +160,7 @@ def test_lite_is_native_model_again_and_luna_command_switches(monkeypatch):
     assert not hasattr(bot, "cmd_lite_gone")
     seen = []
 
-    async def fake_set(update, context, key):
+    async def fake_set(update, context, key, note=""):
         seen.append(key)
     monkeypatch.setattr(bot, "_set_chat_model", fake_set)
     run(bot.cmd_luna(upd, None))
@@ -159,7 +169,51 @@ def test_lite_is_native_model_again_and_luna_command_switches(monkeypatch):
     run(bot.cmd_flash_g(upd, None))
     run(bot.cmd_neon(upd, None))
     run(bot.cmd_neon_g(upd, None))
-    assert seen == ["luna", "lite", "argon_g", "flash_g", "neon", "neon_g"]
+    run(bot.cmd_carbon(upd, None))
+    assert seen == ["luna", "lite", "argon_g", "flash_g", "neon", "neon_g", "carbon"]
+
+
+@pytest.mark.parametrize("cmd,key,mid", [("cmd_flash", "flash_g", "google-direct/gemini-3.8-flash"),
+                                         ("cmd_argon", "argon_g", "google-direct/gemini-4-argon")])
+def test_gone_pool_commands_select_google_model_with_note(monkeypatch, cmd, key, mid):
+    """/flash и /argon (issue #32): пул модели убрал — команда выбирает ту же у Google и говорит об этом одной строкой."""
+    writes = []
+
+    async def probe(*a, **k):
+        return None
+    _paid_setup(monkeypatch, writes, probe)
+    upd, m = make_update()
+    run(getattr(bot, cmd)(upd, SimpleNamespace(args=[], bot=None)))
+    assert writes == [mid]
+    assert "Пул убрал эту модель" in m.sent[-1] and "Google напрямую" in m.sent[-1]
+    assert bot.MODELS[key]["id"] == mid
+
+
+def test_carbon_command_registered_and_selects_carbon(monkeypatch):
+    writes = []
+
+    async def probe(*a, **k):
+        return None
+    _paid_setup(monkeypatch, writes, probe)
+    upd, m = make_update()
+    run(bot.cmd_carbon(upd, SimpleNamespace(args=[], bot=None)))
+    assert writes == [CARBON] and "Gemini 4 Carbon" in m.sent[-1] and "Пул убрал" not in m.sent[-1]
+    src = Path(bot.__file__).read_text(encoding="utf-8")
+    assert 'CommandHandler("carbon", cmd_carbon)' in src
+
+
+def test_hydrogen_is_not_selectable_in_chat():
+    """Hydrogen — служебная: нет в реестре настроек (мини-приложение, /models), нет команды."""
+    assert "hydrogen" not in dict(bot.SETTINGS["model"].choices(0))
+    assert bot.SETTINGS["model"].validate("hydrogen") is not None
+    assert not hasattr(bot, "cmd_hydrogen")
+
+
+def test_neon_hydrogen_headroom_for_service_json():
+    """Замер #31: Neon и Hydrogen думают — при малом max_tokens ответ пуст. out_tokens даёт запас 4000 сверху на видимый ответ."""
+    for mid in (NEON, HYDROGEN, CARBON):
+        assert bot.out_tokens(mid, 300) == 4300
+        assert bot.kwargs_for_model({"model": mid, "max_tokens": 4300}, mid)["max_tokens"] == 4300
 
 
 def test_luna_needs_no_probe_in_paid_chat(monkeypatch):
@@ -172,8 +226,8 @@ def test_luna_needs_no_probe_in_paid_chat(monkeypatch):
     upd, m = make_update()
     run(bot._set_chat_model(upd, SimpleNamespace(args=[], bot=None), "luna"))
     assert writes == [LUNA] and probes == []
-    run(bot._set_chat_model(upd, SimpleNamespace(args=[], bot=None), "argon"))
-    assert writes == [LUNA, ARGON] and len(probes) == 1
+    run(bot._set_chat_model(upd, SimpleNamespace(args=[], bot=None), "neon"))
+    assert writes == [LUNA, NEON] and len(probes) == 1
 
 
 def test_models_listing_groups_by_provider(monkeypatch):
@@ -184,9 +238,10 @@ def test_models_listing_groups_by_provider(monkeypatch):
     upd, m = make_update()
     run(bot.cmd_models(upd, SimpleNamespace(args=[], bot=None)))
     text = m.sent[0]
-    assert (text.index("Gemini через пул") < text.index("/argon ") < text.index("/neon ") < text.index("/flash ") < text.index("GPT (")
+    assert (text.index("Gemini через пул") < text.index("/carbon ") < text.index("/neon ") < text.index("GPT (")
             < text.index("/luna") < text.index("Gemini напрямую у Google") < text.index("/argon_g") < text.index("/neon_g") < text.index("/lite"))
     assert "▸ /luna" in text and "$0.1/$0.5" in text and "872k" in text
+    assert "$4/$20" in text and "/flash " not in text and "/argon " not in text and "hydrogen" not in text.lower()   # Hydrogen в чате не выбирается
     assert "только Luna" in text
 
 
@@ -195,7 +250,7 @@ def test_help_mentions_luna_not_lite():
         assert "/luna" in text and "GPT-6 Luna" in text
         assert "/argon_g" in text and "/flash_g" in text and "/lite" in text   # нативная полоса Google
         assert "/neon" in text and "/neon_g" in text
-    assert "luna → Flash у Google → Flash пула" in bot.ADMIN_HELP   # фолбэк на нативную полосу (2026-11-19), цепочка из двух переходов (v2.21.0)
+    assert "luna → Flash у Google → Hydrogen пула" in bot.ADMIN_HELP and "/carbon" in bot.ADMIN_HELP   # фолбэк на нативную полосу (2026-11-19), цепочка из двух переходов (v2.21.0)
     assert "GPT Terra" in bot.ADMIN_HELP and "GPT Sol" in bot.ADMIN_HELP
     assert "Luna" in bot.TIER_FREE_MSG and "Lite" not in bot.TIER_FREE_MSG
 
@@ -247,6 +302,51 @@ def test_migration_lite_gone_idempotent_on_temp_db(tmp_path):
     conn.close()
 
 
+def test_migration_flash_argon_gone(tmp_path):
+    """flash_argon_gone (issue #32): Flash → Carbon, Argon → Argon у Google; точное сравнение, чужое не трогает, идемпотентна."""
+    conn = sqlite3.connect(str(tmp_path / "t.db"))
+    conn.executescript("""
+        CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER);
+        CREATE TABLE chat_models (chat_id INTEGER PRIMARY KEY, model TEXT NOT NULL);
+        CREATE TABLE chat_search_mode (chat_id INTEGER PRIMARY KEY, mode TEXT NOT NULL);
+    """)
+    conn.executemany("INSERT INTO chat_models VALUES (?, ?)", [
+        (1, FLASH), (2, ARGON), (3, "gemini-3.8-flash-x"), (4, "gemini-4-neon"), (5, "google-direct/gemini-3.8-flash"),
+        (6, "claude-sonnet-5-5"), (7, "claude-opus-5-5"), (8, "gpt-6-luna")])
+    conn.commit()
+    conn.isolation_level = None
+    db._run_once(conn, "no_anthropic_models", db._mig_no_anthropic)      # бывшие Sonnet/Opus → Flash/Argon…
+    db._run_once(conn, "lite_gone", db._mig_lite_gone)
+    db._run_once(conn, "flash_argon_gone", db._mig_flash_argon_gone)      # …и дальше → Carbon / Argon у Google
+    got = dict(conn.execute("SELECT chat_id, model FROM chat_models").fetchall())
+    assert got == {1: CARBON, 2: "google-direct/gemini-4-argon", 3: "gemini-3.8-flash-x", 4: "gemini-4-neon",
+                   5: "google-direct/gemini-3.8-flash", 6: CARBON, 7: "google-direct/gemini-4-argon", 8: "gpt-6-luna"}
+    conn.execute("INSERT INTO chat_models VALUES (9, ?)", (FLASH,))
+    db._run_once(conn, "flash_argon_gone", db._mig_flash_argon_gone)      # маркер есть — второй раз не выполняется
+    assert conn.execute("SELECT model FROM chat_models WHERE chat_id = 9").fetchone()[0] == FLASH
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations WHERE name = 'flash_argon_gone'").fetchone()[0] == 1
+    db._mig_flash_argon_gone(conn)                                        # и сама функция идемпотентна
+    assert dict(conn.execute("SELECT chat_id, model FROM chat_models").fetchall())[1] == CARBON
+    conn.close()
+
+
+def test_migrated_rows_are_valid_chat_models():
+    """Куда мигрируют строки, то модель чата: get_chat_model их принимает (а не падает на дефолт молча)."""
+    assert CARBON in bot._CHAT_MODEL_IDS and "google-direct/gemini-4-argon" in bot._CHAT_MODEL_IDS
+    assert FLASH not in bot._CHAT_MODEL_IDS and ARGON not in bot._CHAT_MODEL_IDS and HYDROGEN not in bot._CHAT_MODEL_IDS
+
+
+def test_old_pool_rows_keep_price_and_label():
+    """Строки usage_log на Flash/Argon пула (до 2026-12-01) — цена и подпись из LEGACY_PRICES (ступени Google те же)."""
+    from datetime import datetime
+    flash, argon = bot.price_meta(FLASH), bot.price_meta(ARGON)
+    assert flash["label"] == "Gemini 3.8 Flash" and argon["label"] == "Gemini 4 Argon"
+    assert bot.effective_price(flash, datetime(2026, 11, 30, tzinfo=bot.BERLIN_TZ)) == (0.75, 3.75)
+    assert bot.effective_price(argon, datetime(2026, 11, 30, tzinfo=bot.BERLIN_TZ)) == (2.0, 10.0)
+    assert bot.effective_price(argon, datetime(2026, 12, 2, tzinfo=bot.BERLIN_TZ)) == (4.0, 20.0)
+    assert FLASH not in bot._MODELS_BY_ID and ARGON not in bot._MODELS_BY_ID and not bot.is_native_model(FLASH)
+
+
 def test_init_db_creates_luna_default_and_runs_lite_gone(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "fresh.db")
     db.init_db()
@@ -267,7 +367,8 @@ def test_audio_transcript_drops_thought_parts():
 
 
 def test_audio_model_default_and_usage_counts_thoughts(monkeypatch):
-    assert bot.GEMINI_AUDIO_MODEL_NAME == "gemini-3.8-flash" or os.environ.get("GEMINI_AUDIO_MODEL")
+    assert bot.GEMINI_AUDIO_MODEL_NAME == HYDROGEN or os.environ.get("GEMINI_AUDIO_MODEL")   # запасной путь голоса — пул
+    assert bot.GEMINI_AUDIO_DIRECT_MODEL == "gemini-3.1-flash-lite" or os.environ.get("GEMINI_AUDIO_DIRECT_MODEL")   # основной — Google
     rec = []
     monkeypatch.setattr(bot, "_record_usage", lambda *a, **k: rec.append((a, k)))
     meta = {"promptTokenCount": 1000, "candidatesTokenCount": 100, "thoughtsTokenCount": 300}

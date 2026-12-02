@@ -30,10 +30,10 @@ data/dedup_runs/, калибровка оценок — data/dedup_calibration.j
                  формулировке (например "Поделился фото" / "Поделился фото в чате" /
                  "Отправил фото в чат" -> один факт). Один вызов модели на группу
                  (user_id, context, chat_id, tier) — СТОИТ ДЕНЕГ, задаётся --model
-                 (короткое имя luna / flash / argon / neon — GPT-6 Luna, Gemini 3.8 Flash, 4 Argon, 4 Neon через пул,
-                 flash_g / argon_g / neon_g — те же Gemini напрямую у Google (GEMINI_API_KEY, только в контейнере);
+                 (короткое имя luna / hydrogen / carbon / neon — GPT-6 Luna, Gemini 4 Hydrogen, 4 Carbon, 4 Neon через пул,
+                 flash_g / argon_g / neon_g — Gemini напрямую у Google (GEMINI_API_KEY, только в контейнере);
                  те же имена, что команды бота; дефолт luna, либо полная API-строка; выбор вручную. Если пул не
-                 отвечает на Gemini — та же модель у Google до конца прогона (Luna без фолбэка);
+                 отвечает на Neon — та же модель у Google до конца прогона (Luna, Hydrogen и Carbon без фолбэка: Google-полосы у них в боте нет);
                  оценка цены приблизительна: рассуждения идут в вывод). Старые записи группы удаляются, вместо
                  них вставляется объединённый список с tier и (для medium)
                  максимальным expires_at среди объединяемых записей. Нужен пакет
@@ -72,13 +72,13 @@ data/dedup_runs/, калибровка оценок — data/dedup_calibration.j
 
   # --mode llm на голом хосте: нужны `pip install anthropic==1.7.0` и ключ в окружении
   set -a; source .env; set +a
-  ./dedup_memory.py --mode llm --model flash --user-id 592441
-  sudo -E ./dedup_memory.py --mode llm --model flash --user-id 592441 --apply
+  ./dedup_memory.py --mode llm --model hydrogen --user-id 592441
+  sudo -E ./dedup_memory.py --mode llm --model hydrogen --user-id 592441 --apply
 
   # --mode llm через контейнер — ПРОЩЕ: anthropic и ключ там уже есть, sudo не нужен
   # (процесс внутри контейнера и так root), /repo — это ~/claudushka, смонтирован туда
-  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model flash --user-id 592441
-  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model flash --user-id 592441 --apply
+  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model hydrogen --user-id 592441
+  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model hydrogen --user-id 592441 --apply
 
   # --mode delete — убрать конкретный неверный факт (dry-run покажет совпадения и id)
   ./dedup_memory.py --mode delete --user-id 592441 --fact "Учит сербский язык"
@@ -109,8 +109,8 @@ DB_PATH = Path(__file__).resolve().parent / "data" / "claudushka.db"
 # (NATIVE_FALLBACK ниже) только на ТУ ЖЕ модель у другого поставщика.
 MODEL_ALIASES = {
     "luna": "gpt-6-luna",
-    "flash": "gemini-3.8-flash",
-    "argon": "gemini-4-argon",
+    "hydrogen": "gemini-4-hydrogen",   # автодедуп бота с 2026-12-02 (issue #32): Flash и Argon пул убрал 2026-12-01
+    "carbon": "gemini-4-carbon",
     "neon": "gemini-4-neon",
 }
 # Нативная полоса Google (те же имена, что команды бота): мимо пула, по GEMINI_API_KEY, через адаптер bot.google_native_create.
@@ -123,8 +123,6 @@ NATIVE_ALIASES = {
 # до конца прогона (липко: пул лежит долго, не тратим вызов на каждую группу). Модель та же — смеси результатов двух
 # моделей нет. Luna — без фолбэка (другой модели в дедупе не подменяем). Без GEMINI_API_KEY — ошибка как раньше.
 NATIVE_FALLBACK = {
-    "gemini-3.8-flash": "google-direct/gemini-3.8-flash",
-    "gemini-4-argon": "google-direct/gemini-4-argon",
     "gemini-4-neon": "google-direct/gemini-4-neon",
 }
 
@@ -132,9 +130,9 @@ NATIVE_FALLBACK = {
 # scripts/test_model_fallback.py::test_dedup_pricing_matches_bot (общего модуля нет — решение за Алексеем, ТЗ п. 3.2).
 # Кортеж: (in, out, cache_read_mult, cache_write_5m_mult, cache_write_1h_mult).
 PRICING = {
-    "gemini-4-argon": (2.0, 10.0, 0.05, 1.0, 1.0),
+    "gemini-4-hydrogen": (1.5, 7.5, 0.05, 1.0, 1.0),
+    "gemini-4-carbon": (4.0, 20.0, 0.05, 1.0, 1.0),
     "gemini-4-neon": (3.0, 15.0, 0.05, 1.0, 1.0),
-    "gemini-3.8-flash": (0.75, 3.75, 0.1, 1.0, 1.0),
     "gpt-6-luna": (0.10, 0.50, 0.1, 1.25, 1.25),
     # Нативные — базовая цена MODELS бота (прайс Google ×1.10), БЕЗ ступеней price_steps: оценка дедупа приблизительна
     # (Argon у Google дорожает вдвое с 2026-12-01 — здесь не учтено).
@@ -147,12 +145,16 @@ PRICING = {
 # Запас к max_tokens — как thinking_headroom в bot.py (бесплатный: платятся только реальные токены).
 # Оценка стоимости ПРИБЛИЗИТЕЛЬНАЯ: THINKING_EST — ~480 токенов на короткий ответ (замер 2026-10-24),
 # а входят ли они в usage.output_tokens Anthropic-полосы — не проверено (docs/claude/model-fallback.md).
-# Лимит нестримового вывода argon — 32K (доки пула): MAX_OUT_TOKENS + запас = 12192, в лимит укладываемся.
+# Лимит нестримового вывода Gemini — 32K (доки пула): MAX_OUT_TOKENS + запас = 12192, в лимит укладываемся.
 # Luna (GPT, пул «принимает и игнорирует» max_tokens) — запас 2000 как в bot.py; thinking/output_config вызов не шлёт никому.
-THINKING_HEADROOM = {"gemini-4-argon": 4000, "gemini-4-neon": 4000, "gemini-3.8-flash": 4000, "gpt-6-luna": 2000}
-THINKING_EST = {"gemini-4-argon": 500, "gemini-4-neon": 500, "gemini-3.8-flash": 500, "gpt-6-luna": 500}
+# Hydrogen (автодедуп): группа ~100 фактов даёт 9–12k токенов выхода с рассуждениями (замер #31, issue #32) — запас 6000 (max_tokens 14192,
+# в лимит нестримового вывода 32K укладываемся); Neon на 113 фактах упёрся в 12192 — обрезанные группы дедуп не применяет.
+THINKING_HEADROOM = {"gemini-4-hydrogen": 6000, "gemini-4-carbon": 4000, "gemini-4-neon": 4000, "gpt-6-luna": 2000}
+THINKING_EST = {"gemini-4-hydrogen": 1500, "gemini-4-carbon": 500, "gemini-4-neon": 500, "gpt-6-luna": 500}
 for _pool, _native in NATIVE_FALLBACK.items():   # нативная — та же модель, тот же запас
     THINKING_HEADROOM[_native], THINKING_EST[_native] = THINKING_HEADROOM[_pool], THINKING_EST[_pool]
+for _native in ("google-direct/gemini-3.8-flash", "google-direct/gemini-4-argon"):   # у Google живы, у пула убраны (2026-12-01)
+    THINKING_HEADROOM[_native], THINKING_EST[_native] = 4000, 500
 
 
 def is_native(model: str) -> bool:
@@ -1232,7 +1234,7 @@ def main():
     p.add_argument("--tier", choices=["long", "medium"], default=None)
     p.add_argument("--limit-groups", type=int, default=None, help="только для --mode llm")
     p.add_argument("--model", default="luna",
-                    help="только для --mode llm — короткое имя (luna/flash/argon/neon через пул, "
+                    help="только для --mode llm — короткое имя (luna/hydrogen/carbon/neon через пул, "
                          "flash_g/argon_g/neon_g напрямую у Google, как в bot.py) или полная API-строка")
     p.add_argument("--fact", default=None,
                     help="только для --mode delete — текст факта на удаление (точное "

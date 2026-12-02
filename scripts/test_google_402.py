@@ -20,8 +20,9 @@ import api_errors  # noqa: E402
 import bot  # noqa: E402
 Path.mkdir = _orig_mkdir
 
-ARGON, ARGON_G, SOL = "gemini-4-argon", "google-direct/gemini-4-argon", "gpt-6.1-sol"
-FLASH, FLASH_G = "gemini-3.8-flash", "google-direct/gemini-3.8-flash"
+# 2026-12-02: Flash и Argon пула убраны — та же форма цепочек (пул → Google → GPT; нативная → пул) на Neon.
+ARGON, ARGON_G, SOL = "gemini-4-neon", "google-direct/gemini-4-neon", "gpt-6.1-sol"
+FLASH, FLASH_G = "gemini-4-neon", "google-direct/gemini-4-neon"
 DEPLETED = "Your prepayment credits are depleted. Please go to https://ai.studio/projects to manage your project and billing."
 
 

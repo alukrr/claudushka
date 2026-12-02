@@ -80,6 +80,16 @@ def _mig_lite_gone(conn: sqlite3.Connection) -> None:
     logger.info(f"lite_gone: chat_models gemini-3.1-flash-lite -> gpt-6-luna: {n}")
 
 
+def _mig_flash_argon_gone(conn: sqlite3.Connection) -> None:
+    """2026-12-02 (issue #32): пул убрал gemini-3.8-flash и gemini-4-argon (404 с 2026-12-01). Flash выбирали в основном как «дефолт» —
+    такие чаты переезжают на дефолт платного режима gemini-4-carbon (решение Алексея); явно выбранный Argon сохраняем —
+    та же модель у Google (google-direct/gemini-4-argon). Точное сравнение; идентификаторы заморожены на момент миграции;
+    строго ПОСЛЕ no_anthropic (тот пишет id Flash/Argon для бывших Sonnet/Opus). Обратного пути нет. Счётчики — в лог."""
+    for old, new in (("gemini-3.8-flash", "gemini-4-carbon"), ("gemini-4-argon", "google-direct/gemini-4-argon")):
+        n = conn.execute("UPDATE chat_models SET model = ? WHERE model = ?", (new, old)).rowcount
+        logger.info(f"flash_argon_gone: chat_models {old} -> {new}: {n}")
+
+
 def _mig_defaults(conn: sqlite3.Connection) -> None:
     """Старые глобальные дефолты (haiku / gpt) писались явными строками — без их удаления
     платные чаты остались бы на Haiku/GPT вместо нового дефолта Sonnet/banana."""
@@ -450,6 +460,7 @@ def init_db():
     _run_once(conn, "user_profile_v1", _mig_profile)
     _run_once(conn, "no_anthropic_models", _mig_no_anthropic)
     _run_once(conn, "lite_gone", _mig_lite_gone)   # строго ПОСЛЕ no_anthropic: тот пишет id Flash-Lite для бывших Haiku
+    _run_once(conn, "flash_argon_gone", _mig_flash_argon_gone)   # строго ПОСЛЕ no_anthropic: тот пишет id Flash и Argon для бывших Sonnet/Opus
     # куда переехали нерешённые предложения старого дайджеста (для ответа /profile_ok со старым номером)
     conn.execute("CREATE TABLE IF NOT EXISTS profile_digest_moves (old_id INTEGER PRIMARY KEY, new_id INTEGER NOT NULL)")
     # daily_usage нужна только за сегодня; строки старше недели — мусор.

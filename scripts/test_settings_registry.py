@@ -59,8 +59,8 @@ FOREIGN_TIERS = ("paid", "free")   # тариф чужого чата для с�
 def _variants():
     f, u = str(FOREIGN), str(UNKNOWN)
     return [
-        ("model:argon", "model", "argon", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
-        ("model:flash", "model", "flash", [("plain", []), ("foreign", [f])]),
+        ("model:carbon", "model", "carbon", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
+        ("model:neon", "model", "neon", [("plain", []), ("foreign", [f])]),
         ("model:luna", "model", "luna", [("plain", []), ("foreign", [f])]),
         ("image:bananapro", "image", "bananapro", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
         ("image:gpt", "image", "gpt", [("plain", []), ("foreign", [f])]),
