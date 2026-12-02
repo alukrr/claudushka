@@ -34,7 +34,7 @@ def run(coro):
 def test_registry_has_no_claude():
     assert set(bot.MODELS) == {"carbon", "neon", "luna", "argon_g", "neon_g", "flash_g", "lite"}
     assert set(bot.SERVICE_MODELS) == {"hydrogen"} and not set(bot.SERVICE_MODELS) & set(bot.MODELS)   # служебная: в чате не выбирается
-    for key, provider, price, headroom in (("carbon", "gemini", (4.0, 20.0), 4000), ("neon", "gemini", (3.0, 15.0), 4000),
+    for key, provider, price, headroom in (("carbon", "gemini", (4.0, 20.0), 2000), ("neon", "gemini", (3.0, 15.0), 2000),
                                            ("luna", "openai", (0.10, 0.50), 2000)):
         m = bot.MODELS[key]
         assert m["provider"] == provider and (m["in"], m["out"]) == price
@@ -47,7 +47,7 @@ def test_registry_has_no_claude():
     assert bot.DEFAULT_MODEL_KEY == "luna" and bot.DEFAULT_MODEL_ID == LUNA
     assert bot.PAID_DEFAULT_MODEL_KEY == "carbon" and bot.MODELS[bot.PAID_DEFAULT_MODEL_KEY]["id"] == CARBON
     h = bot.SERVICE_MODELS["hydrogen"]
-    assert (h["in"], h["out"], h["thinking_headroom"], h["provider"]) == (1.5, 7.5, 4000, "gemini")
+    assert (h["in"], h["out"], h["thinking_headroom"], h["provider"]) == (1.5, 7.5, 2000, "gemini")
     assert bot.FREE_MODEL_KEYS == ("luna",)
     assert bot.DAILY_REVIEW_MODEL_ID == "google-direct/gemini-4-argon"      # обзор — Argon напрямую у Google (2026-11-15)
     assert bot.FALLBACK_CHAINS[bot.DAILY_REVIEW_MODEL_ID][0] == NEON       # Argon пула убран 2026-12-01 → Neon пула
@@ -212,8 +212,8 @@ def test_hydrogen_is_not_selectable_in_chat():
 def test_neon_hydrogen_headroom_for_service_json():
     """Замер #31: Neon и Hydrogen думают — при малом max_tokens ответ пуст. out_tokens даёт запас 4000 сверху на видимый ответ."""
     for mid in (NEON, HYDROGEN, CARBON):
-        assert bot.out_tokens(mid, 300) == 4300
-        assert bot.kwargs_for_model({"model": mid, "max_tokens": 4300}, mid)["max_tokens"] == 4300
+        assert bot.out_tokens(mid, 300) == 2300
+        assert bot.kwargs_for_model({"model": mid, "max_tokens": 2300}, mid)["max_tokens"] == 2300
 
 
 def test_luna_needs_no_probe_in_paid_chat(monkeypatch):

@@ -310,6 +310,12 @@ def _gprice(google_list_price: float) -> float:
     return round(google_list_price * GOOGLE_NATIVE_MARKUP, 6)
 
 
+# thinking с бюджетом (issue #34, замер #33): ТОЛЬКО модели Gemini ПУЛА с полем `thinking_budget` в записи (Carbon, Neon, Hydrogen) получают
+# `"thinking": {"type": "enabled", "budget_tokens": N}` — уровень low (бюджеты 1024–4095 пул не различает). Ставит параметр ОДНО место —
+# `kwargs_for_model` (первый вызов и каждое звено фолбэка). max_tokens при этом не ниже THINKING_MIN_MAX_TOKENS (совет пула; бюджет < max_tokens).
+THINKING_BUDGET_LOW = 1024
+THINKING_MIN_MAX_TOKENS = 2000
+
 MODELS = {
     # Пул тарифицирует Gemini по официальному прайсу Google (страница пула apitoken.sale/docs#models, сверка 2026-11-29: Neon
     # $3/$15, кэш 5%, записи кэша нет), минус скидку пула — поэтому цены в MODELS ЛИСТОВЫЕ. 2026-12-01 пул убрал Gemini 3.8 Flash
@@ -318,12 +324,12 @@ MODELS = {
     "carbon": {"id": "gemini-4-carbon",           "label": "Gemini 4 Carbon", "provider": "gemini",
                "in": 4.0,  "out": 20.0, "cache_read_mult": 0.05,
                "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
-               "thinking_headroom": 4000},
+               "thinking_budget": THINKING_BUDGET_LOW, "thinking_headroom": 2000},
     # Neon: $3/$15 — сверено со страницей пула 2026-11-29 (раньше была оценка). Первое запасное звено Carbon.
     "neon":   {"id": "gemini-4-neon",             "label": "Gemini 4 Neon", "provider": "gemini",
                "in": 3.0,  "out": 15.0, "cache_read_mult": 0.05,
                "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
-               "thinking_headroom": 4000},
+               "thinking_budget": THINKING_BUDGET_LOW, "thinking_headroom": 2000},
     # Luna — служебные вызовы и free (с 2026-11-14, вместо убранной пулом Flash-Lite). GPT через /v1/messages: кэш
     # автоматический, запись 1.25x по таблице пула (тарифицируется ли — не проверено), max_tokens пул «принимает и игнорирует».
     "luna":   {"id": "gpt-6-luna",                "label": "GPT-6 Luna", "provider": "openai",
@@ -363,7 +369,7 @@ SERVICE_MODELS = {
     "hydrogen": {"id": "gemini-4-hydrogen",       "label": "Gemini 4 Hydrogen", "provider": "gemini",
                  "in": 1.5,  "out": 7.5, "cache_read_mult": 0.05,
                  "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
-                 "thinking_headroom": 4000},
+                 "thinking_budget": THINKING_BUDGET_LOW, "thinking_headroom": 2000},
 }
 DEFAULT_MODEL_KEY = "luna"
 DEFAULT_MODEL_ID = MODELS[DEFAULT_MODEL_KEY]["id"]
@@ -446,10 +452,15 @@ def out_tokens(model_id: str, visible: int) -> int:
     return visible + _headroom(model_id)
 
 
+def thinking_budget(model_id: str | None) -> int:
+    """budget_tokens для модели или 0: только записи MODELS/SERVICE_MODELS пула с полем `thinking_budget` (не native, не LEGACY_PRICES)."""
+    meta = _MODELS_BY_ID.get(model_id or "") or {}
+    return 0 if meta.get("native") else int(meta.get("thinking_budget") or 0)
+
+
 def aux_params(model_id: str = DEFAULT_MODEL_ID) -> dict:
-    """Параметры thinking/effort для СЛУЖЕБНОГО вызова. Единая точка: ни одна из моделей пула сейчас не принимает
-    thinking/output_config (Gemini — 400, у GPT влияние на /v1/messages не доказано), поэтому {}. Вызовы всё равно
-    ходят через неё — если модель с управляемым thinking вернётся, правка в одном месте."""
+    """Параметры thinking/effort для СЛУЖЕБНОГО вызова: всегда {}. `thinking` с бюджетом (Carbon/Neon/Hydrogen) ставит НЕ вызывающий, а
+    `kwargs_for_model` — по полю модели, для первого вызова и каждого звена фолбэка (issue #34); output_config никому."""
     return {}
 
 
@@ -983,13 +994,20 @@ def kwargs_for_model(kwargs: dict, model: str) -> dict:
     """Параметры вызова → параметры, которые принимает провайдер модели `model` (одна функция и для обычного вызова
     модели чата, и для фолбэка). Исходный словарь не меняется; kwargs["model"] — модель, ДЛЯ которой собран
     max_tokens (запас на рассуждения уже включён в него по out_tokens).
-    Без thinking/output_config/tools/tool_choice/cache_control: Gemini отвечает на них 400, у GPT действие не доказано.
+    Без output_config/tools/tool_choice/cache_control: Gemini отвечает на них 400, у GPT действие не доказано (явный cache_control пул
+    для Gemini не поддерживает — ответ поддержки 2026-12-02). `thinking` — ТОЛЬКО моделям с полем `thinking_budget` в MODELS/SERVICE_MODELS
+    (Gemini пула: Carbon, Neon, Hydrogen): вход с `thinking` снимается всегда и ставится заново по полю ЦЕЛЕВОЙ модели, поэтому Carbon → Neon
+    сохраняет бюджет, а Sol/Terra/Luna и `google-direct/*` его не получают. Для модели с бюджетом max_tokens не ниже THINKING_MIN_MAX_TOKENS.
     Модель другая, чем та, под которую собран max_tokens, — запас исходной заменяется запасом целевой."""
     src = kwargs.get("model", "")
     kw = {k: v for k, v in kwargs.items() if k not in ("thinking", "output_config", "tools", "tool_choice")}
     kw["model"] = model
     if src != model:
         kw["max_tokens"] = max(1, (kw.get("max_tokens") or 1024) - _headroom(src)) + _headroom(model)
+    budget = thinking_budget(model)
+    if budget:
+        kw["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        kw["max_tokens"] = max(kw.get("max_tokens") or 0, THINKING_MIN_MAX_TOKENS, budget + 1)
     for key in ("system", "messages"):
         if key in kw:
             kw[key] = _strip_cache_control(kw[key])
