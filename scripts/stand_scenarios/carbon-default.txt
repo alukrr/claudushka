@@ -29,8 +29,11 @@ expect_not: Traceback|Exception
 
 # --- группа: оба тестера ---
 to group
+# группа до прогона была на явно выбранном Argon: миграция flash_argon_gone оставила его у Google (явный выбор сохраняется)
 a: /models
-expect: ▸ /carbon
+expect: ▸ /argon_g
+a: /carbon
+expect: Gemini 4 Carbon
 a: ${TESTER_BOT} привет! Ответь одним коротким предложением, кто ты.
 expect: .{10,}
 expect_not: Traceback|Exception|не отвечает
@@ -61,6 +64,8 @@ expect: Luna
 a: /carbon
 expect: Gemini 4 Carbon
 
-# --- голос (живой ogg/opus, синтез Gemini TTS) ---
+# --- голос (ogg/opus, синтез Gemini TTS): в личку боту — адресованное, бот отвечает по расшифровке ---
+to bot
 a voice: /data/voice-32.ogg
-expect: .
+expect: .{5,}
+expect_not: Не смогла разобрать

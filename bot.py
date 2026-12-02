@@ -7681,7 +7681,7 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Заголовок — по провайдеру модели (model_provider): Luna (GPT) не должна оказаться под «Gemini».
     group_titles = {"gemini": "Gemini через пул (явного кэша промпта нет; неявный срабатывает не всегда):",
                     "openai": "GPT (кэш промпта автоматический):",
-                    "google": "Gemini напрямую у Google (без запасной GPT: при сбое — та же модель через пул):"}
+                    "google": "Gemini напрямую у Google (при сбое — Neon пула, затем GPT):"}
     shown_provider = None
     for key, meta in MODELS.items():
         prov = "google" if meta.get("native") else model_provider(meta["id"])
