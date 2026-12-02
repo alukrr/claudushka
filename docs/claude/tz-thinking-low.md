@@ -16,7 +16,7 @@
 | Запас `thinking_headroom` | Carbon, Neon, Hydrogen: 4000 → **2000** (с `thinking` весь ответ 96–734 токенов в замере, ×2.7 запас; платятся только потраченные токены). Нативные Google — 4000 как раньше |
 | Автодедуп | `dedup_memory.py`: Hydrogen запас 6000 → **3000** (max_tokens 11192; с `thinking` на 109 фактах 4.3–5.2k токенов выхода — вдвое выше максимума). CLI берёт параметры из `bot.kwargs_for_model` (`_prepare`, ленивый import); из бота — `sync_create` |
 | Инвариант CLAUDE.md | Запрет `thinking` снят только для этих моделей; `output_config`/`tools`/`cache_control` — по-прежнему никому |
-| Учёт | Цена по `usage` ответа. Колонка `usage_log.thinking` для моделей с бюджетом стала 0 (пул не отдаёт `output_tokens_details` при `thinking`), `output` по-прежнему полный — это не ошибка |
+| Учёт | Цена по `usage` ответа. Колонка `usage_log.thinking`: у Carbon с бюджетом 0 (почти не рассуждает: выход 24–80 токенов — один ответ), у Neon заполнена (стенд: 470 из 516), `output` везде полный — не ошибка |
 | Голос, картинки | Не менялись (`generateContent`) |
 
 ## Не делали
