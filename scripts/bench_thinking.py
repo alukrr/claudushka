@@ -158,6 +158,12 @@ def json_ok(t):
 print(f"phase={args.phase} base={BASE} key_len={len(KEY)} budget={args.budget} now_utc={datetime.datetime.utcnow():%Y-%m-%d %H:%M}\n", flush=True)
 
 
+def num(d, k):
+    """/usage отдаёт числа строками, деньги — с «$» ("$0.628833"): приводим к float."""
+    v = (d or {}).get(k) or 0
+    return float(str(v).replace("$", "").replace(",", "").strip() or 0)
+
+
 def monthly():
     try:
         r = requests.get(f"{BASE}/usage", headers={"x-api-key": KEY}, timeout=30,
@@ -287,7 +293,7 @@ elif args.phase == "price":
             r = call(m, SYSTEM, user, 4000, bud)
             time.sleep(3)   # /usage обновляется с задержкой
             a0 = (monthly().get(m) or {})
-            num2 = lambda d, k: float((d or {}).get(k) or 0)
+            num2 = num
             real = {k: round(num2(a0, k) - num2(b0, k), 6) for k in ("cost", "list_cost", "input_tokens", "output_tokens")}
             p = LIST[m]
             cost = DISCOUNT * ((r.get("inp") or 0) * p[0] + (r.get("out") or 0) * p[1]) / 1e6 if not r.get("err") else None
@@ -303,7 +309,6 @@ elif args.phase == "price":
             break
     after = monthly()
     delta = {}
-    num = lambda d, k: float((d or {}).get(k) or 0)   # /usage отдаёт числа строками ("0.123") — приводим явно
     for m in MODELS:
         b, a = before.get(m) or {}, after.get(m) or {}
         delta[m] = {k: round(num(a, k) - num(b, k), 6) for k in ("cost", "list_cost", "input_tokens", "output_tokens", "requests")}
