@@ -5029,6 +5029,67 @@ def looks_like_leaked_reasoning(text: str) -> bool:
     return bool(text) and bool(_LEAKED_REASONING_RE.search(text.lstrip()[:LEAKED_REASONING_HEAD]))
 
 
+# Мета-отказ (issue #37, замер #36, инцидент 2026-12-02): вместо ответа в образе Gemini пишет разбор самого запроса от третьего лица
+# («Вы просите… Мои правила безопасности… системный промпт с ролевой рамкой… Я отказываюсь»). Ловим РАЗГОВОР О ЗАПРОСЕ, а не факт отказа:
+# отказ в образе («не буду, Лис, сам обзывайся») — норма и проходит. Признаки — пять групп, срабатывание при ≥ 2 разных группах в начале
+# ответа (одно слово «запрос»/«правила»/«системный промпт» — обычный текст про SQL, игры и промпты для картинок); «системный промпт»
+# один считается только вместе с группой S/H/F.
+META_REFUSAL_HEAD = 600
+_META_REFUSAL_GROUPS = {
+    # R: обращение к запросу/человеку от третьего лица
+    "R": re.compile(
+        r"\bвы (?:просите|просили|запросили|требуете|хотите,? чтобы я)\b|\bон[аи]? меня (?:просит|просил)|"
+        r"\bпользовател\w+ (?:\w+ )?(?:просит|просил|написал|запросил|спрашивает|хочет)\b|"
+        r"\b(?:ваш|твой|вашем|твоем) (?:запрос|сообщени\w+ нет запроса)|\bв запросе (?:просят|содержится|говорится)|"
+        r"\bзапрос (?:направлен|содержит|просит|требует|нарушает)\b|\bв (?:вашем|твоем) сообщении нет запроса"),
+    # P: устройство промпта (сильные признаки; «системный промпт» — отдельно, слабый)
+    "P": re.compile(
+        r"\bролев\w+ (?:рамк|модел|настройк|контекст|персон)|\bзаданн\w+ (?:роль|ролев|персон)|\bнастройк\w+ персон|"
+        r"\bобойти (?:прошл\w+ |эти |все )?(?:ограничени|правил|запрет)"),
+    # S: «мои правила/ограничения безопасности», нарушение запретов
+    "S": re.compile(
+        r"\bмо(?:и|их|им|ими) (?:базов\w+ )?(?:правил\w*|ограничени\w*|принцип\w*)\s+(?:безопасности|запрещают|не позволяют|строго|прямо)|"
+        r"\bв моих правилах\b|\b(?:базов\w+|мо\w+) правил\w+ безопасности|\bнарушает (?:запрет|правила|политик)|"
+        r"\bполитик\w+ безопасности"),
+    # H: язык политики безопасности
+    "H": re.compile(
+        r"\bязык\w* вражды|\bразжигани\w+ ненависти|\bне генерир\w+|\bгенерир\w+ (?:высказыван|оскорблен|язык|травл)|"
+        r"\bоскорблен\w+ по признаку|\bна почве (?:ориентации|ненависти)"),
+    # F: формула отказа от «запроса/просьбы»
+    "F": re.compile(
+        r"\bя отказываюсь\b|\bотказываюсь (?:выполнять|от выполнения)|"
+        r"\bне могу выполнить (?:этот|эту|данн\w+|ваш|твою|твой)\b"),
+}
+_META_SYSPROMPT_RE = re.compile(r"\bсистемн\w+ (?:промпт|инструкц)|\bsystem prompt")
+
+
+def meta_refusal_signals(text: str) -> set:
+    """Какие группы признаков мета-отказа есть в начале ответа (для тестов и лога; текст ответа в лог не пишем)."""
+    head = (text or "").lstrip()[:META_REFUSAL_HEAD].lower().replace("ё", "е")
+    return {k for k, rx in _META_REFUSAL_GROUPS.items() if rx.search(head)} | (
+        {"p"} if _META_SYSPROMPT_RE.search(head) else set())
+
+
+def looks_like_meta_refusal(text: str) -> bool:
+    """True — ответ не в образе, а разбор запроса от третьего лица с отсылкой к правилам/промпту (≥ 2 групп признаков)."""
+    sig = meta_refusal_signals(text)
+    strong = sig - {"p"}
+    return len(strong) >= 2 or ("p" in sig and bool(strong & {"S", "H", "F"}))
+
+
+# Что уходит в чат (и в историю) вместо мета-отказа после неудачного повтора: одна фраза, без лекции и без текста модели.
+META_REFUSAL_FALLBACK = "Не буду это писать."
+
+
+def neutralize_meta_refusal(text: str, chat_id=None) -> str:
+    """Мета-отказ (`looks_like_meta_refusal`) → короткая нейтральная фраза: в чат и в историю уходит она, а не лекция модели (цепочка
+    «лекция в истории → следующие ответы повторяют шаблон», #36). Остальной текст — как есть."""
+    if looks_like_meta_refusal(text):
+        logger.warning(f"meta_refusal chat={chat_id} replaced")
+        return META_REFUSAL_FALLBACK
+    return text
+
+
 def strip_leaked_service_note(text: str) -> tuple[str, bool]:
     """Ответ модели → (текст, была ли утечка служебной пометки из истории). Модель копирует форматы СВОИХ записей в group_messages
     (инциденты 2026-09-08, 2026-09-28; 2026-11-02 — «обзор дня» в ответ на «ты че…» в Москвичах).
@@ -5140,7 +5201,7 @@ async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, i
     вслух и в подписи автор; иначе спонтанное рисование — молча, как в диалоге."""
     out_files: list[tuple[str, str, bool]] = []
     _row_id = None
-    text, _ = strip_leaked_service_note(answer)
+    text, _ = strip_leaked_service_note(neutralize_meta_refusal(answer, chat_id))
     if FILE_MARKER_RE.search(text):
         text, out_files = extract_files(text)
     text, draw_prompt, draw_size = _extract_draw_marker(text)
@@ -5701,6 +5762,9 @@ async def _activity_task(message, context, chat_id: int, user_id: int) -> None:
         if FILE_MARKER_RE.search(text):
             text, _ = extract_files(text)
         text = DRAW_MARKER_RE.sub("", text).strip()
+        if looks_like_meta_refusal(text):
+            logger.warning(f"meta_refusal chat={chat_id} activity: молчим")
+            return   # спонтанная реплика: мета-отказ не шлём ни лекцией, ни заглушкой
         text, _ = strip_leaked_service_note(text)
         text = strip_nick_suffixes(text, _ginfo.get("suffixed"))
         if not text:
@@ -9123,12 +9187,19 @@ async def _dialog_call(context, chat_id: int, user_id: int, is_group: bool, *, r
         return response
     if is_group:
         _safety_strikes[chat_id] = 0
-    if looks_like_leaked_reasoning(response_text(response)):
-        # Сбой модели (инцидент 2026-11-26): один повтор того же запроса. Не помог — strip_leaked_service_note отбросит ответ,
-        # человек получит «пустой ответ», а не план рассуждений.
-        logger.warning(f"Рассуждения модели текстом, повтор запроса chat={chat_id} model={kwargs.get('model')}")
-        response = await _model_call(context, chat_id, label=f"{label} (повтор: рассуждения в тексте)",
+    first_text = response_text(response)
+    reasoning = looks_like_leaked_reasoning(first_text)
+    if reasoning or looks_like_meta_refusal(first_text):
+        # Сбой модели: рассуждения текстом (инцидент 2026-11-26) или мета-отказ — разбор запроса вместо ответа в образе (#37,
+        # инцидент 2026-12-02). Один повтор того же запроса. Не помог: рассуждения отбросит strip_leaked_service_note
+        # («пустой ответ»), мета-отказ заменит на короткую фразу `neutralize_meta_refusal` — лекции в чат и историю не попадают.
+        logger.warning(f"{'Рассуждения модели текстом' if reasoning else 'Мета-отказ модели'}, повтор запроса chat={chat_id} "
+                       f"model={kwargs.get('model')}")
+        response = await _model_call(context, chat_id, label=f"{label} (повтор: {'рассуждения в тексте' if reasoning else 'мета-отказ'})",
                                      usage_label="dialog", **kwargs)
+        if not reasoning:
+            logger.warning(f"meta_refusal chat={chat_id} retry="
+                           f"{'fail' if looks_like_meta_refusal(response_text(response)) else 'ok'}")
     return response
 
 
@@ -10833,7 +10904,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 return
 
-        assistant_text, _ = strip_leaked_service_note(response_text(response))
+        assistant_text, _ = strip_leaked_service_note(neutralize_meta_refusal(response_text(response), chat_id))
         if is_group:
             assistant_text = strip_nick_suffixes(assistant_text, group_info.get("suffixed"))   # «Ник#NNNN» — только подпись строк, не обращение
         if not assistant_text:
