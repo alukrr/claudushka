@@ -57,7 +57,7 @@ def test_eight_keys():
 
 def test_choices_match_source_registries():
     S = bot.SETTINGS
-    assert [v for v, _ in S["model"].choices(0)] == [k for k, m in bot.MODELS.items() if m.get("chat_selectable", True)]   # без Haiku
+    assert [v for v, _ in S["model"].choices(0)] == list(bot.MODELS)
     assert [v for v, _ in S["image_provider"].choices(0)] == list(bot.IMAGE_PROVIDERS)
     assert [v for v, _ in S["persona"].choices(0)] == list(bot.PERSONAS)
     assert [v for v, _ in S["review_persona"].choices(0)] == ["off", *bot.PERSONAS]

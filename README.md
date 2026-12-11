@@ -81,7 +81,7 @@
 | `/models` | Какие модели доступны, цены, режим; ▸ = текущая |
 | `/dev` | Режим разработчика (личка, платный режим): включить и статус; `/dev off` — выключить, `/dev reset` — очистить тред режима |
 | `/ws` | Файлы режима разработчика: список; `/ws get <имя>`, `/ws rm <имя>`, `/ws clear yes` |
-| `/argon_g` `/neon_g` `/flash_g` `/lite` | Gemini 4 Argon (дефолт платного режима), 4 Neon, 3.8 Flash и 3.1 Flash-Lite напрямую у Google (платный режим; цены с наценкой +10% — в `/models`). В бесплатном режиме отвечает Claude Haiku 5.5 (выбора нет) |
+| `/argon_g` `/neon_g` `/flash_g` `/lite` | Gemini 4 Argon (дефолт платного режима), 4 Neon, 3.8 Flash и 3.1 Flash-Lite напрямую у Google (платный режим; цены с наценкой +10% — в `/models`). `/haiku` — Claude Haiku 5.5 (Claude API; в бесплатном режиме — единственная модель, в платном — на выбор) |
 | `/argon` `/neon` `/flash` | То же, что `/argon_g` `/neon_g` `/flash_g` (поставщик, через которого они шли раньше, закрылся) |
 | `/luna` `/carbon` | Этих моделей больше нет — отвечают подсказкой выбрать другую |
 | `/imagemodels` | Какой провайдер картинок сейчас у чата |
@@ -138,7 +138,7 @@
 | `/lite [chat_id]` | Gemini 3.1 Flash-Lite напрямую у Google — $0.275/$1.65 (цены с наценкой +10%) |
 
 Поставщик, через которого раньше шли Gemini 4 Carbon/Neon, GPT-6 Luna и GPT Image, закрылся (2026-12-11): `/luna` и `/carbon` отвечают подсказкой, `/neon` выбирает `/neon_g`. С 2026-10-28
-`/haiku` `/sonnet` `/opus` `/fable` тоже заглушки. Claude Haiku 5.5 (модель бесплатного режима и всех служебных вызовов) в чате не выбирается. Если модель упала, ответ даёт другая, до двух переходов: Haiku → Lite → Flash; Argon → Neon → Haiku; Neon → Argon → Haiku;
+`/haiku` `/sonnet` `/opus` `/fable` тоже заглушки. Claude Haiku 5.5 (`/haiku`) — модель бесплатного режима и всех служебных вызовов, в платном чате её можно выбрать. Если модель упала, ответ даёт другая, до двух переходов: Haiku → Lite → Flash; Argon → Neon → Haiku; Neon → Argon → Haiku;
 Flash → Lite → Haiku; Lite → Haiku (кошельки раздельные: Claude Console и Google AI Studio); отказ Haiku (`refusal`) — один переход на Google; в `/cost` такие строки с меткой `*_fallback` (отказ — `*_refused`). Голосовые расшифровывает Gemini 3.1 Flash-Lite напрямую у Google (метка `voice`); если Google не отвечает — расшифровки нет.
 
 **Провайдер картинок per-chat:**

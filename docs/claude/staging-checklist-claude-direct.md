@@ -8,6 +8,9 @@
    `cost_usd` = формула × 1.10 (Haiku $0.10/$0.50 за MTok; `calc_llm_cost` × `PRICE_MARKUP`); у платных моделей Google — лист × 1.10 один раз (не ×1.21).
 3. `/models`, `/cost` — цены с наценкой: Argon `$2.2/$11` (до 2026-12-01 была ступень), Lite `$0.275/$1.65`, картинки `$0.03696`.
 
+## v3.1.0: выбор Haiku в платном чате
+В платной личке тестера `a`: `/haiku` → «→ Haiku 5.5», ответ модели; `/models` показывает «Claude напрямую» с `▸ /haiku`; в `usage_log` `dialog` на `claude-haiku-5-5` с `cache_read > 0` со второго запроса; `/argon` вернуть. В free (`b`): `/haiku` — «я и так на Haiku».
+
 ## Ручные шаги (меняют `.env.test` стенда — сначала копия, потом вернуть, `docker compose -f docker-compose.test.yml up -d --force-recreate claudushka-test`)
 - **Неверный `CLAUDE_API_KEY`:** free-чат отвечает через Lite (метка `dialog_fallback`), админу (тестеру `a`) пришёл алерт с «Claude» и кошельком/ключом; в логе `FALLBACK claude-haiku-5-5 → … причина=claude_key`. Следующие 5 минут — сразу на Lite (липкое окно).
 - **Неверный `GEMINI_API_KEY`:** платный чат отвечает через Haiku (`dialog_fallback`), алерт про Google.

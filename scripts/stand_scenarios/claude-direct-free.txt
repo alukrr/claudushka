@@ -25,7 +25,7 @@ expect: Рисую только в платном режиме
 b: /argon_g
 expect: платном режиме
 b: /haiku
-expect: выбрать нельзя
+expect: и так на
 b: какая сегодня погода в Берлине? Коротко.
 expect: .{10,}
 expect_not: Traceback|Exception

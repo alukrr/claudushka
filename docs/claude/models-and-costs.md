@@ -1,11 +1,15 @@
 # Модели per-chat (реестр MODELS: Gemini Carbon/Neon и GPT-6 Luna + нативные Google; с 2026-12-02 Carbon — дефолт paid, Flash/Argon пула убраны, v2.30.0)
 
+## v3.1.0 (2026-12-11): Haiku 5.5 выбирается и в платном чате
+`/haiku` — обычная модель чата (`_set_chat_model(…, "haiku")`, запись `chat_models`), есть в `/models` (группа «Claude напрямую»), в реестре настроек и мини-приложении; платный дефолт — по-прежнему `argon_g`. Флага `chat_selectable` больше нет.
+В free модель всегда Haiku (`FREE_MODEL_KEYS`): `/haiku` там — «я и так на Haiku». Проба перед записью — у ВСЕХ моделей платного чата, Haiku тоже (мёртвый ключ или пустой баланс Claude Console дадут отказ с причиной, а не залипший выбор); в free пробы нет.
+Фолбэк выбранной Haiku — тот же (`haiku → lite → flash_g`). Пункты ниже («в чате не выбирается», `chat_selectable=False`) — состояние v3.0.0. `/sonnet /opus /fable` — заглушки (`cmd_claude_gone`).
+
 ## ЧАСТЬ 2 (v3.0.0, 2026-12-11, ТЗ `docs/claude/tz-pool-gone.md`): полоса Claude API, Haiku 5.5, наценка +10%
 Этот блок важнее блока «ПУЛ ЗАКРЫТ» ниже там, где они расходятся.
 - **Две полосы вызова** (`MODELS[...]["lane"]`, `model_lane`, `_LANE_CREATE`; `_messages_create` — единственное место вызова): `google` (`google_native_create`, `GEMINI_API_KEY`) и `anthropic` (`claude_api_create`, `CLAUDE_API_KEY`,
   `claude_client`/`claude_client_noretry` с явным `base_url=https://api.anthropic.com`). Новая полоса — запись в `_LANE_CREATE` + поле `lane`; обёртки и фолбэк не правятся. Модель без полосы → `MODEL LANE MISSING` + `RuntimeError`.
-- **`MODELS["haiku"]`** = `claude-haiku-5-5` («Haiku 5.5»): `DEFAULT_MODEL_KEY` (free и ВСЕ служебные вызовы), `FREE_MODEL_KEYS = ("haiku",)`; **в чате не выбирается** (`chat_selectable=False`: нет в `/models`, `SETTINGS["model"]`, `_CHAT_MODEL_IDS`;
-  `/haiku` — заглушка `cmd_claude_gone`). Платный дефолт — по-прежнему `argon_g`. Решение «дать ли Haiku в платный чат» — за Алексеем (не решено). `lite` — снова обычная платная модель (проба перед записью, в free «доступно в платном режиме»).
+- **`MODELS["haiku"]`** = `claude-haiku-5-5` («Haiku 5.5»): `DEFAULT_MODEL_KEY` (free и ВСЕ служебные вызовы), `FREE_MODEL_KEYS = ("haiku",)`; в v3.0.0 в чате не выбиралась (`chat_selectable=False`), с v3.1.0 выбирается (блок выше). Платный дефолт — по-прежнему `argon_g`. `lite` — снова обычная платная модель (проба перед записью, в free «доступно в платном режиме»).
 - **Параметры вызова Haiku** (сверено с документацией 2026-12-11: platform.claude.com/docs/en/build-with-claude/effort, раздел Claude Haiku 5.5; `shared/model-migration.md` скилла claude-api): thinking по умолчанию включён (adaptive) и тратит `max_tokens`;
   `budget_tokens` → 400; `thinking: {"type": "disabled"}` допустим на effort low/medium/high; effort low…max, дефолт `medium`; не дефолтный `temperature`/`top_p`/`top_k` → 400; prefill → 400. Бот: `aux_params()` — `thinking disabled` + `effort low`
   (служебка); `dialog_params()` — `adaptive` + `effort = HAIKU_DIALOG_EFFORT` (env, дефолт `low`; при утечке рассуждений в текст — `medium` в `.env` + `--force-recreate`); `thinking_headroom` 4000. Ставит параметры ОДНО место —
