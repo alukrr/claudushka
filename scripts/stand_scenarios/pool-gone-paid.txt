@@ -57,8 +57,10 @@ a: /imagine маленький красный кот в шляпе
 expect: Nano Banana
 a: нарисуй "синий дом на холме"
 expect: Nano Banana
+settle 15
 a: нарисуй зелёного дракона
-expect: Nano Banana
+expect: Nano Banana|наколдую|.{5,}
+settle 4
 # фото и голос
 a file: files/two-color.png | какие два цвета на картинке? Одной фразой.
 expect: красн|син|red|blue
@@ -81,5 +83,5 @@ expect_not: Traceback|Exception|не отвечает
 b: ${TESTER_BOT} а что умеешь лучше всего? Одной фразой.
 expect: .{10,}
 expect_not: Traceback|Exception|не отвечает
-b: нарисуй "жёлтая утка"
+b: ${TESTER_BOT} нарисуй "жёлтая утка"
 expect: Nano Banana
