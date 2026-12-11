@@ -20,9 +20,10 @@ import api_errors  # noqa: E402
 import bot  # noqa: E402
 Path.mkdir = _orig_mkdir
 
-# 2026-12-02: Flash и Argon пула убраны — та же форма цепочек (пул → Google → GPT; нативная → пул) на Neon.
-ARGON, ARGON_G, SOL = "gemini-4-neon", "google-direct/gemini-4-neon", "gpt-6.1-sol"
-FLASH, FLASH_G = "gemini-4-neon", "google-direct/gemini-4-neon"
+# 2026-12-11: пула нет — цепочки только из нативных моделей Google. ARGON/SOL/ARGON_G — лишь значения next_model для таблиц api_errors
+# (402 ПУЛА переключает, только если следующее звено нативное; пул в боте закрыт, но таблица api_errors прежняя).
+ARGON, SOL = "gemini-4-neon", "gpt-6.1-sol"
+ARGON_G, NEON_G, FLASH_G = (bot.MODELS[k]["id"] for k in ("argon_g", "neon_g", "flash_g"))
 DEPLETED = "Your prepayment credits are depleted. Please go to https://ai.studio/projects to manage your project and billing."
 
 
@@ -90,30 +91,23 @@ def test_admin_alert_text_and_separate_cooldown(monkeypatch):
     assert "apitoken.sale" in sent[1] and "Google" not in sent[1]
 
 
-@pytest.mark.parametrize("start,links", [(ARGON, [ARGON, ARGON_G, SOL]), (ARGON_G, [ARGON_G, ARGON])])
+@pytest.mark.parametrize("start,links", [(ARGON_G, [ARGON_G, NEON_G, FLASH_G]), (FLASH_G, [FLASH_G, NEON_G, bot.MODELS["lite"]["id"]])])
 def test_walk_chain(monkeypatch, start, links):
-    """Прод 2026-12-01: пул 404 → Google 402 → GPT пула; и своя модель Google: 402 → та же в пуле."""
+    """Предоплата Google кончилась (402): цепочка идёт по звеньям Google до двух переходов (все звенья — один кошелёк, ограничение Части 1)."""
     monkeypatch.setattr(bot, "_fallback_until", {})
     monkeypatch.setattr(bot, "_last_fallback_alert", {})
     monkeypatch.setattr(bot, "_fire", lambda coro: coro.close())
     run = bot._FallbackRun(start)
-    if start == ARGON:
-        import httpx2
-        resp = httpx2.Response(404, request=httpx2.Request("POST", "https://example.invalid"))
-        assert run.advance(bot.client._make_status_error("model does not exist", body=None, response=resp), "dialog")
-        assert run.advance(google_402(), "dialog")
-    else:
-        assert run.advance(google_402(), "dialog")
+    assert run.advance(google_402(), "dialog") and run.advance(google_402(), "dialog")
     assert run.seq[:len(links)] == links and run.model == links[-1]
+    assert not run.advance(google_402(), "dialog")          # дальше звеньев нет — ошибка пробрасывается
 
 
-def test_max_hops_one_pool_to_google_stops_there(monkeypatch):
-    """Автодедуп (max_hops=1): пул → Google, на 402 Google идти некуда — ошибка пробрасывается, как раньше."""
+def test_max_hops_one_stops_after_first_google_link(monkeypatch):
+    """Автодедуп и обзор (max_hops=1): Google → следующая модель Google, на втором 402 идти некуда — ошибка пробрасывается."""
     monkeypatch.setattr(bot, "_fallback_until", {})
     monkeypatch.setattr(bot, "_last_fallback_alert", {})
     monkeypatch.setattr(bot, "_fire", lambda coro: coro.close())
-    run = bot._FallbackRun(FLASH, True, 1)
-    import httpx2
-    resp = httpx2.Response(404, request=httpx2.Request("POST", "https://example.invalid"))
-    assert run.advance(bot.client._make_status_error("x", body=None, response=resp), "memory_dedup")
-    assert run.model == FLASH_G and not run.advance(google_402(), "memory_dedup")
+    run = bot._FallbackRun(FLASH_G, True, 1)
+    assert run.advance(google_402(), "memory_dedup")
+    assert run.model == NEON_G and not run.advance(google_402(), "memory_dedup")

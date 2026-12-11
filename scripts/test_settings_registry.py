@@ -59,11 +59,12 @@ FOREIGN_TIERS = ("paid", "free")   # тариф чужого чата для с�
 def _variants():
     f, u = str(FOREIGN), str(UNKNOWN)
     return [
-        ("model:carbon", "model", "carbon", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
-        ("model:neon", "model", "neon", [("plain", []), ("foreign", [f])]),
-        ("model:luna", "model", "luna", [("plain", []), ("foreign", [f])]),
+        # 2026-12-11 (ТЗ pool-gone): модели пула убраны — эталон перезаписан для model/image/searchmode осознанно (решение Алексея),
+        # остальные случаи не менялись. carbon→argon_g, neon→neon_g, luna→lite (free-модель).
+        ("model:argon_g", "model", "argon_g", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
+        ("model:neon_g", "model", "neon_g", [("plain", []), ("foreign", [f])]),
+        ("model:lite", "model", "lite", [("plain", []), ("foreign", [f])]),
         ("image:bananapro", "image", "bananapro", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
-        ("image:gpt", "image", "gpt", [("plain", []), ("foreign", [f])]),
         ("image:banana", "image", "banana", [("plain", []), ("foreign", [f])]),
         ("persona:toxic", "persona", "toxic", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
         ("persona:classic", "persona", "classic", [("plain", [])]),
@@ -74,8 +75,8 @@ def _variants():
         ("review_on", "review_enabled", True, [("plain", [])]),
         ("review_off", "review_enabled", False, [("plain", [])]),
         ("searchmode", "search_mode", None, [
-            ("show", []), ("set_gpt", ["gpt"]), ("set_upper", ["TAVILY"]), ("bad", ["zzz"]),
-            ("foreign_set", ["gpt", f]), ("unknown_set", ["gpt", u]), ("badid", ["gpt", "x"])]),
+            ("show", []), ("set_haiku", ["haiku"]), ("set_upper", ["TAVILY"]), ("bad", ["zzz"]),
+            ("foreign_set", ["haiku", f]), ("unknown_set", ["haiku", u]), ("badid", ["haiku", "x"])]),
         ("activity", "activity", None, [
             ("show", []), ("set_50", ["50"]), ("set_0", ["0"]), ("set_100", ["100"]), ("range", ["101"]),
             ("neg", ["-1"]), ("nan", ["abc"]), ("foreign_set", ["30", f]), ("unknown_set", ["30", u]),
@@ -85,7 +86,7 @@ def _variants():
 
 
 def _probe_modes(cmd: str, variant: str):
-    return ("ok", "fail") if cmd.startswith("model:") and cmd != "model:luna" and variant == "plain" else ("ok",)
+    return ("ok", "fail") if cmd.startswith("model:") and cmd != "model:lite" and variant == "plain" else ("ok",)
 
 
 def all_cases():
@@ -159,6 +160,7 @@ def run_case(case: dict, tmp_path: Path, monkeypatch) -> dict:
     monkeypatch.setattr(bot, "chat_tier", lambda cid: tiers.get(cid, "paid"))
     monkeypatch.setattr(bot, "free_persona", lambda cid: "classic")   # режим дня зависит от даты
     monkeypatch.setattr(bot, "SEARCH_PROVIDER_FREE", "tavily")        # зависит от окружения (.env)
+    monkeypatch.setattr(bot, "claude_search_client", None)            # зависит от CLAUDE_API_KEY в окружении: без ключа auto = Tavily
     probes = []
 
     async def fake_probe(context, chat_id, model_id):

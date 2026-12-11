@@ -1,5 +1,7 @@
 """Цепочка фолбэка до двух переходов (issue #5, docs/claude/tz-fallback-chain.md). Без сети: `_messages_create` подменён.
 
+    С 2026-12-11 (ТЗ pool-gone) цепочки — только нативная полоса Google; пул закрыт. Ошибки пула (pool_exc) остаются в таблицах api_errors.
+
     TELEGRAM_BOT_TOKEN=x ANTHROPIC_API_KEY=x python -m pytest scripts/test_fallback_chain.py -q
 """
 import asyncio
@@ -24,13 +26,11 @@ Path.mkdir = lambda self, *a, **k: None if str(self).replace("\\", "/") == "/app
 import bot  # noqa: E402
 Path.mkdir = _orig_mkdir
 
-# 2026-12-02 (issue #32): пул убрал Flash и Argon — цепочки строятся от Carbon, Neon, Luna, Hydrogen и нативных полос Google.
-LUNA, CARBON, NEON = (bot.MODELS[k]["id"] for k in ("luna", "carbon", "neon"))
-HYDROGEN = bot.SERVICE_MODELS["hydrogen"]["id"]
+# 2026-12-11 (ТЗ pool-gone): пул закрыт — все цепочки строятся из нативных моделей Google.
 FLASH_G, ARGON_G = (bot.MODELS[k]["id"] for k in ("flash_g", "argon_g"))
 NEON_G = bot.MODELS["neon_g"]["id"]
-TERRA, SOL = "gpt-6.1-terra", "gpt-6.1-sol"
-LITE = "google-direct/gemini-3.1-flash-lite"
+LITE = bot.MODELS["lite"]["id"]
+SOL = "gpt-6.1-sol"          # только как «чужой» id для таблиц api_errors (пула нет)
 URL = "https://generativelanguage.googleapis.com/v1beta/models/x:generateContent"
 
 
@@ -53,8 +53,7 @@ def ok_response(model: str):
 
 # ---------------------------------------------------------------- fallback_chain (чистая)
 TABLE = {
-    CARBON: [NEON, SOL], NEON: [NEON_G, SOL], LUNA: [FLASH_G, HYDROGEN], HYDROGEN: [NEON, TERRA],
-    FLASH_G: [NEON, TERRA], ARGON_G: [NEON, SOL], NEON_G: [NEON, SOL], LITE: [NEON, TERRA],
+    ARGON_G: [NEON_G, FLASH_G], NEON_G: [ARGON_G, FLASH_G], FLASH_G: [NEON_G, LITE], LITE: [FLASH_G],
 }
 
 
@@ -80,26 +79,24 @@ def test_chain_table():
     for model, chain in TABLE.items():
         assert bot.fallback_chain(model) == chain, model
         assert len(chain) <= 2 and bot.FALLBACK_CHAINS[model] == tuple(chain)
-    assert bot.fallback_chain(TERRA) == [] and bot.fallback_chain(SOL) == [] and bot.fallback_chain("") == []
+    assert bot.fallback_chain(SOL) == [] and bot.fallback_chain("") == []
     assert bot.fallback_chain("claude-haiku-5-5") == [] and bot.fallback_chain("gemini-9-nonexistent") == []
 
 
-def test_chain_gpt_is_always_last_and_never_for_luna():
+def test_chains_are_google_only():
+    """Пула нет: и ключи, и звенья цепочек — нативная полоса Google (в боте и в тестах)."""
     for model, chain in bot.FALLBACK_CHAINS.items():
-        gpt = [i for i, m in enumerate(chain) if bot.model_provider(m) == "openai"]
-        assert gpt in ([], [len(chain) - 1]), model       # GPT — только последним звеном
-    assert not any(bot.model_provider(m) == "openai" for m in bot.FALLBACK_CHAINS[LUNA])   # у Luna GPT-фолбэка нет
+        assert bot.is_native_model(model) and all(bot.is_native_model(m) for m in chain), (model, chain)
+        assert model not in chain and len(set(chain)) == len(chain)
 
 
-def test_chain_without_google_key_skips_native(monkeypatch):
+def test_chain_without_google_key_is_empty(monkeypatch):
     monkeypatch.setattr(bot, "GEMINI_API_KEY", "")
-    assert bot.fallback_chain(NEON) == [SOL] and bot.fallback_chain(CARBON) == [NEON, SOL]
-    assert bot.fallback_chain(LUNA) == [HYDROGEN] and bot.fallback_chain(ARGON_G) == [NEON, SOL]
-    assert not any(bot.is_native_model(m) for chain in map(bot.fallback_chain, bot.FALLBACK_CHAINS) for m in chain)
+    assert all(bot.fallback_chain(m) == [] for m in bot.FALLBACK_CHAINS)
 
 
 def test_chain_disabled_and_max_hops(monkeypatch):
-    assert bot.fallback_chain(ARGON_G, max_hops=1) == [NEON] and bot.fallback_chain(ARGON_G, max_hops=0) == []
+    assert bot.fallback_chain(ARGON_G, max_hops=1) == [NEON_G] and bot.fallback_chain(ARGON_G, max_hops=0) == []
     monkeypatch.setattr(bot, "FALLBACK_ENABLED", False)
     assert all(bot.fallback_chain(m) == [] for m in bot.FALLBACK_CHAINS)
 
@@ -124,7 +121,7 @@ def test_chain_disabled_and_max_hops(monkeypatch):
     # 402 пула — повод, только если следующее звено у Google (свой кошелёк)
     (pool_exc(402, "insufficient balance"), NEON_G, True),
     (pool_exc(402, "insufficient balance"), ARGON_G, True),
-    (pool_exc(402, "insufficient balance"), TERRA, False),
+    (pool_exc(402, "insufficient balance"), SOL, False),
     (pool_exc(402, "insufficient balance"), None, False),
     # остальное — как было
     (pool_exc(500), None, True), (pool_exc(404), None, True), (pool_exc(429), None, True),
@@ -211,37 +208,33 @@ def outcome(monkeypatch, call, model, script, **extra):
 
 
 SCENARIOS = {
-    "primary down → link1": (NEON, {NEON: [pool_exc(529)]}),
-    "primary and link1 down → link2": (NEON, {NEON: [pool_exc(529)], NEON_G: [goog_exc(429, "quota")]}),
-    "all three down → last error": (NEON, {NEON: [pool_exc(500)], NEON_G: [goog_exc(503)], SOL: [pool_exc(502)]}),
-    "402 pool → Google answers": (NEON, {NEON: [pool_exc(402, "insufficient balance")]}),
-    "402 pool, Google 403 → GPT": (NEON, {NEON: [pool_exc(402, "insufficient balance")], NEON_G: [goog_exc(403, "x")]}),
-    "native: Google key → pool answers": (ARGON_G, {ARGON_G: [goog_exc(400, "API key not valid")]}),
-    "400 request: no fallback": (NEON, {NEON: [pool_exc(400, "bad param")]}),
-    "402 pool GPT-link: no fallback": (SOL, {SOL: [pool_exc(402, "insufficient balance")]}),
-    "carbon 529 → neon pool": (CARBON, {CARBON: [pool_exc(529)]}),
-    "carbon 404 → neon pool": (CARBON, {CARBON: [pool_exc(404)]}),
-    "carbon, neon down → GPT": (CARBON, {CARBON: [pool_exc(529)], NEON: [pool_exc(503)]}),
-    "neon chain": (NEON, {NEON: [pool_exc(404)], NEON_G: [goog_exc(429, "x")]}),
-    "luna chain without GPT": (LUNA, {LUNA: [pool_exc(500)], FLASH_G: [goog_exc(500)], HYDROGEN: [pool_exc(503)]}),
+    "primary down → link1": (ARGON_G, {ARGON_G: [goog_exc(503)]}),
+    "primary and link1 down → link2": (ARGON_G, {ARGON_G: [goog_exc(429, "quota")], NEON_G: [goog_exc(503)]}),
+    "all three down → last error": (ARGON_G, {ARGON_G: [goog_exc(500)], NEON_G: [goog_exc(503)], FLASH_G: [goog_exc(502)]}),
+    "402 prepay → next link answers": (ARGON_G, {ARGON_G: [goog_exc(402, "prepayment credits are depleted")]}),
+    "402 prepay on first two → third": (ARGON_G, {ARGON_G: [goog_exc(402, "x")], NEON_G: [goog_exc(402, "x")]}),
+    "Google key → next link answers": (NEON_G, {NEON_G: [goog_exc(400, "API key not valid")]}),
+    "400 request: no fallback": (ARGON_G, {ARGON_G: [goog_exc(400, "bad param")]}),
+    "prompt too long: no fallback": (ARGON_G, {ARGON_G: [goog_exc(400, f"{api_errors.PROMPT_TOO_LONG_MARKER}: x")]}),
+    "flash chain": (FLASH_G, {FLASH_G: [goog_exc(429, "x")], NEON_G: [goog_exc(503)]}),
+    "lite chain": (LITE, {LITE: [goog_exc(500)]}),
+    "lite and flash down": (LITE, {LITE: [goog_exc(500)], FLASH_G: [goog_exc(503)]}),
 }
 
 
 # (результат, звенья по порядку без повторов) — ключ Google задан (autouse-фикстура)
 EXPECT = {
-    "primary down → link1": (("ok", NEON_G), [NEON, NEON_G]),
-    "primary and link1 down → link2": (("ok", SOL), [NEON, NEON_G, SOL]),
-    "all three down → last error": (("err", 502), [NEON, NEON_G, SOL]),
-    "402 pool → Google answers": (("ok", NEON_G), [NEON, NEON_G]),
-    "402 pool, Google 403 → GPT": (("ok", SOL), [NEON, NEON_G, SOL]),
-    "native: Google key → pool answers": (("ok", NEON), [ARGON_G, NEON]),
-    "400 request: no fallback": (("err", 400), [NEON]),
-    "402 pool GPT-link: no fallback": (("err", 402), [SOL]),
-    "carbon 529 → neon pool": (("ok", NEON), [CARBON, NEON]),
-    "carbon 404 → neon pool": (("ok", NEON), [CARBON, NEON]),
-    "carbon, neon down → GPT": (("ok", SOL), [CARBON, NEON, SOL]),
-    "neon chain": (("ok", SOL), [NEON, NEON_G, SOL]),
-    "luna chain without GPT": (("err", 503), [LUNA, FLASH_G, HYDROGEN]),
+    "primary down → link1": (("ok", NEON_G), [ARGON_G, NEON_G]),
+    "primary and link1 down → link2": (("ok", FLASH_G), [ARGON_G, NEON_G, FLASH_G]),
+    "all three down → last error": (("err", 502), [ARGON_G, NEON_G, FLASH_G]),
+    "402 prepay → next link answers": (("ok", NEON_G), [ARGON_G, NEON_G]),
+    "402 prepay on first two → third": (("ok", FLASH_G), [ARGON_G, NEON_G, FLASH_G]),
+    "Google key → next link answers": (("ok", ARGON_G), [NEON_G, ARGON_G]),
+    "400 request: no fallback": (("err", 400), [ARGON_G]),
+    "prompt too long: no fallback": (("err", 400), [ARGON_G]),
+    "flash chain": (("ok", LITE), [FLASH_G, NEON_G, LITE]),
+    "lite chain": (("ok", FLASH_G), [LITE, FLASH_G]),
+    "lite and flash down": (("err", 503), [LITE, FLASH_G]),
 }
 
 
@@ -256,74 +249,74 @@ def test_async_and_sync_walk_the_chain_identically(monkeypatch, name):
 
 @BOTH
 def test_primary_down_first_link_answers(monkeypatch, call):
-    fake = install(monkeypatch, {NEON: [pool_exc(529)]})
-    assert call(NEON).model == NEON_G
-    assert squash(fake.calls) == [NEON, NEON_G] and NEON in bot._fallback_until
+    fake = install(monkeypatch, {ARGON_G: [goog_exc(503)]})
+    assert call(ARGON_G).model == NEON_G
+    assert squash(fake.calls) == [ARGON_G, NEON_G] and ARGON_G in bot._fallback_until
 
 
 @BOTH
-def test_two_hops_end_on_gpt(monkeypatch, call, clean):
-    fake = install(monkeypatch, {NEON: [pool_exc(529)], NEON_G: [goog_exc(429, "quota")]})
-    assert call(NEON).model == SOL
-    assert squash(fake.calls) == [NEON, NEON_G, SOL]
-    assert {NEON, NEON_G} <= set(bot._fallback_until)
+def test_two_hops_end_on_third_link(monkeypatch, call, clean):
+    fake = install(monkeypatch, {ARGON_G: [goog_exc(503)], NEON_G: [goog_exc(429, "quota")]})
+    assert call(ARGON_G).model == FLASH_G
+    assert squash(fake.calls) == [ARGON_G, NEON_G, FLASH_G]
+    assert {ARGON_G, NEON_G} <= set(bot._fallback_until)
     # алерты: причина в тексте, второй переход — отдельной строкой
-    assert any("пул не отвечает" in t and NEON_G in t for t in clean), clean
-    assert any(t.startswith("⚠️ " + NEON + " и " + NEON_G + " не отвечают") and "Google: кончились деньги или квота (HTTP 429)" in t
-               and SOL in t for t in clean), clean
+    assert any("Google не отвечает" in t and NEON_G in t for t in clean), clean
+    assert any(t.startswith("⚠️ " + ARGON_G + " и " + NEON_G + " не отвечают") and "Google: кончились деньги или квота (HTTP 429)" in t
+               and FLASH_G in t for t in clean), clean
 
 
 @BOTH
 def test_all_down_raises_last_links_error(monkeypatch, call):
-    install(monkeypatch, {NEON: [pool_exc(500)], NEON_G: [goog_exc(503)], SOL: [pool_exc(502)]})
+    install(monkeypatch, {ARGON_G: [goog_exc(500)], NEON_G: [goog_exc(503)], FLASH_G: [goog_exc(502)]})
     with pytest.raises(anthropic.APIStatusError) as e:
-        call(NEON)
+        call(ARGON_G)
     assert e.value.status_code == 502                 # ошибка ПОСЛЕДНЕГО звена → reply_api_error
 
 
 @BOTH
 def test_sticky_window_of_link_is_skipped_without_call(monkeypatch, call):
-    fake = install(monkeypatch, {NEON: [pool_exc(529)]})
+    fake = install(monkeypatch, {ARGON_G: [goog_exc(503)]})
     bot._fallback_until[NEON_G] = bot.time.monotonic() + 100        # первое звено недавно падало
-    assert call(NEON).model == SOL
-    assert NEON_G not in fake.calls and squash(fake.calls) == [NEON, SOL]
+    assert call(ARGON_G).model == FLASH_G
+    assert NEON_G not in fake.calls and squash(fake.calls) == [ARGON_G, FLASH_G]
 
 
 @BOTH
 def test_primary_in_window_goes_straight_to_first_live_link(monkeypatch, call):
     fake = install(monkeypatch, {})
-    bot._fallback_until[NEON] = bot.time.monotonic() + 100
-    assert call(NEON).model == NEON_G and fake.calls == [NEON_G]
+    bot._fallback_until[ARGON_G] = bot.time.monotonic() + 100
+    assert call(ARGON_G).model == NEON_G and fake.calls == [NEON_G]
     fake.calls.clear()
     bot._fallback_until[NEON_G] = bot.time.monotonic() + 100
-    assert call(NEON).model == SOL and fake.calls == [SOL]
+    assert call(ARGON_G).model == FLASH_G and fake.calls == [FLASH_G]
 
 
 @BOTH
 def test_all_windows_open_still_tries_last_link(monkeypatch, call):
     fake = install(monkeypatch, {})
-    for m in (NEON, NEON_G, SOL):
+    for m in (ARGON_G, NEON_G, FLASH_G):
         bot._fallback_until[m] = bot.time.monotonic() + 100
-    assert call(NEON).model == SOL and fake.calls == [SOL]
+    assert call(ARGON_G).model == FLASH_G and fake.calls == [FLASH_G]
 
 
 @BOTH
 def test_expired_window_returns_to_primary(monkeypatch, call):
     fake = install(monkeypatch, {})
-    bot._fallback_until[NEON] = bot.time.monotonic() - 1
-    assert call(NEON).model == NEON and fake.calls == [NEON]
+    bot._fallback_until[ARGON_G] = bot.time.monotonic() - 1
+    assert call(ARGON_G).model == ARGON_G and fake.calls == [ARGON_G]
 
 
 @BOTH
-def test_max_hops_one_keeps_gpt_out(monkeypatch, call):
-    """Дневной обзор: Argon у Google → Argon пула, GPT в цепочку не входит. Лежат оба — ошибка, не GPT."""
-    fake = install(monkeypatch, {ARGON_G: [goog_exc(429, "x")], NEON: [pool_exc(500)]})
+def test_max_hops_one_stops_after_first_link(monkeypatch, call):
+    """Дневной обзор и автодедуп: один переход. Лежат основная и первое звено — ошибка, третье звено не зовём."""
+    fake = install(monkeypatch, {ARGON_G: [goog_exc(429, "x")], NEON_G: [goog_exc(500)]})
     with pytest.raises(anthropic.APIStatusError):
         call(ARGON_G, max_hops=1)
-    assert SOL not in fake.calls
+    assert FLASH_G not in fake.calls
     bot._fallback_until.clear()
     fake = install(monkeypatch, {ARGON_G: [goog_exc(429, "x")]})
-    assert call(ARGON_G, max_hops=1).model == NEON
+    assert call(ARGON_G, max_hops=1).model == NEON_G
 
 
 def test_daily_review_and_dedup_call_with_one_hop():
@@ -332,70 +325,83 @@ def test_daily_review_and_dedup_call_with_one_hop():
 
 
 def test_fallback_false_means_no_chain(monkeypatch):
-    fake = install(monkeypatch, {NEON: [pool_exc(500)]})
+    fake = install(monkeypatch, {ARGON_G: [goog_exc(503)]})
     with pytest.raises(anthropic.APIStatusError):
-        call_async(NEON, fallback=False)
-    assert set(fake.calls) == {NEON} and len(fake.calls) == len(api_errors.RETRY_DELAYS) + 1
+        call_async(ARGON_G, fallback=False)
+    assert set(fake.calls) == {ARGON_G} and len(fake.calls) == len(api_errors.RETRY_DELAYS) + 1
 
 
 def test_disabled_flag_keeps_old_ladder(monkeypatch):
     monkeypatch.setattr(bot, "FALLBACK_ENABLED", False)
-    fake = install(monkeypatch, {NEON: [pool_exc(529)]})
+    fake = install(monkeypatch, {ARGON_G: [goog_exc(503)]})
     with pytest.raises(anthropic.APIStatusError):
-        call_async(NEON)
-    assert set(fake.calls) == {NEON} and len(fake.calls) == len(api_errors.RETRY_DELAYS) + 1
+        call_async(ARGON_G)
+    assert set(fake.calls) == {ARGON_G} and len(fake.calls) == len(api_errors.RETRY_DELAYS) + 1
+
+
+def test_non_native_model_is_loud_error_not_silent_request(monkeypatch):
+    """Не нативный id (хвост старых chat_models, ошибка в коде): `_messages_create` — исключение и запись в лог, а не тихий запрос в пул."""
+    called = []
+    monkeypatch.setattr(bot, "google_native_create", lambda **kw: called.append(kw))
+    with pytest.raises(RuntimeError):
+        bot._messages_create(bot.client_noretry, {"model": "gemini-4-carbon", "max_tokens": 5, "messages": []})
+    assert called == []
+    bot._messages_create(bot.client_noretry, {"model": ARGON_G, "max_tokens": 5, "messages": []})
+    assert called and called[0]["model"] == ARGON_G
 
 
 # ---------------------------------------------------------------- ретраи и число запросов
 def test_retry_ladder_primary_and_middle_one_retry_last_full(monkeypatch):
-    fake = install(monkeypatch, {NEON: [pool_exc(529)], NEON_G: [goog_exc(503)], SOL: [pool_exc(502)]})
+    fake = install(monkeypatch, {ARGON_G: [goog_exc(503)], NEON_G: [goog_exc(503)], FLASH_G: [goog_exc(502)]})
     with pytest.raises(anthropic.APIStatusError):
-        call_async(NEON)
+        call_async(ARGON_G)
     n = lambda m: fake.calls.count(m)  # noqa: E731
-    assert (n(NEON), n(NEON_G), n(SOL)) == (2, 2, len(api_errors.RETRY_DELAYS) + 1) == (2, 2, 4)
+    assert (n(ARGON_G), n(NEON_G), n(FLASH_G)) == (2, 2, len(api_errors.RETRY_DELAYS) + 1) == (2, 2, 4)
     assert len(fake.calls) == 8                       # потолок HTTP-запросов на один вызов без safety-повтора
 
 
 def test_single_live_link_gets_full_ladder(monkeypatch):
-    fake = install(monkeypatch, {SOL: [pool_exc(502)]})
+    fake = install(monkeypatch, {LITE: [goog_exc(502)], FLASH_G: [goog_exc(502)]})
+    for m in (LITE,):
+        bot._fallback_until[m] = 0
     with pytest.raises(anthropic.APIStatusError):
-        call_async(SOL)
+        call_async(LITE, max_hops=0)
     assert len(fake.calls) == 4                       # без цепочки — как раньше, полная лестница
 
 
 def test_dialog_call_safety_retry_worst_case_is_nine_requests(monkeypatch):
     """_dialog_call: первый запрос и один повтор без истории при safety-блоке. Худший случай — 9 HTTP-запросов."""
-    # 1-й вызов: Flash пула 500 ×2 → Flash у Google 500 ×2 → Terra отвечает safety-блоком (1) = 5 запросов;
-    # повтор без истории: Flash и Google в липких окнах → остаётся Terra, она всегда 500: полная лестница 4 = 9.
-    fake = install(monkeypatch, {NEON: [pool_exc(500)], NEON_G: [goog_exc(503)],
-                                 SOL: [pool_exc(400, api_errors.SAFETY_BLOCK_MARKER), pool_exc(502)]})
+    # 1-й вызов: Argon 503 ×2 → Neon 503 ×2 → Flash отвечает safety-блоком (1) = 5 запросов;
+    # повтор без истории: Argon и Neon в липких окнах → остаётся Flash, он всегда 502: полная лестница 4 = 9.
+    fake = install(monkeypatch, {ARGON_G: [goog_exc(503)], NEON_G: [goog_exc(503)],
+                                 FLASH_G: [goog_exc(400, api_errors.SAFETY_BLOCK_MARKER), goog_exc(502)]})
     msgs = [{"role": "user", "content": "hi"}]
     with pytest.raises(anthropic.APIStatusError):
         asyncio.run(bot._dialog_call(None, 1, 1, False, retry_messages=lambda: msgs,
-                                     model=NEON, max_tokens=50, system="s", messages=msgs))
+                                     model=ARGON_G, max_tokens=50, system="s", messages=msgs))
     assert len(fake.calls) == 9, fake.calls
-    assert squash(fake.calls) == [NEON, NEON_G, SOL]
+    assert squash(fake.calls) == [ARGON_G, NEON_G, FLASH_G]
 
 
 # ---------------------------------------------------------------- алерты: причина и кулдаун по причине
 def test_alert_has_reason_and_cooldown_is_per_reason(monkeypatch, clean):
     install(monkeypatch, {ARGON_G: [goog_exc(429, "x")]})
     call_async(ARGON_G)
-    assert len(clean) == 1 and "Google: кончились деньги или квота (HTTP 429)" in clean[0] and NEON in clean[0]
+    assert len(clean) == 1 and "Google: кончились деньги или квота (HTTP 429)" in clean[0] and NEON_G in clean[0]
     # та же причина, окно открыто снова, но кулдаун не прошёл → второго алерта нет
     bot._fallback_until.clear()
     call_async(ARGON_G)
     assert len(clean) == 1
-    # другая причина (пул лёг) → алерт приходит, «Google без денег» её не глушит
+    # другая причина (Google лёг) → алерт приходит, «Google без денег» её не глушит
     bot._fallback_until.clear()
-    install(monkeypatch, {NEON: [pool_exc(402, "insufficient balance")]})
-    call_async(NEON)
-    assert len(clean) == 2 and "пул: кончился баланс (402)" in clean[1]
-    # и ещё одна: пул выключил модель
+    install(monkeypatch, {ARGON_G: [goog_exc(503)]})
+    call_async(ARGON_G)
+    assert len(clean) == 2 and "Google не отвечает" in clean[1]
+    # и ещё одна: кончилась предоплата AI Studio (402)
     bot._fallback_until.clear()
-    install(monkeypatch, {NEON: [pool_exc(400, "Gemini models are currently unavailable. use another model")]})
-    call_async(NEON)
-    assert len(clean) == 3 and "пул выключил модель" in clean[2]
+    install(monkeypatch, {ARGON_G: [goog_exc(402, "prepayment credits are depleted")]})
+    call_async(ARGON_G)
+    assert len(clean) == 3 and "кончилась предоплата AI Studio" in clean[2]
 
 
 def test_alert_repeats_after_cooldown(monkeypatch, clean):
@@ -410,26 +416,34 @@ def test_alert_repeats_after_cooldown(monkeypatch, clean):
 
 # ---------------------------------------------------------------- параметры звена
 def test_kwargs_for_every_link_derive_from_primary(monkeypatch):
-    """max_tokens под звено считается от ОСНОВНОЙ модели: Luna (запас 2000) → Flash у Google (4000) → Hydrogen пула (4000)."""
+    """max_tokens под звено считается от ОСНОВНОЙ модели: Lite (запас 1000) → Flash (4000)."""
     seen = {}
-    monkeypatch.setattr(bot, "_messages_create", lambda sdk, kw: (seen.setdefault(kw["model"], kw), (_ for _ in ()).throw(pool_exc(500)))[1]
-                        if kw["model"] != HYDROGEN else ok_response(HYDROGEN))
-    r = bot.sync_create(label="t", model=LUNA, max_tokens=bot.out_tokens(LUNA, 30), system="s",
+
+    def create(sdk, kw):
+        seen.setdefault(kw["model"], kw)
+        if kw["model"] == LITE:
+            raise goog_exc(500)
+        return ok_response(kw["model"])
+
+    monkeypatch.setattr(bot, "_messages_create", create)
+    r = bot.sync_create(label="t", model=LITE, max_tokens=bot.out_tokens(LITE, 30), system="s",
                         messages=[], thinking={"type": "disabled"})
-    assert r.model == HYDROGEN
-    assert seen[LUNA]["max_tokens"] == 30 + 2000 and seen[FLASH_G]["max_tokens"] == 30 + 4000
+    assert r.model == FLASH_G
+    assert seen[LITE]["max_tokens"] == 30 + 1000 and seen[FLASH_G]["max_tokens"] == 30 + 4000
+    assert "thinking" not in seen[LITE] and "thinking" not in seen[FLASH_G]
 
 
 def test_chains_have_no_dead_ids():
-    """Ни одна цепочка не ведёт на убранные пулом id (Flash и Argon пула, 2026-12-01) — основные, звенья и ключи."""
-    dead = {"gemini-3.8-flash", "gemini-4-argon", "gemini-3.1-flash-lite"}
+    """Ни одна цепочка не ведёт на убранные id: пул закрыт (2026-12-11), в ключах и звеньях только нативные Google; у каждого звена есть цена."""
+    dead = {"gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-terra",
+            "gemini-3.8-flash", "gemini-4-argon", "gemini-3.1-flash-lite"}
     for model, chain in bot.FALLBACK_CHAINS.items():
         assert model not in dead and not (set(chain) & dead), (model, chain)
         for m in chain:
             assert bot.price_meta(m) is not None, m          # у каждого звена есть цена (usage_log считает по фактической)
 
 
-def test_carbon_default_chain_has_neon_first_and_gpt_last():
-    assert bot.MODELS[bot.PAID_DEFAULT_MODEL_KEY]["id"] == CARBON
-    assert bot.fallback_chain(CARBON) == [NEON, SOL]
-    assert not bot.is_native_model(NEON)     # 404/529 Carbon → Neon ТОГО ЖЕ пула; у Google Carbon в боте нет
+def test_paid_default_is_argon_google():
+    assert bot.MODELS[bot.PAID_DEFAULT_MODEL_KEY]["id"] == ARGON_G
+    assert bot.fallback_chain(ARGON_G) == [NEON_G, FLASH_G]
+    assert bot.DEFAULT_MODEL_ID == LITE and bot.FREE_MODEL_KEYS == ("lite",)

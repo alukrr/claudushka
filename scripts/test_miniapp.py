@@ -155,7 +155,7 @@ def test_group_access_does_not_require_writing(env):
     env.statuses[(G2, MANAGER)] = "member"                      # MANAGER в G2 не писал и не управляющий
     r = env.client.get(f"/api/chats/{G2}/settings", headers=auth(MANAGER))
     assert r.status_code == 200 and r.json()["chat"]["id"] == G2
-    assert post(env, MANAGER, G2, "search_mode", "gpt").status_code == 200       # и пишет, как участник
+    assert post(env, MANAGER, G2, "search_mode", "haiku").status_code == 200       # и пишет, как участник
     ids = [c["id"] for c in env.client.get("/api/chats", headers=auth(MANAGER)).json()["chats"]]
     assert G2 not in ids                                         # но в списке экрана 1 её нет (не писал и не управляющий)
 
@@ -180,7 +180,7 @@ def test_non_member_and_left_member_403(env):
     env.statuses[(G1, MEMBER)] = "left"                           # бывший участник
     bot._ma_cache.clear()
     assert env.client.get(f"/api/chats/{G1}/settings", headers=auth(MEMBER)).status_code == 403
-    assert post(env, MEMBER, G1, "search_mode", "gpt").status_code == 403
+    assert post(env, MEMBER, G1, "search_mode", "haiku").status_code == 403
 
 
 def test_chats_admin_marks_and_left_member_hidden(env):
@@ -236,7 +236,7 @@ def test_settings_describe_rights_and_choices(env):
 def test_settings_free_note_and_denial(env):
     env.tiers[MEMBER] = "free"
     s = {x["key"]: x for x in env.client.get(f"/api/chats/{MEMBER}/settings", headers=auth(MEMBER)).json()["settings"]}
-    assert "Luna" in s["model"]["note"] and s["model"]["can_change"] is False and s["model"]["reason"]
+    assert "Flash-Lite" in s["model"]["note"] and s["model"]["can_change"] is False and s["model"]["reason"]
 
 
 # ---- POST settings ----
@@ -251,7 +251,7 @@ def test_post_allowed_writes_through_registry_and_rereads(env):
     assert db.get_chat_search_mode_db(MEMBER) == "tavily"
     r = post(env, TG_ADMIN, G1, "activity", 30)
     assert r.status_code == 200 and r.json()["setting"]["value"] == 30 and db.get_activity_percent(G1) == 30
-    assert post(env, MEMBER, G1, "search_mode", "gpt").status_code == 200   # любой участник группы своей же — in_target_chat=True
+    assert post(env, MEMBER, G1, "search_mode", "haiku").status_code == 200   # любой участник группы своей же — in_target_chat=True
 
 
 def test_post_forbidden_403_with_reason_and_no_write(env):
@@ -263,7 +263,7 @@ def test_post_forbidden_403_with_reason_and_no_write(env):
     assert r.status_code == 403
     r = post(env, MEMBER, MEMBER, "activity", 10)                  # групповая настройка в личке
     assert r.status_code == 403 and "группов" in r.json()["message"]
-    assert post(env, MEMBER, G_OTHER, "search_mode", "gpt").status_code == 403    # чужая группа
+    assert post(env, MEMBER, G_OTHER, "search_mode", "haiku").status_code == 403    # чужая группа
 
 
 def test_post_invalid_value_400_and_unknown_key_404(env):
@@ -283,10 +283,10 @@ def test_post_invalid_value_400_and_unknown_key_404(env):
 
 def test_post_free_denied_for_plain_user_admin_saves(env):
     env.tiers[MEMBER] = "free"
-    r = post(env, MEMBER, MEMBER, "search_mode", "gpt")
-    assert r.status_code == 403 and db.get_chat_search_mode_db(MEMBER) != "gpt"
+    r = post(env, MEMBER, MEMBER, "search_mode", "haiku")
+    assert r.status_code == 403 and db.get_chat_search_mode_db(MEMBER) != "haiku"
     env.tiers[G1] = "free"
-    r = post(env, BOT_ADMIN, G1, "search_mode", "gpt")                 # админ бота в free сохраняет с пометкой
+    r = post(env, BOT_ADMIN, G1, "search_mode", "haiku")                 # админ бота в free сохраняет с пометкой
     assert r.status_code == 200 and "бесплатном" in r.json()["message"]
 
 
@@ -303,7 +303,7 @@ def test_manager_gets_chat_admin_rights_and_loses_them(env):
 def test_write_rechecks_membership_without_cache(env):
     assert env.client.get("/api/chats", headers=auth(MEMBER)).status_code == 200   # кэшируем «состоит»
     env.statuses[(G1, MEMBER)] = "kicked"
-    assert post(env, MEMBER, G1, "search_mode", "gpt").status_code == 403
+    assert post(env, MEMBER, G1, "search_mode", "haiku").status_code == 403
 
 
 def test_banned_user_403(env):

@@ -1,5 +1,13 @@
 # Рисование
 
+## С 2026-12-11 (пул закрыт, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1)
+- **`IMAGE_PROVIDERS` — только `banana` и `bananapro`** (Gemini напрямую у Google); `gpt`, `flare`, `sunburst` и `IMAGE_PRICES`, `_try_gpt_image`, `_try_pool_image`, backend `"pool"` удалены. Команды `/gptimage /flare /gpt25f /sunburst /gpt25s` — заглушка `cmd_pool_image_gone` (подсказка про `/banana`).
+- **В free картинок нет.** `get_chat_image_provider` → `None`; `FREE_IMAGE_PROVIDER`, `image_quota`, `FREE_IMAGES_*` (дневные лимиты) удалены. `_image_limit_blocked` (имя историческое; зовётся ДО перевода промпта и генерации из `/imagine`, «нарисуй», `_draw_and_send_impl`, ответов на фото/файлы):
+  free → явному запросу короткий отказ `FREE_NO_IMAGES_MSG` («Рисую только в платном режиме… /cost, /pay»), спонтанному маркеру `[[DRAW]]` — молча (маркер к этому моменту уже вырезан). `generate_image_with_error` в free — страховка (`FREE_NO_IMAGES_MSG`, провайдер не зовётся).
+- **Пометка модели в free** — `service_block(no_draw=True)` (ХВОСТ последнего user-turn; НЕ в system — инвариант кэша префикса): «рисовать не можешь, не обещай рисунок, маркер `[[DRAW]]` не используй». Ставится в основном диалоге, ответах на фото и файлы; перекрывает `draw_intent`/`image_reply`.
+- Дефолт платного провайдера — `db.DEFAULT_IMAGE_PROVIDER = "banana"`; миграция `pool_gone` удалила строки `chat_image_provider` пула (`gpt/flare/sunburst`).
+Раздел ниже про GPT Image, пул, дефолт «gpt» и лимиты free — **история до 2026-12-11**.
+
 Перед правкой `_try_gemini_image`, `_try_gpt_image`, `DRAW_MARKER_RE`, `LEAKED_DRAW_RE`,
 `LEAKED_DRAW_NOTE_RE`, `DRAW_SENT_LABEL`, `_draw_sent_note`, `_draw_and_send`,
 `IMAGE_PROVIDERS`, `GEMINI_IMAGE_PRICING`, `/imagine`, `/banana`, `/bananapro`, `/gptimage`, `/flare`, `/sunburst`,

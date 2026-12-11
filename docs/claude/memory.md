@@ -1,5 +1,11 @@
 # Память
 
+## С 2026-12-11 (пул закрыт, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1): автодедуп и `dedup_memory.py`
+`DEDUP_AUTO_MODEL_ID = MODELS["flash_g"]["id"]` (Flash у Google; было Hydrogen пула), вызов — по-прежнему только `sync_create` (метка `memory_dedup`, `max_hops=1`: Flash → Neon_g). `dedup_memory.py`: `MODEL_ALIASES` = `flash_g`/`argon_g`/`neon_g`/`lite` (дефолт `flash_g`), `NATIVE_FALLBACK = {}`,
+`make_client()` требует `GEMINI_API_KEY` (не `ANTHROPIC_API_KEY`), вызов — `bot.google_native_create` через `_native_create` (CLI/TUI запускать только в контейнере); `dedup_tui.py` — те же алиасы. `PRICING`/`THINKING_*` — только нативные (тест `test_dedup_pricing_matches_bot`).
+Журнал прогона `data/dedup_runs/<ts>-<модель>.json`: «/» в id нативной модели заменяется на «_» (`google-direct_gemini-3.8-flash`) — раньше путь уходил в несуществующий подкаталог и журнал молча не писался (найдено 2026-12-11 тестом профиля). `/forget` в paid — Argon у Google (`FORGET_PICK_MODEL_ID`).
+Всё про Hydrogen, Luna, пул и `NATIVE_FALLBACK` ниже — **история до 2026-12-11**.
+
 Перед правкой `memory`-таблицы, `extract_memory`, `extract_all_participants_memory`,
 `get_memory`/`get_memory_for_private`/`get_all_chat_memory`, `/memory`, `/memory_full`,
 `/forget` — читай этот файл. **Этот раздел раньше жил без собственного заголовка внутри

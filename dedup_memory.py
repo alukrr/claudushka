@@ -30,15 +30,13 @@ data/dedup_runs/, калибровка оценок — data/dedup_calibration.j
                  формулировке (например "Поделился фото" / "Поделился фото в чате" /
                  "Отправил фото в чат" -> один факт). Один вызов модели на группу
                  (user_id, context, chat_id, tier) — СТОИТ ДЕНЕГ, задаётся --model
-                 (короткое имя luna / hydrogen / carbon / neon — GPT-6 Luna, Gemini 4 Hydrogen, 4 Carbon, 4 Neon через пул,
-                 flash_g / argon_g / neon_g — Gemini напрямую у Google (GEMINI_API_KEY, только в контейнере);
-                 те же имена, что команды бота; дефолт luna, либо полная API-строка; выбор вручную. Если пул не
-                 отвечает на Neon — та же модель у Google до конца прогона (Luna, Hydrogen и Carbon без фолбэка: Google-полосы у них в боте нет);
+                 (короткое имя flash_g / argon_g / neon_g / lite — Gemini напрямую у Google, GEMINI_API_KEY, только в контейнере;
+                 те же имена, что команды бота; дефолт flash_g, либо полная API-строка google-direct/…; выбор вручную. Пул закрыт
+                 2026-12-11, собственного фолбэка у дедупа нет;
                  оценка цены приблизительна: рассуждения идут в вывод). Старые записи группы удаляются, вместо
                  них вставляется объединённый список с tier и (для medium)
-                 максимальным expires_at среди объединяемых записей. Нужен пакет
-                 anthropic и ANTHROPIC_API_KEY — на голом хосте их обычно нет
-                 (см. ниже про docker exec). Печатает прогресс [i/N], ETA и потрачено $.
+                 максимальным expires_at среди объединяемых записей. Нужен GEMINI_API_KEY и bot.py рядом —
+                 на голом хосте их обычно нет (см. ниже про docker exec). Печатает прогресс [i/N], ETA и потрачено $.
                  Группа с ОБРЕЗАННЫМ ответом (max_tokens) никогда не применяется.
 
   --mode purge-expired  Удаляет просроченные строки (expires_at <= now: medium старше 7 дней) — бот
@@ -72,13 +70,13 @@ data/dedup_runs/, калибровка оценок — data/dedup_calibration.j
 
   # --mode llm на голом хосте: нужны `pip install anthropic==1.7.0` и ключ в окружении
   set -a; source .env; set +a
-  ./dedup_memory.py --mode llm --model hydrogen --user-id 592441
-  sudo -E ./dedup_memory.py --mode llm --model hydrogen --user-id 592441 --apply
+  ./dedup_memory.py --mode llm --model flash_g --user-id 592441
+  sudo -E ./dedup_memory.py --mode llm --model flash_g --user-id 592441 --apply
 
   # --mode llm через контейнер — ПРОЩЕ: anthropic и ключ там уже есть, sudo не нужен
   # (процесс внутри контейнера и так root), /repo — это ~/claudushka, смонтирован туда
-  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model hydrogen --user-id 592441
-  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model hydrogen --user-id 592441 --apply
+  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model flash_g --user-id 592441
+  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model flash_g --user-id 592441 --apply
 
   # --mode delete — убрать конкретный неверный факт (dry-run покажет совпадения и id)
   ./dedup_memory.py --mode delete --user-id 592441 --fact "Учит сербский язык"
@@ -86,7 +84,7 @@ data/dedup_runs/, калибровка оценок — data/dedup_calibration.j
 
 Для --apply на ГОЛОМ ХОСТЕ нужен sudo — каталог data/ обычно root:root (самообновление
 бота пишет в БД изнутри контейнера от root); для --mode llm --apply на хосте — sudo -E,
-чтобы прокинуть ANTHROPIC_API_KEY. Обычный dry-run (без --apply) sudo НЕ требует —
+чтобы прокинуть GEMINI_API_KEY. Обычный dry-run (без --apply) sudo НЕ требует —
 читает со снимка во временном файле, см. get_conn().
 """
 import argparse
@@ -103,57 +101,36 @@ from typing import Iterator, Literal
 
 DB_PATH = Path(__file__).resolve().parent / "data" / "claudushka.db"
 
-# Короткие имена — как в реестре MODELS в bot.py, чтобы не помнить точные API-строки. Только модели пула (Gemini и
-# GPT-6 Luna; тот же Anthropic Messages API и ключ); с 2026-10-28 Claude пул не отдаёт, с 2026-11-14 нет и Flash-Lite. Выбор вручную: дедуп
-# меняет память, молчаливая смена модели посреди прогона дала бы смесь результатов двух моделей — поэтому фолбэк
-# (NATIVE_FALLBACK ниже) только на ТУ ЖЕ модель у другого поставщика.
+# Короткие имена — как команды бота. С 2026-12-11 (ТЗ pool-gone) пул закрыт: ТОЛЬКО нативная полоса Google (GEMINI_API_KEY, вызов через
+# bot.google_native_create — работает там, где bot.py импортируется, то есть в контейнере). Выбор вручную: дедуп меняет память,
+# молчаливая смена модели посреди прогона дала бы смесь результатов двух моделей — поэтому собственного фолбэка у дедупа нет
+# (в процессе бота фолбэк делает sync_create, `state["no_fallback"]`).
 MODEL_ALIASES = {
-    "luna": "gpt-6-luna",
-    "hydrogen": "gemini-4-hydrogen",   # автодедуп бота с 2026-12-02 (issue #32): Flash и Argon пул убрал 2026-12-01
-    "carbon": "gemini-4-carbon",
-    "neon": "gemini-4-neon",
-}
-# Нативная полоса Google (те же имена, что команды бота): мимо пула, по GEMINI_API_KEY, через адаптер bot.google_native_create.
-NATIVE_ALIASES = {
-    "flash_g": "google-direct/gemini-3.8-flash",
+    "flash_g": "google-direct/gemini-3.8-flash",   # дефолт (автодедуп бота — тоже он, DEDUP_AUTO_MODEL_ID)
     "argon_g": "google-direct/gemini-4-argon",
     "neon_g": "google-direct/gemini-4-neon",
+    "lite": "google-direct/gemini-3.1-flash-lite",
 }
-# Фолбэк (2026-11-19, пул выключил Gemini — 400 «currently unavailable»): Gemini пула при сбое → ТА ЖЕ модель у Google,
-# до конца прогона (липко: пул лежит долго, не тратим вызов на каждую группу). Модель та же — смеси результатов двух
-# моделей нет. Luna — без фолбэка (другой модели в дедупе не подменяем). Без GEMINI_API_KEY — ошибка как раньше.
-NATIVE_FALLBACK = {
-    "gemini-4-neon": "google-direct/gemini-4-neon",
-}
+NATIVE_ALIASES = dict(MODEL_ALIASES)   # историческое имя (прежде нативные были отдельным словарём)
+NATIVE_FALLBACK: dict = {}             # собственного фолбэка нет (пары через пул убраны 2026-12-11)
 
-# $/MTok in,out + множители кэша — дубль MODELS из bot.py (листовые цены пула), менять синхронно: расхождение ловит
+# $/MTok in,out + множители кэша — дубль MODELS из bot.py (прайс Google ×1.10 — GOOGLE_NATIVE_MARKUP), менять синхронно: расхождение ловит
 # scripts/test_model_fallback.py::test_dedup_pricing_matches_bot (общего модуля нет — решение за Алексеем, ТЗ п. 3.2).
-# Кортеж: (in, out, cache_read_mult, cache_write_5m_mult, cache_write_1h_mult).
+# Кортеж: (in, out, cache_read_mult, cache_write_5m_mult, cache_write_1h_mult). БЕЗ ступеней price_steps: оценка дедупа приблизительна
+# (Argon у Google дорожает вдвое с 2026-12-01, Flash — с 2027-01-01 — здесь не учтено).
 PRICING = {
-    "gemini-4-hydrogen": (1.5, 7.5, 0.05, 1.0, 1.0),
-    "gemini-4-carbon": (4.0, 20.0, 0.05, 1.0, 1.0),
-    "gemini-4-neon": (3.0, 15.0, 0.05, 1.0, 1.0),
-    "gpt-6-luna": (0.10, 0.50, 0.1, 1.25, 1.25),
-    # Нативные — базовая цена MODELS бота (прайс Google ×1.10), БЕЗ ступеней price_steps: оценка дедупа приблизительна
-    # (Argon у Google дорожает вдвое с 2026-12-01 — здесь не учтено).
     "google-direct/gemini-3.8-flash": (0.825, 4.125, 0.1, 1.0, 1.0),
     "google-direct/gemini-4-argon": (2.2, 11.0, 0.05, 1.0, 1.0),
     "google-direct/gemini-4-neon": (3.3, 16.5, 0.05, 1.0, 1.0),
+    "google-direct/gemini-3.1-flash-lite": (0.275, 1.65, 0.1, 1.0, 1.0),
 }
 
-# Gemini думает ВСЕГДА (thinking не выключить, output_config пул отклоняет 400) и токены рассуждения идут в вывод.
-# Запас к max_tokens — как thinking_headroom в bot.py (бесплатный: платятся только реальные токены).
-# Оценка стоимости ПРИБЛИЗИТЕЛЬНАЯ: THINKING_EST — ~480 токенов на короткий ответ (замер 2026-10-24),
-# а входят ли они в usage.output_tokens Anthropic-полосы — не проверено (docs/claude/model-fallback.md).
-# Лимит нестримового вывода Gemini — 32K (доки пула): MAX_OUT_TOKENS + запас = 12192, в лимит укладываемся.
-# Luna (GPT, пул «принимает и игнорирует» max_tokens) — запас 2000 как в bot.py; thinking/output_config вызов не шлёт никому.
-# Пул-модели Gemini (Carbon, Neon, Hydrogen) с 2026-12-02 (issue #34) получают `thinking` с бюджетом 1024 (его ставит bot.kwargs_for_model — см. `_prepare`).
-# Hydrogen (автодедуп): группа ~100 фактов дала с `thinking` 4.3–5.2k токенов выхода (109 фактов; без него 9.4k — замеры #31/#33) — запас 3000
-# (max_tokens 11192, вдвое выше наблюдаемого максимума; в лимит нестримового вывода 32K укладываемся); обрезанные группы дедуп не применяет.
-# Запас Carbon/Neon пула — 2000 (как в bot.MODELS): с `thinking` весь ответ 100–750 токенов. У нативных Google (Neon_g, Flash_g, Argon_g) `thinking` нет — запас 4000.
-THINKING_HEADROOM = {"gemini-4-hydrogen": 3000, "gemini-4-carbon": 2000, "gemini-4-neon": 2000, "gpt-6-luna": 2000}
-THINKING_EST = {"gemini-4-hydrogen": 700, "gemini-4-carbon": 300, "gemini-4-neon": 600, "gpt-6-luna": 500}
-for _native in ("google-direct/gemini-4-neon", "google-direct/gemini-3.8-flash", "google-direct/gemini-4-argon"):   # Google: рассуждения без thinking
+# Gemini думает ВСЕГДА (thinking не выключить) и токены рассуждения идут в вывод. Запас к max_tokens — как thinking_headroom в bot.py
+# (бесплатный: платятся только реальные токены). Оценка стоимости ПРИБЛИЗИТЕЛЬНАЯ: THINKING_EST — ~500 токенов на короткий ответ.
+# Лимит нестримового вывода Gemini — 32K: MAX_OUT_TOKENS + запас в лимит укладываемся; обрезанные группы дедуп не применяет.
+THINKING_HEADROOM: dict = {}
+THINKING_EST: dict = {}
+for _native in MODEL_ALIASES.values():
     THINKING_HEADROOM[_native], THINKING_EST[_native] = 4000, 500
 
 
@@ -180,25 +157,17 @@ def _prepare(model: str, kwargs: dict) -> dict:
 
 
 def create_with_fallback(client, model: str, state: dict, **kwargs):
-    """(ответ, фактическая модель). state — общий на прогон: после первого перехода на Google весь остаток прогона
-    идёт сразу туда (state["fallback"]). Фолбэк — только NATIVE_FALLBACK и только по api_errors.should_fallback."""
+    """(ответ, фактическая модель). Имя историческое: собственного фолбэка у дедупа больше нет (пул закрыт 2026-12-11), модель всегда нативная.
+    Из процесса бота (/dedup_auto, state["no_fallback"]) вызов идёт через клиент-шим бота → sync_create (там фолбэк по FALLBACK_CHAINS);
+    иначе — bot.google_native_create. Не нативная модель — ошибка (пула нет)."""
     used = state.get("fallback") or model
     if state.get("no_fallback"):
-        # Вызов из процесса бота (bot.py, /dedup_auto): фолбэк делает sync_create бота, а _native_create делает `import bot` —
-        # внутри работающего бота (он запущен как __main__) это выполнило бы bot.py второй раз. Ошибка уходит наверх как есть.
+        # Вызов из процесса бота (bot.py, /dedup_auto): `_native_create` делает `import bot` — внутри работающего бота (он запущен как
+        # __main__) это выполнило бы bot.py второй раз. Ошибка уходит наверх как есть.
         return client.messages.create(model=used, **kwargs), used
-    if is_native(used):
-        return _native_create(model=used, **kwargs), used
-    try:
-        return client.messages.create(**_prepare(used, kwargs)), used
-    except Exception as e:
-        import api_errors
-        fb = NATIVE_FALLBACK.get(used)
-        if not fb or not os.environ.get("GEMINI_API_KEY") or not api_errors.should_fallback(e):
-            raise
-        state["fallback"] = fb
-        state["reason"] = f"{type(e).__name__} {getattr(e, 'status_code', '')}".strip()
-        return _native_create(model=fb, **kwargs), fb
+    if not is_native(used):
+        raise DedupEnvError(f"модель {used!r}: пул закрыт (2026-12-11), доступны только {', '.join(MODEL_ALIASES)}")
+    return _native_create(model=used, **kwargs), used
 
 
 def request_cost(model, inp, out, cw_5m, cw_1h, cr):
@@ -426,27 +395,31 @@ class ApplyReport:
     facts_after: int = 0
 
 
+class _NoPoolClient:
+    """Клиент-заглушка CLI/TUI: вызовы идут через `_native_create` (Google), этот клиент зовётся только для не нативной модели — её нет."""
+    class messages:
+        @staticmethod
+        def create(**kwargs):
+            raise DedupEnvError("пул закрыт (2026-12-11): вызовов не через Google нет")
+
+
 def make_client():
-    """anthropic-клиент или DedupEnvError. sys.exit — только в CLI-обёртке."""
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    if not api_key:
+    """Клиент для run_llm или DedupEnvError. ANTHROPIC_API_KEY больше не нужен (пул закрыт): нужен GEMINI_API_KEY (нативная полоса Google)
+    и bot.py рядом (контейнер). sys.exit — только в CLI-обёртке."""
+    if not os.environ.get("GEMINI_API_KEY"):
         raise DedupEnvError(
-            "ANTHROPIC_API_KEY не задан в окружении — source .env (и sudo -E, если apply), "
-            "либо запусти через docker exec claudushka — там ключ уже есть, см. --help")
+            "GEMINI_API_KEY не задан в окружении — дедуп ходит только в Google напрямую. "
+            "Запусти через docker exec claudushka — там ключ уже есть, см. --help")
     try:
-        import anthropic
         import api_errors
         del api_errors  # только проверка, что общий модуль на месте
     except ModuleNotFoundError as e:
         raise DedupEnvError(
             f"Не хватает модуля ({e}) — он есть только внутри контейнера.\n"
-            "Либо: pip install anthropic==1.7.0 (api_errors.py — свой файл рядом, копировать не надо)\n"
-            "Либо (проще, не нужен ни pip, ни sudo — контейнер уже root и с ключом в окружении):\n"
+            "Запусти через docker exec (контейнер уже root и с ключом в окружении):\n"
             "  docker exec claudushka python3 /repo/dedup_memory.py --mode llm ...\n"
             "  docker exec claudushka python3 /repo/dedup_memory.py --mode llm ... --apply")
-    # base_url явно — та же причина, что в bot.py/whatsapp.py: не полагаемся на неявное
-    # чтение ANTHROPIC_BASE_URL внутри SDK.
-    return anthropic.Anthropic(api_key=api_key, base_url=os.environ.get("ANTHROPIC_BASE_URL") or None)
+    return _NoPoolClient()
 
 
 def load_profiles(conn) -> dict[tuple, str]:
@@ -947,7 +920,8 @@ def save_run(model, results: list[GroupResult], runs_dir: Path | None = None, su
     edited и status (manual — ручная правка без модели): видно, что правил человек, а что модель.
     """
     runs_dir = runs_dir or RUNS_DIR
-    path = runs_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{model}{suffix}.json"
+    # id нативной модели содержит «/» (google-direct/…): в имени файла — «_», иначе путь уходит в несуществующий подкаталог и журнал молча не пишется
+    path = runs_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{str(model).replace('/', '_')}{suffix}.json"
     payload = {
         "model": model, "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "groups": [{
@@ -1116,7 +1090,7 @@ def fmt_dur(sec: float) -> str:
 
 
 def dedup_llm(conn, user_id=None, chat_id=None, tier=None, apply=False,
-              model="gpt-6-luna", limit_groups=None, verbose=False, force_retry=False):
+              model="google-direct/gemini-3.8-flash", limit_groups=None, verbose=False, force_retry=False):
     """CLI-обёртка над run_llm: печатает прогресс, при apply пишет каждую группу сразу."""
     try:
         client = make_client()
@@ -1155,15 +1129,10 @@ def dedup_llm(conn, user_id=None, chat_id=None, tier=None, apply=False,
     truncated_groups = errors = 0
     started = time.monotonic()
     state: dict = {}
-    announced = False
     for i, res in enumerate(run_llm(candidates, model, client, calib=calib, state=state), 1):
         results.append(res)
         k = res.key
         tag = f"[{i}/{n}] user={k.user_id} chat={k.chat_id} tier={k.tier}"
-        if state.get("fallback") and not announced:
-            announced = True
-            print(f"[llm] пул не ответил на {model} ({state.get('reason')}) — до конца прогона та же модель напрямую "
-                  f"у Google: {state['fallback']}", flush=True)
         total_before += len(res.facts_before)
         total_after += len(res.facts_after) if res.applicable else len(res.facts_before)
         totals["in_tok"] += res.in_tok
@@ -1244,9 +1213,9 @@ def main():
     p.add_argument("--chat-id", type=int, default=None)
     p.add_argument("--tier", choices=["long", "medium"], default=None)
     p.add_argument("--limit-groups", type=int, default=None, help="только для --mode llm")
-    p.add_argument("--model", default="luna",
-                    help="только для --mode llm — короткое имя (luna/hydrogen/carbon/neon через пул, "
-                         "flash_g/argon_g/neon_g напрямую у Google, как в bot.py) или полная API-строка")
+    p.add_argument("--model", default="flash_g",
+                    help="только для --mode llm — короткое имя (flash_g/argon_g/neon_g/lite — Gemini напрямую у Google, как команды бота) "
+                         "или полная API-строка google-direct/…")
     p.add_argument("--fact", default=None,
                     help="только для --mode delete — текст факта на удаление (точное "
                          "совпадение, если не передан --like)")

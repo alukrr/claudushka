@@ -62,7 +62,7 @@ def test_choices_match_source_registries():
     assert [v for v, _ in S["persona"].choices(0)] == list(bot.PERSONAS)
     assert [v for v, _ in S["review_persona"].choices(0)] == ["off", *bot.PERSONAS]
     assert [v for v, _ in S["search_mode"].choices(0)] == list(bot.SEARCH_MODES)
-    assert dict(S["model"].choices(0))["carbon"] == bot.MODELS["carbon"]["label"]
+    assert dict(S["model"].choices(0))["neon_g"] == bot.MODELS["neon_g"]["label"]
     assert dict(S["persona"].choices(0))["toxic"] == bot.PERSONAS["toxic"]["label"]
     assert S["activity"].int_range == (0, 100) and S["activity"].choices is None
 
@@ -75,13 +75,13 @@ def test_restricted_values_from_registries():
 
 # ---------- can_change: таблица ----------
 def test_can_change_foreign_chat_only_bot_admin():
-    for key, val in (("model", "carbon"), ("persona", "toxic"), ("search_mode", "gpt"), ("activity", "10"),
-                     ("review_persona", "toxic"), ("image_provider", "gpt")):
+    for key, val in (("model", "neon_g"), ("persona", "toxic"), ("search_mode", "haiku"), ("activity", "10"),
+                     ("review_persona", "toxic"), ("image_provider", "banana")):
         ok, why = cc(key, val, in_target=False, target=OTHER, chat_admin=True)
         assert not ok and "другого чата" in why, key
         assert cc(key, val, in_target=False, target=OTHER, bot_admin=True)[0], key
     # тексты отказа разные у разных команд (как было)
-    assert "Без аргумента команда переключит" in cc("model", "carbon", in_target=False, target=OTHER)[1]
+    assert "Без аргумента команда переключит" in cc("model", "neon_g", in_target=False, target=OTHER)[1]
     assert "Без аргумента" not in cc("activity", "10", in_target=False, target=OTHER)[1]
 
 
@@ -95,15 +95,15 @@ def test_can_change_group_only():
 
 
 def test_can_change_model_free_and_restricted():
-    assert cc("model", "carbon", tier="free")[1].startswith("Gemini 4 Carbon — доступно в платном режиме")
-    assert "я и так на" in cc("model", "luna", tier="free")[1]
-    assert cc("model", "carbon", tier="free", bot_admin=True)[0]            # админ бота сохраняет (с пометкой в команде)
-    assert cc("model", "carbon", tier="free", chat_admin=True)[0] is False  # админ чата — нет
+    assert cc("model", "neon_g", tier="free")[1].startswith("Gemini 4 Neon (Google) — доступно в платном режиме")
+    assert "я и так на" in cc("model", "lite", tier="free")[1]
+    assert cc("model", "neon_g", tier="free", bot_admin=True)[0]            # админ бота сохраняет (с пометкой в команде)
+    assert cc("model", "neon_g", tier="free", chat_admin=True)[0] is False  # админ чата — нет
     ok, why = cc("image_provider", "bananapro")
     assert not ok and "дорогая" in why and "только админы чата и админы бота" in why
     assert cc("image_provider", "bananapro", chat_admin=True)[0] and cc("image_provider", "bananapro", bot_admin=True)[0]
     assert cc("image_provider", "bananapro", target=555)[0]                # личка — сам себе хозяин
-    assert cc("image_provider", "gpt")[0]                                  # не restricted
+    assert cc("image_provider", "banana")[0]                                  # не restricted
 
 
 def test_can_change_chat_admin_rules():
@@ -113,7 +113,7 @@ def test_can_change_chat_admin_rules():
     assert not cc("activity", "10")[0] and cc("activity", "10", chat_admin=True)[0]
     assert cc("activity", None)[0]                                         # смотреть — все
     assert cc("review_persona", None)[0]
-    assert cc("search_mode", "gpt")[0] and cc("search_mode", "gpt", target=555)[0]   # любой
+    assert cc("search_mode", "haiku")[0] and cc("search_mode", "haiku", target=555)[0]   # любой
     assert not cc("review_enabled", True)[0] and cc("review_enabled", False, chat_admin=True)[0]
     assert not cc("autoignore", None)[0] and cc("autoignore", None, chat_admin=True)[0]   # смотреть — тоже админы
 
@@ -121,7 +121,7 @@ def test_can_change_chat_admin_rules():
 def test_can_change_free_policies():
     assert cc("review_persona", "toxic", tier="free")[1] == "Обзор — платная функция, баланс — /cost"
     assert cc("review_persona", "toxic", tier="free", bot_admin=True)[0]
-    assert cc("search_mode", "gpt", tier="free")[1].startswith("В бесплатном режиме поиск")
+    assert cc("search_mode", "haiku", tier="free")[1].startswith("В бесплатном режиме поиск")
     # allow: без тарифной проверки
     assert cc("activity", "10", tier="free", chat_admin=True)[0]
     assert cc("review_enabled", True, tier="free", chat_admin=True)[0]
@@ -144,7 +144,7 @@ def test_can_change_is_pure(tmpdb, monkeypatch):
     def boom(*a, **k):
         raise AssertionError("can_change не должна трогать БД")
     monkeypatch.setattr(db, "get_conn", boom)
-    for key, val in (("model", "carbon"), ("search_mode", "gpt"), ("activity", "5"), ("review_enabled", True),
+    for key, val in (("model", "neon_g"), ("search_mode", "haiku"), ("activity", "5"), ("review_enabled", True),
                      ("image_provider", "bananapro"), ("autoignore", "off")):
         cc(key, val, chat_admin=True)
         cc(key, val, tier="free")
@@ -173,14 +173,14 @@ def test_apply_writes(tmpdb):
         assert (await bot.apply_setting("persona", GROUP, "toxic"))[0]
         assert (await bot.apply_setting("review_persona", GROUP, "granny"))[0]
         assert (await bot.apply_setting("search_mode", GROUP, "tavily"))[0]
-        assert (await bot.apply_setting("image_provider", GROUP, "flare"))[0]
+        assert (await bot.apply_setting("image_provider", GROUP, "banana"))[0]
         assert (await bot.apply_setting("activity", GROUP, 40))[0]
         assert (await bot.apply_setting("autoignore", GROUP, False))[0]
         assert (await bot.apply_setting("review_enabled", GROUP, False))[0]
         assert (await bot.apply_setting("review_persona", GROUP, "off"))[0]
     run(go())
     assert db.get_chat_persona_db(GROUP) == "toxic" and db.get_review_persona_db(GROUP) is None
-    assert db.get_chat_search_mode_db(GROUP) == "tavily" and db.get_chat_image_provider_db(GROUP) == "flare"
+    assert db.get_chat_search_mode_db(GROUP) == "tavily" and db.get_chat_image_provider_db(GROUP) == "banana"
     assert db.get_activity_percent(GROUP) == 40 and db.get_autoignore_enabled(GROUP) is False
     assert db.get_chat_row(GROUP)["daily_review_enabled"] == 0
 
@@ -199,11 +199,11 @@ def test_apply_model_probe(tmpdb, monkeypatch):
         probes.append((chat_id, model_id))
 
     monkeypatch.setattr(bot, "_probe_model", fake_probe)
-    ok, _ = run(bot.apply_setting("model", GROUP, "carbon", context=None, probe_chat_id=777))
-    assert ok and probes == [(777, "gemini-4-carbon")] and db.get_chat_model_db(GROUP) == "gemini-4-carbon"
-    # Luna (дефолт) — без пробы
+    ok, _ = run(bot.apply_setting("model", GROUP, "neon_g", context=None, probe_chat_id=777))
+    assert ok and probes == [(777, "google-direct/gemini-4-neon")] and db.get_chat_model_db(GROUP) == "google-direct/gemini-4-neon"
+    # Lite (дефолт free) — без пробы
     probes.clear()
-    ok, _ = run(bot.apply_setting("model", GROUP, "luna", context=None, probe_chat_id=777))
+    ok, _ = run(bot.apply_setting("model", GROUP, "lite", context=None, probe_chat_id=777))
     assert ok and probes == []
 
 
@@ -212,7 +212,7 @@ def test_apply_model_probe_failure_writes_nothing(tmpdb, monkeypatch):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(bot, "_probe_model", bad_probe)
-    ok, why = run(bot.apply_setting("model", GROUP, "carbon", context=None, probe_chat_id=GROUP))
+    ok, why = run(bot.apply_setting("model", GROUP, "neon_g", context=None, probe_chat_id=GROUP))
     assert not ok and "сейчас недоступна — модель не меняю" in why
     assert db.get_chat_model_db(GROUP) is None
 
@@ -224,8 +224,8 @@ def test_apply_model_free_skips_probe(tmpdb, monkeypatch):
         raise AssertionError("в free пробы нет")
 
     monkeypatch.setattr(bot, "_probe_model", bad_probe)
-    ok, _ = run(bot.apply_setting("model", GROUP, "carbon"))
-    assert ok and db.get_chat_model_db(GROUP) == "gemini-4-carbon"
+    ok, _ = run(bot.apply_setting("model", GROUP, "neon_g"))
+    assert ok and db.get_chat_model_db(GROUP) == "google-direct/gemini-4-neon"
 
 
 # ---------- get ----------
@@ -246,6 +246,6 @@ def test_get_shapes(tmpdb):
 
 def test_get_free_notes(tmpdb, monkeypatch):
     monkeypatch.setattr(bot, "chat_tier", lambda cid: "free")
-    assert bot.SETTINGS["model"].get(GROUP)["note"] == "бесплатный режим — всегда Luna"
-    assert bot.SETTINGS["model"].get(GROUP)["value"] == "luna"
+    assert bot.SETTINGS["model"].get(GROUP)["note"] == "бесплатный режим — всегда Flash-Lite"
+    assert bot.SETTINGS["model"].get(GROUP)["value"] == "lite"
     assert "активность не работает" in bot.SETTINGS["activity"].get(GROUP)["note"]

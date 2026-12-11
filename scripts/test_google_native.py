@@ -70,7 +70,9 @@ def test_registry_and_prices():
     assert (bot.MODELS["flash_g"]["in"], bot.MODELS["flash_g"]["out"]) == pytest.approx((0.825, 4.125))
     assert (bot.MODELS["lite"]["in"], bot.MODELS["lite"]["out"]) == pytest.approx((0.275, 1.65))
     assert bot.model_provider(ARGON_G) == "gemini"
-    assert not any(k in bot.FREE_MODEL_KEYS for k in ("argon_g", "flash_g", "lite"))
+    assert bot.FREE_MODEL_KEYS == ("lite",) and bot.DEFAULT_MODEL_ID == LITE      # free и служебные вызовы — Lite (с 2026-12-11)
+    assert not any(k in bot.FREE_MODEL_KEYS for k in ("argon_g", "flash_g"))
+    assert set(bot.MODELS) == {"argon_g", "neon_g", "flash_g", "lite"}            # модели пула из реестра убраны
 
 
 def test_neon_g_native_and_price():
@@ -78,7 +80,7 @@ def test_neon_g_native_and_price():
     assert n["id"] == "google-direct/gemini-4-neon" and n["api_model"] == "gemini-4-neon" and bot.is_native_model(n["id"])
     assert (n["in"], n["out"]) == pytest.approx((3.3, 16.5))                      # прайс Google 3/15 +10%
     assert "price_steps" not in n and bot.effective_price(n) == pytest.approx((3.3, 16.5))
-    assert "neon_g" not in bot.FREE_MODEL_KEYS and "neon" not in bot.FREE_MODEL_KEYS
+    assert "neon_g" not in bot.FREE_MODEL_KEYS
 
 
 def test_price_steps_by_date():
@@ -88,15 +90,15 @@ def test_price_steps_by_date():
     assert bot.effective_price(a, datetime(2026, 12, 1, 0, 0, tzinfo=tz)) == pytest.approx((4.4, 22.0))
     assert bot.effective_price(f, datetime(2026, 12, 31, tzinfo=tz)) == pytest.approx((0.825, 4.125))
     assert bot.effective_price(f, datetime(2027, 1, 1, tzinfo=tz)) == pytest.approx((1.65, 8.25))
-    assert bot.effective_price(bot.MODELS["carbon"]) == (4.0, 20.0)              # у моделей пула ступеней нет
+    assert bot.effective_price(bot.price_meta("gemini-4-carbon")) == (4.0, 20.0)  # у убранных моделей пула ступеней нет (LEGACY_PRICES)
 
 
-def test_fallback_pairs_native_to_pool():
-    # Flash и Argon пул убрал 2026-12-01: их нативные модели → Neon пула (issue #32); пул → Google остался у Neon
-    assert bot.FALLBACK_CHAINS[ARGON_G][0] == "gemini-4-neon"
-    assert bot.FALLBACK_CHAINS[FLASH_G][0] == "gemini-4-neon"
-    assert bot.FALLBACK_CHAINS[LITE][0] == "gemini-4-neon"
-    assert bot.FALLBACK_CHAINS["gemini-4-neon"][0] == "google-direct/gemini-4-neon"   # пул → Google (2026-11-19)
+def test_fallback_chains_native_only():
+    # 2026-12-11: пула нет — цепочки только из нативных моделей Google
+    assert bot.FALLBACK_CHAINS[ARGON_G][0] == "google-direct/gemini-4-neon"
+    assert bot.FALLBACK_CHAINS[FLASH_G][0] == "google-direct/gemini-4-neon"
+    assert bot.FALLBACK_CHAINS[LITE] == (FLASH_G,)
+    assert all(bot.is_native_model(m) for chain in bot.FALLBACK_CHAINS.values() for m in chain)
 
 
 def test_payload_conversion():
@@ -206,25 +208,22 @@ def test_retries_inside_call(net):
         bot.google_native_create(retries=0, model=LITE, messages=HI)
 
 
-def test_dispatch_native_vs_pool(net):
+def test_dispatch_native_only(net):
     calls, answers = net
-    pool = []
-    fake = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: pool.append(kw) or "pool"))
     answers.append(ok())
-    r = bot._messages_create(fake, {"model": ARGON_G, "messages": HI})
-    assert r.model == ARGON_G and pool == [] and len(calls) == 1
-    assert bot._messages_create(fake, {"model": "gemini-4-argon", "messages": []}) == "pool" and len(calls) == 1
+    r = bot._messages_create(bot.client_noretry, {"model": ARGON_G, "messages": HI})
+    assert r.model == ARGON_G and len(calls) == 1
+    # не нативный id (пула нет) — громкая ошибка, запроса нет
+    for dead in ("gemini-4-argon", "gemini-4-carbon", "gpt-6-luna", None):
+        with pytest.raises(RuntimeError):
+            bot._messages_create(bot.client_noretry, {"model": dead, "messages": []})
+    assert len(calls) == 1
 
 
-def test_call_claude_native_then_fallback_to_pool(net, monkeypatch):
-    """Google не отвечает (429) → та же модель через пул, метка dialog_fallback, модель в учёте — пуловая."""
+def test_call_claude_native_then_next_google_link(net, monkeypatch):
+    """Argon у Google не отвечает (429 дважды) → Neon у Google, метка dialog_fallback, модель в учёте — Neon."""
     calls, answers = net
-    answers.extend([err(429), err(429)])
-    pool_resp = SimpleNamespace(model="gemini-4-neon", content=[SimpleNamespace(type="text", text="из пула")],
-                                stop_reason="end_turn", usage=SimpleNamespace(input_tokens=10, output_tokens=5))
-    pool = []
-    monkeypatch.setattr(bot, "client_noretry",
-                        SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: pool.append(kw) or pool_resp)))
+    answers.extend([err(429), err(429), ok("из Neon")])
     monkeypatch.setattr(bot, "_fallback_until", {})
     monkeypatch.setattr(bot, "_fire", lambda coro: coro.close())
     monkeypatch.setattr(bot, "FALLBACK_PRIMARY_DELAYS", (0,))
@@ -232,14 +231,13 @@ def test_call_claude_native_then_fallback_to_pool(net, monkeypatch):
     monkeypatch.setattr(bot, "_record_usage", lambda *a, **k: rec.append(a))
     r = run(bot.call_claude(None, None, label="диалог", usage_label="dialog", model=ARGON_G,
                             max_tokens=bot.out_tokens(ARGON_G, 1000), messages=HI))
-    assert api_errors.response_text(r) == "из пула" and len(calls) == 2
-    assert pool[0]["model"] == "gemini-4-neon" and pool[0]["max_tokens"] == bot.out_tokens("gemini-4-neon", 1000)
-    assert rec[0][1:3] == ("gemini-4-neon", "dialog_fallback")
+    assert api_errors.response_text(r) == "из Neon" and len(calls) == 3
+    assert "gemini-4-argon" in calls[0][0] and "gemini-4-neon" in calls[2][0]
+    assert rec[0][1:3] == ("google-direct/gemini-4-neon", "dialog_fallback")
 
 
-def test_pool_gemini_price_steps_follow_google():
-    """Пул тарифицирует Gemini по прайсу Google (сверка 2026-11-29) — ступени у пула те же, без наценки +10%. Flash и Argon пула
-    убраны 2026-12-01 (их цены — LEGACY_PRICES для старых строк usage_log): ступени у них те же, что у нативных."""
+def test_legacy_pool_prices_keep_google_steps():
+    """Убранные пулом Flash и Argon (LEGACY_PRICES — цены старых строк usage_log): ступени у них те же, что у нативных, без наценки +10%."""
     tz = bot.BERLIN_TZ
     a, f = bot.price_meta("gemini-4-argon"), bot.price_meta("gemini-3.8-flash")
     assert bot.effective_price(a, datetime(2026, 11, 30, 23, 59, tzinfo=tz)) == pytest.approx((2.0, 10.0))

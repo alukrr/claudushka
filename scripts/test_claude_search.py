@@ -130,8 +130,9 @@ def test_text_capped(monkeypatch, rec):
 
 
 @pytest.mark.parametrize("key,mode,expected", [
-    (True, "auto", "haiku"), (True, "haiku", "haiku"), (True, "gpt", "gpt"), (True, "tavily", "tavily"),
-    (False, "auto", "gpt"), (False, "haiku", "gpt"), (True, "claude", "gpt"),
+    (True, "auto", "haiku"), (True, "haiku", "haiku"), (True, "tavily", "tavily"),
+    (False, "auto", "tavily"), (False, "haiku", "tavily"), (False, "tavily", "tavily"),
+    (True, "gpt", "haiku"), (True, "claude", "haiku"),      # устаревшие режимы (gpt мигрирован в auto) — как auto
 ])
 def test_provider_for_paid(monkeypatch, key, mode, expected):
     monkeypatch.setattr(bot, "chat_tier", lambda c: "paid")
@@ -148,39 +149,41 @@ def test_free_never_haiku(monkeypatch):
     assert bot.search_provider_for(1, bot.DEFAULT_MODEL_ID) == "tavily"
 
 
-def test_chain_haiku_then_gpt_then_tavily(monkeypatch):
+def test_chain_haiku_then_tavily(monkeypatch):
     calls = []
 
     async def none_haiku(q):
         calls.append("haiku")
 
-    async def gpt_ok(q):
-        calls.append("gpt")
-        return "gpt-text", [("x.com", "https://x.com")]
-
-    async def gpt_none(q):
-        calls.append("gpt")
+    async def haiku_ok(q):
+        calls.append("haiku")
+        return "haiku-text", [("x.com", "https://x.com")]
 
     async def aux(fn, *a, label=""):
         return "q" if label == "should_search" else "tavily-result"
 
-    monkeypatch.setattr(bot, "_claude_web_search", none_haiku)
-    monkeypatch.setattr(bot, "_gpt_web_search", gpt_ok)
+    monkeypatch.setattr(bot, "_SEARCH_FN", {"haiku": haiku_ok})
     monkeypatch.setattr(bot, "call_claude_aux", aux)
     monkeypatch.setattr(bot, "_search_allowed", lambda *a: True)
     monkeypatch.setattr(bot, "react", lambda *a, **k: None)
     monkeypatch.setattr(bot, "tavily", object())
     msg = SimpleNamespace(message=SimpleNamespace())
-    assert run(bot.search_with_provider(msg, 1, 1, False, "курс", "", "haiku")) == \
-        ("q", "gpt-text", [("x.com", "https://x.com")])
-    assert calls == ["haiku", "gpt"]
+    assert run(bot.search_with_provider(msg, 1, 1, False, "курс", "", "haiku")) ==         ("q", "haiku-text", [("x.com", "https://x.com")])
+    assert calls == ["haiku"]
     calls.clear()
-    monkeypatch.setattr(bot, "_gpt_web_search", gpt_none)
+    monkeypatch.setattr(bot, "_SEARCH_FN", {"haiku": none_haiku})
     assert run(bot.search_with_provider(msg, 1, 1, False, "курс", "", "haiku")) == ("q", "tavily-result", [])
-    assert calls == ["haiku", "gpt"]
+    assert calls == ["haiku"]                                # цепочка из одного провайдера: пусто → Tavily
     calls.clear()
-    assert run(bot.search_with_provider(msg, 1, 1, False, "курс", "", "gpt")) == ("q", "tavily-result", [])
-    assert calls == ["gpt"]                                  # gpt-режим Haiku не зовёт
+    assert run(bot.search_with_provider(msg, 1, 1, False, "курс", "", "tavily")) == ("q", "tavily-result", [])
+    assert calls == []                                       # tavily-режим Haiku не зовёт
+
+
+def test_no_gpt_search_left():
+    """Поиск GPT через пул удалён (2026-12-11): ни функции, ни режима, ни провайдера."""
+    assert not hasattr(bot, "_gpt_web_search") and "gpt" not in bot.SEARCH_MODES
+    assert "gpt" not in bot.SEARCH_CHAIN and "gpt" not in bot._SEARCH_FN and "gpt" not in bot.SEARCH_PROVIDER_LABELS
+    assert bot.SEARCH_PROVIDER_FREE == "tavily"
 
 
 def test_client_targets_claude_api_not_pool():

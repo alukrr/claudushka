@@ -230,7 +230,7 @@ def test_usage_goes_to_admin_private_chat_with_label(env, monkeypatch):
         return SimpleNamespace(model=kw["model"], content=[SimpleNamespace(type="text", text='{"facts": ["Любит чай"], "profile_updates": []}')],
                                stop_reason="end_turn", usage=SimpleNamespace(input_tokens=2000, output_tokens=50, cache_creation_input_tokens=0,
                                                                               cache_read_input_tokens=0))
-    monkeypatch.setattr(bot, "client", SimpleNamespace(messages=SimpleNamespace(create=create)))
+    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: create(**kw))   # единственная полоса — Google (пул закрыт 2026-12-11)
     fill(A, 20)
     sent = []
 
@@ -403,7 +403,7 @@ def _raw_env(monkeypatch, text, stop="end_turn"):
     def create(**kw):
         return SimpleNamespace(model=kw["model"], content=[SimpleNamespace(type="text", text=text)], stop_reason=stop,
                                usage=SimpleNamespace(input_tokens=10, output_tokens=5, cache_creation_input_tokens=0, cache_read_input_tokens=0))
-    monkeypatch.setattr(bot, "client", SimpleNamespace(messages=SimpleNamespace(create=create)))
+    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: create(**kw))   # единственная полоса — Google (пул закрыт 2026-12-11)
 
 
 @pytest.mark.parametrize("text,stop,bad", [

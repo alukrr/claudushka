@@ -70,7 +70,8 @@ for _h in logging.getLogger().handlers:
     _h.addFilter(_ChatLogFilter())
 
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-ANTHROPIC_API_KEY = os.environ["ANTHROPIC_API_KEY"]
+# Ключ пула. С 2026-12-11 пул закрыт (docs/claude/tz-pool-gone.md): переменная НЕОБЯЗАТЕЛЬНА, бот стартует и с ней, и без неё, и никуда её не шлёт.
+ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 ADMIN_IDS = {592441, 63014107}
@@ -95,15 +96,13 @@ tavily = TavilyClient(api_key=TAVILY_API_KEY) if TAVILY_API_KEY else None
 # с бэкоффом 0.5→8с. Пользовательские вызовы идут через call_claude() на client_noretry —
 # там ретраи наши, с «печатает…» между попытками (см. api_errors.call_with_retry).
 ANTHROPIC_SDK_RETRIES = 3
-# base_url явно, не полагаемся на неявное чтение ANTHROPIC_BASE_URL внутри SDK — весь
-# трафик молча уйдёт мимо пула router.apitoken.sale, если это поведение когда-нибудь
-# поменяется между мажорными версиями SDK (anthropic 1.7.0 проверено: `base_url=None`
-# внутри `__init__` эквивалентно `os.environ.get("ANTHROPIC_BASE_URL")` с фолбэком на
-# api.anthropic.com — то есть текущий вызов ничего не меняет по факту, но перестаёт
-# зависеть от того, что это поведение SDK не изменится молча в будущем).
+# С 2026-12-11 (пул закрыт) `client` — НЕ канал вызова: модели чата зовутся только через нативную полосу Google (`_messages_create` →
+# `google_native_create`), любой другой id — громкая ошибка, а не запрос. Клиент нужен как «носитель» маркера обёрток (`client_noretry`),
+# фабрика исключений SDK (`_google_status_error`) и патч потолка ожидания. base_url и ключ-заглушка заданы ЯВНО: ни ANTHROPIC_BASE_URL
+# (в .env сервера он ещё указывает на пул), ни ключ пула сюда не попадают — случайный вызов не ушёл бы никуда с настоящим ключом.
 client = anthropic.Anthropic(
-    api_key=ANTHROPIC_API_KEY, max_retries=ANTHROPIC_SDK_RETRIES,
-    base_url=os.environ.get("ANTHROPIC_BASE_URL") or None,
+    api_key="pool-gone-unused", max_retries=ANTHROPIC_SDK_RETRIES,
+    base_url="https://api.anthropic.com",
 )
 client_noretry = client.with_options(max_retries=0)  # переиспользует тот же httpx-пул
 
@@ -126,27 +125,20 @@ else:
     logger.error("SDK без _calculate_retry_timeout — потолок Retry-After не стоит (docs/claude/api-errors.md); проверить после обновления anthropic")
 
 # --- Фолбэк между провайдерами (docs/claude/model-fallback.md) ---
-# Цепочка ДО ДВУХ переходов (ТЗ docs/claude/tz-fallback-chain.md, issue #5): основная → другой поставщик той же Gemini →
-# последним звеном GPT пула (решение Алексея 2026-11-24: лучше ответить не так, как обычно, чем промолчать).
-# С 2026-11-19 Gemini пула и Luna первым звеном уходят на Gemini НАПРЯМУЮ у Google (нативная полоса, GEMINI_API_KEY);
-# нативные модели при сбое Google — на ту же модель пула. Без GEMINI_API_KEY нативные звенья пропускаются
-# (`fallback_chain`). FALLBACK_ENABLED=0 — откат без правки кода.
+# Цепочка ДО ДВУХ переходов (ТЗ docs/claude/tz-fallback-chain.md, issue #5); с 2026-12-11 — только Google (история: до этого
+# последним звеном шёл GPT пула, решение Алексея 2026-11-24: лучше ответить не так, как обычно, чем промолчать).
+# С 2026-12-11 пула нет: цепочки только из нативной полосы Google (GEMINI_API_KEY); без ключа цепочка пуста. FALLBACK_ENABLED=0 — откат
+# без правки кода.
 FALLBACK_ENABLED = os.environ.get("FALLBACK_ENABLED", "1").strip() != "0"
 FALLBACK_MAX_HOPS = 2                  # переходов в цепочке не больше двух
 FALLBACK_CHAINS = {
-    # 2026-12-02 (issue #32): пул убрал Flash и Argon, дефолт платного чата — Carbon пула. Мёртвых id в цепочках нет
-    # (тест test_chains_have_no_dead_ids). Пул (404/529) — следующая модель ТОГО ЖЕ пула: кошелёк тот же, но модель другая.
-    "gemini-4-carbon": ("gemini-4-neon", "gpt-6.1-sol"),             # у Google Carbon в боте нет (carbon_g — только после решения Алексея)
-    "gemini-4-neon": ("google-direct/gemini-4-neon", "gpt-6.1-sol"),
-    # Luna: Flash у Google (живой, ключ GEMINI_API_KEY) → Hydrogen пула (быстрая и дешёвая; служебный JSON и слияние фактов замерены, #31).
-    "gpt-6-luna": ("google-direct/gemini-3.8-flash", "gemini-4-hydrogen"),
-    # Служебная Hydrogen (дедуп памяти, запас Luna): Google-полосы у неё нет — Neon пула, затем GPT.
-    "gemini-4-hydrogen": ("gemini-4-neon", "gpt-6.1-terra"),
-    # Нативная полоса Google → Neon пула → GPT (та же модель пула мертва: Flash и Argon пул убрал 2026-12-01).
-    "google-direct/gemini-3.8-flash": ("gemini-4-neon", "gpt-6.1-terra"),
-    "google-direct/gemini-4-argon": ("gemini-4-neon", "gpt-6.1-sol"),
-    "google-direct/gemini-4-neon": ("gemini-4-neon", "gpt-6.1-sol"),
-    "google-direct/gemini-3.1-flash-lite": ("gemini-4-neon", "gpt-6.1-terra"),   # Lite в пуле нет
+    # 2026-12-11 (ТЗ pool-gone, Часть 1): пул закрыт — цепочки ТОЛЬКО из нативной полосы Google, мёртвых id нет
+    # (тест test_chains_have_no_dead_ids). Все звенья — один кошелёк Google (предоплата AI Studio): при 402 цепочка не спасёт,
+    # межпровайдерный фолбэк (Claude API) — Часть 2 ТЗ.
+    "google-direct/gemini-4-argon": ("google-direct/gemini-4-neon", "google-direct/gemini-3.8-flash"),
+    "google-direct/gemini-4-neon": ("google-direct/gemini-4-argon", "google-direct/gemini-3.8-flash"),
+    "google-direct/gemini-3.8-flash": ("google-direct/gemini-4-neon", "google-direct/gemini-3.1-flash-lite"),
+    "google-direct/gemini-3.1-flash-lite": ("google-direct/gemini-3.8-flash",),
 }
 # После сбоя модели X следующие N секунд запросы на X сразу идут дальше по цепочке (без попытки и ожидания).
 FALLBACK_STICKY_SECONDS = int(os.environ.get("FALLBACK_STICKY_SECONDS", "300") or 300)
@@ -176,30 +168,19 @@ REACTIONS = os.environ.get("REACTIONS", "1").strip() != "0"
 REACTION_SEARCH = ReactionEmoji.EYES.value          # 👀
 REACTION_DRAW = ReactionEmoji.WRITING_HAND.value    # ✍
 
-# --- Провайдеры поиска: gpt / tavily (ТЗ feat/gemini-models, docs/claude/native-search.md) ---
-# gpt — веб-поиск GPT (`gpt-6-luna`, /v1/responses), работает при любой модели чата, выжимка идёт в service_block как
-# результаты Tavily; tavily — как раньше. Нативный web_search Anthropic удалён (пул не отдаёт Claude с 2026-10-28).
+# --- Провайдеры поиска: haiku / tavily (docs/claude/native-search.md) ---
+# С 2026-12-11 поиск GPT через пул удалён (пул закрыт, ТЗ pool-gone): остались haiku (Claude Haiku 5.5 напрямую в Claude API) и Tavily.
 # Google Search (grounding Gemini) НЕ используем: условия Google запрещают пересказ результата (ТЗ, 1.4).
-# SEARCH_PROVIDER_FREE — провайдер бесплатного режима (там ручного выбора нет): tavily | gpt, дефолт tavily, пока не
-# замерена цена вызова поиска GPT. В платном чате провайдер решает режим /searchmode (chat_search_mode).
-SEARCH_MODES = ("auto", "haiku", "gpt", "tavily")
-SEARCH_PROVIDER_FREE = os.environ.get("SEARCH_PROVIDER_FREE", "tavily").strip().lower()
-if SEARCH_PROVIDER_FREE not in ("tavily", "gpt"):
-    SEARCH_PROVIDER_FREE = "tavily"
-SEARCH_GPT_MODEL = os.environ.get("SEARCH_GPT_MODEL", "").strip() or "gpt-6-luna"
-# reasoning.effort поискового вызова. Пусто — не передавать. Принимает ли пул значение, проверить на стенде
-# (400 из-за reasoning → один повтор без него, см. _gpt_web_search).
-SEARCH_GPT_EFFORT = os.environ.get("SEARCH_GPT_EFFORT", "low").strip().lower()
-SEARCH_GPT_TIMEOUT = (10, 40)        # (connect, read): ответ с поиском идёт 6–7 с
-SEARCH_GPT_MAX_CHARS = 3000          # выжимка уходит в service_block — лимит по РАЗМЕРУ (инвариант CLAUDE.md)
+# SEARCH_PROVIDER_FREE — провайдер бесплатного режима (там ручного выбора нет): только tavily. В платном чате провайдер решает режим
+# /searchmode (chat_search_mode).
+SEARCH_MODES = ("auto", "haiku", "tavily")
+SEARCH_PROVIDER_FREE = "tavily"
+SEARCH_GPT_MAX_CHARS = 3000          # выжимка уходит в service_block — лимит по РАЗМЕРУ (инвариант CLAUDE.md); имя историческое
 SEARCH_GPT_MAX_SOURCES = 5
-# $ за один поиск GPT через пул. НЕ ИЗВЕСТНО (OpenAI: «Search actions incur a tool call cost», без цифры) —
-# замерить по балансу пула, как цену нативного поиска 2026-10-10. Пока 0.0: токены считаются отдельно (gpt_search).
-GPT_SEARCH_PRICE = 0.0
 # haiku — поиск Claude Haiku 5.5 НАПРЯМУЮ в Claude API (НЕ пул: пул Claude не отдаёт с 2026-10-28), ключ CLAUDE_API_KEY,
 # серверный инструмент web_search. Решение Алексея 2026-11-29 по замеру #27 (docs/claude/native-search.md → «Сравнение
-# провайдеров»): в платном режиме auto = haiku. Без ключа auto = gpt, как раньше. Сбой haiku → gpt → Tavily.
-# base_url ЯВНО: ANTHROPIC_BASE_URL контейнера указывает на пул — без него запрос ушёл бы в пул чужим ключом.
+# провайдеров»): в платном режиме auto = haiku. Без ключа auto = Tavily. Сбой haiku → Tavily.
+# base_url ЯВНО (ANTHROPIC_BASE_URL контейнера ещё может указывать на пул).
 CLAUDE_API_KEY = os.environ.get("CLAUDE_API_KEY", "").strip()
 CLAUDE_API_BASE_URL = "https://api.anthropic.com"
 SEARCH_HAIKU_MODEL = "claude-haiku-5-5"              # цена — LEGACY_PRICES (лист $0.10/$0.50)
@@ -248,14 +229,12 @@ SUBSCRIPTION_EST_SINCE = datetime(2026, 10, 28, tzinfo=BERLIN_TZ)    # …но �
 SUBSCRIPTION_MIN_DAYS = 7                                            # платных дней меньше — цену не показываем («мало данных»)
 SUBSCRIPTION_MONTH_DAYS = 30                                         # месяц подписки = 30 дней
 SUBSCRIPTION_WEEK_MARKUP = 0.05                                      # неделя = 7 дней +5%
-# Цена картинки для pool-провайдеров (константа). У gemini-провайдеров цена зависит от модели и разрешения и
+# Провайдеров картинок с константной ценой (пул) больше нет (2026-12-11): у gemini-провайдеров цена зависит от модели и разрешения и
 # считается по usageMetadata ответа — GEMINI_IMAGE_PRICING / gemini_image_cost (рядом с IMAGE_PROVIDERS).
-IMAGE_PRICES = {"gpt": 0.02, "flare": 0.02, "sunburst": 0.02}
 SEARCH_PRICE = 0.008
 STARTER_BONUS_GROUP = 5.0       # с 2026-11-10 (П1 ТЗ stars-topup; было 10); уже выданные бонусы не пересчитываются
 STARTER_BONUS_PRIVATE = 2.0     # было 5
-FREE_IMAGES_PRIVATE_PER_DAY = 10
-FREE_IMAGES_GROUP_PER_USER_PER_DAY = 5
+# Дневных лимитов картинок free больше нет: с 2026-12-11 в free рисования нет вовсе (`_image_limit_blocked`).
 UNVERIFIED_MSG_PRIVATE_PER_DAY = 50
 UNVERIFIED_MSG_GROUP_PER_USER_PER_DAY = 20
 UNVERIFIED_SEARCH_PER_DAY = 20
@@ -318,24 +297,8 @@ THINKING_BUDGET_LOW = 1024
 THINKING_MIN_MAX_TOKENS = 2000
 
 MODELS = {
-    # Пул тарифицирует Gemini по официальному прайсу Google (страница пула apitoken.sale/docs#models, сверка 2026-11-29: Neon
-    # $3/$15, кэш 5%, записи кэша нет), минус скидку пула — поэтому цены в MODELS ЛИСТОВЫЕ. 2026-12-01 пул убрал Gemini 3.8 Flash
-    # и 4 Argon (404 без списания): их записей здесь больше нет, их id — в LEGACY_PRICES (цены старых строк usage_log).
-    # Carbon — дефолт платного чата (решение Алексея 2026-12-02 по слепой оценке #31): лист $4/$20, ответ ~18–20 с.
-    "carbon": {"id": "gemini-4-carbon",           "label": "Gemini 4 Carbon", "provider": "gemini",
-               "in": 4.0,  "out": 20.0, "cache_read_mult": 0.05,
-               "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
-               "thinking_budget": THINKING_BUDGET_LOW, "thinking_headroom": 2000},
-    # Neon: $3/$15 — сверено со страницей пула 2026-11-29 (раньше была оценка). Первое запасное звено Carbon.
-    "neon":   {"id": "gemini-4-neon",             "label": "Gemini 4 Neon", "provider": "gemini",
-               "in": 3.0,  "out": 15.0, "cache_read_mult": 0.05,
-               "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
-               "thinking_budget": THINKING_BUDGET_LOW, "thinking_headroom": 2000},
-    # Luna — служебные вызовы и free (с 2026-11-14, вместо убранной пулом Flash-Lite). GPT через /v1/messages: кэш
-    # автоматический, запись 1.25x по таблице пула (тарифицируется ли — не проверено), max_tokens пул «принимает и игнорирует».
-    "luna":   {"id": "gpt-6-luna",                "label": "GPT-6 Luna", "provider": "openai",
-               "in": 0.10, "out": 0.50, "cache_read_mult": 0.1,
-               **_GPT_MULTS, "context": 872_000, "thinking_headroom": 2000},
+    # 2026-12-11 (ТЗ pool-gone): пул закрыт — carbon, neon, luna и служебная hydrogen из реестра убраны, их id — в LEGACY_PRICES
+    # (подписи и цена старых строк usage_log). Остались только модели нативной полосы Google (ниже).
     # Нативная полоса Google (feat/google-native, 2026-11-15): те же модели напрямую через generativelanguage.googleapis.com
     # по GEMINI_API_KEY, мимо пула — google_native_create. id с префиксом `google-direct/` (chat_models, usage_log, response.model);
     # api_model — строка для API Google. Цена — прайс Google × GOOGLE_NATIVE_MARKUP (решение Алексея: +10%); у Google цены
@@ -363,16 +326,9 @@ MODELS = {
                 "cache_read_mult": 0.1, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0,
                 "context": 1_000_000, "thinking_headroom": 1000},
 }
-# Служебные модели: НЕ выбираются в чате (нет команды, нет в /models и в реестре настроек), но им нужны цена, запас на
-# рассуждения и звено в FALLBACK_CHAINS. Hydrogen (с 2026-12-02, issue #32) — автодедуп памяти, запасное звено Luna и
-# запасной путь голоса; замер #31: думает, при малом max_tokens ответ пуст (служебный JSON стабилен от 1000), быстрая (~7 с).
-SERVICE_MODELS = {
-    "hydrogen": {"id": "gemini-4-hydrogen",       "label": "Gemini 4 Hydrogen", "provider": "gemini",
-                 "in": 1.5,  "out": 7.5, "cache_read_mult": 0.05,
-                 "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0, "context": 1_000_000,
-                 "thinking_budget": THINKING_BUDGET_LOW, "thinking_headroom": 2000},
-}
-DEFAULT_MODEL_KEY = "luna"
+# Служебные модели пула (Hydrogen) убраны 2026-12-11: словарь пуст, код на него не падает (_MODELS_BY_ID, thinking_budget читают его как есть).
+SERVICE_MODELS: dict[str, dict] = {}
+DEFAULT_MODEL_KEY = "lite"   # free и ВСЕ служебные вызовы (до Части 2 ТЗ pool-gone — Flash-Lite у Google; потом Claude Haiku)
 DEFAULT_MODEL_ID = MODELS[DEFAULT_MODEL_KEY]["id"]
 
 # Модели, которых нет в выборе пользователя, но которые встречаются в ответах API, фолбэке или в истории usage_log —
@@ -401,8 +357,16 @@ LEGACY_PRICES = {
     # Убрана пулом 2026-11-14: только подписи и цены старых строк usage_log (/cost).
     "gemini-3.1-flash-lite": {"label": "Gemini 3.1 Flash-Lite", "provider": "gemini", "in": 0.25, "out": 1.50,
                               "cache_read_mult": 0.1, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0},
-    # GPT через пул: последнее звено фолбэка Gemini-моделей (FALLBACK_CHAINS) и поиск (gpt-6-luna, /v1/responses, label=gpt_search).
-    # gpt-6-luna с 2026-11-14 — в MODELS (выбираемая, дефолт), здесь её нет.
+    # Модели пула, убранные 2026-12-11 (пул закрыт, ТЗ pool-gone): только подписи и цены старых строк usage_log (/cost). Цены — лист
+    # пула на момент удаления (как были в MODELS/SERVICE_MODELS).
+    "gemini-4-carbon": {"label": "Gemini 4 Carbon", "provider": "gemini", "in": 4.0, "out": 20.0, "cache_read_mult": 0.05,
+                        "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0},
+    "gemini-4-neon": {"label": "Gemini 4 Neon", "provider": "gemini", "in": 3.0, "out": 15.0, "cache_read_mult": 0.05,
+                      "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0},
+    "gemini-4-hydrogen": {"label": "Gemini 4 Hydrogen", "provider": "gemini", "in": 1.5, "out": 7.5, "cache_read_mult": 0.05,
+                          "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0},
+    "gpt-6-luna": {"label": "GPT-6 Luna", "provider": "openai", "in": 0.10, "out": 0.50, "cache_read_mult": 0.1, **_GPT_MULTS},
+    # GPT через пул (последнее звено фолбэка и поиск до 2026-12-11) — только подписи и цены старых строк.
     # Листовые цены со страницы пула 2026-10-28. Выход включает reasoning, поэтому у фолбэк-моделей запас
     # thinking_headroom (кэш у GPT автоматический; запись 1.25x — по таблице пула, тарифицируется ли она на
     # /v1/messages — не проверено). Terra ещё и рисует (/v1/responses + image_generation, Шаг 2 ТЗ).
@@ -936,15 +900,14 @@ def pool_session_id(chat_id: int | None, lane: str) -> str:
 
 
 def _messages_create(sdk_client, kwargs: dict):
-    """Единственное место, где уходит вызов модели: нативная модель Google → google_native_create, остальные → SDK пула
-    (с заголовком x-session-id: чат берётся из usage_ctx, полоса — из pool_lane, которую ставят call_claude/sync_create)."""
-    if is_native_model(kwargs.get("model")):
+    """Единственное место, где уходит вызов модели: нативная модель Google → google_native_create. С 2026-12-11 пула нет —
+    любой другой id (хвосты старых chat_models, ошибка в коде) → громкая ошибка в лог и исключение, а НЕ тихий запрос куда-то ещё.
+    sdk_client нужен только как признак «без ретраев» (client_noretry) для служебного/диалогового пути."""
+    model = kwargs.get("model")
+    if is_native_model(model):
         return google_native_create(retries=0 if sdk_client is client_noretry else 1, **kwargs)
-    if not POOL_SESSION_ID:
-        return sdk_client.messages.create(**kwargs)
-    ctx = usage_ctx.get()
-    session = pool_session_id(ctx[0] if ctx else None, pool_lane.get())
-    return sdk_client.messages.create(**kwargs, extra_headers={"x-session-id": session})
+    logger.error(f"MODEL LANE MISSING: у модели {model!r} нет рабочей полосы (пул закрыт 2026-12-11, нативная — только google-direct/*) — вызов НЕ отправлен")
+    raise RuntimeError(f"model {model!r}: нет рабочей полосы вызова")
 
 
 # --- Фолбэк между провайдерами (docs/claude/model-fallback.md) ---
@@ -1070,34 +1033,6 @@ def _enter_fallback(model: str, fb_model: str, exc: BaseException, label: str, t
         else:
             text = f"⚠️ Модель {model} не отвечает — {why}; отвечаю через {fb_model} ближайшие {mins} мин."
         _fire(notify_admins(text))
-
-
-def catalog_ids(payload: dict) -> set[str]:
-    """Id моделей из GET /v1/models пула без префикса провайдера (`google-direct/…`, `openai/…`): в запросе и в
-    `response.model` — голая строка."""
-    return {m.get("id", "").split("/", 1)[-1] for m in payload.get("data", [])}
-
-
-async def check_fallback_models() -> None:
-    """При старте, в фоне: сверить модели бота и фолбэка с GET /v1/models пула. Только warning, старт не блокирует.
-    Наличие в каталоге работу НЕ гарантирует (gemini-3.6/3.7 в каталоге, а апстрим отвечает 404)."""
-    def fetch() -> set[str]:
-        base = (os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com").rstrip("/")
-        r = http_requests.get(f"{base}/v1/models", timeout=15, headers={
-            "x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01"})
-        r.raise_for_status()
-        return catalog_ids(r.json())
-    try:
-        ids = await asyncio.to_thread(fetch)
-    except Exception as e:
-        logger.warning(f"fallback: каталог моделей пула не получен ({type(e).__name__}) — проверка пропущена")
-        return
-    chain_ids = [m for chain in FALLBACK_CHAINS.values() for m in chain]
-    for m in dict.fromkeys([meta["id"] for meta in MODELS.values()] + chain_ids):
-        if m not in ids and not is_native_model(m):
-            logger.warning(f"models: {m!r} нет в каталоге пула /v1/models — запросы к ней могут не пройти")
-        if price_meta(m) is None:
-            logger.warning(f"models: у {m!r} нет цены (MODELS/LEGACY_PRICES) — usage_log посчитает по цене дефолтной модели")
 
 
 async def _call_with_fallback(kwargs: dict, make_fn, *, label: str, keepalive, fallback: bool = True,
@@ -1313,16 +1248,15 @@ def chat_tier(chat_id: int) -> str:
     return "paid" if db.get_balance(chat_id) > db.PAID_MIN_BALANCE else "free"
 
 
-PAID_DEFAULT_MODEL_KEY = "carbon"   # модель платного чата, который ничего не выбирал (с 2026-12-02; до этого flash)
-FREE_IMAGE_PROVIDER = "gpt"         # единственный провайдер картинок в free
+PAID_DEFAULT_MODEL_KEY = "argon_g"   # модель платного чата, который ничего не выбирал (с 2026-12-11 — Argon у Google; до этого carbon, flash)
 
 
-FREE_MODEL_KEYS = ("luna",)   # модели, доступные в free: только GPT-6 Luna (выбора нет)
+FREE_MODEL_KEYS = ("lite",)   # модели, доступные в free: только Gemini 3.1 Flash-Lite у Google (выбора нет; до Части 2 ТЗ pool-gone)
 
 
 def get_chat_model(chat_id: int) -> str:
-    """Эффективная модель чата: free → всегда Luna (выбора нет); запись chat_models НЕ трогаем — при возврате в paid
-    прошлый выбор восстанавливается. paid → выбор чата, иначе Carbon (PAID_DEFAULT_MODEL_KEY); строка не из реестра → тоже Carbon."""
+    """Эффективная модель чата: free → всегда DEFAULT_MODEL_ID (выбора нет); запись chat_models НЕ трогаем — при возврате в paid
+    прошлый выбор восстанавливается. paid → выбор чата, иначе Argon (PAID_DEFAULT_MODEL_KEY); строка не из реестра → тоже Argon."""
     if chat_tier(chat_id) == "free":
         return DEFAULT_MODEL_ID
     default = MODELS[PAID_DEFAULT_MODEL_KEY]["id"]
@@ -1330,9 +1264,10 @@ def get_chat_model(chat_id: int) -> str:
     return saved if saved in _CHAT_MODEL_IDS else default
 
 
-def get_chat_image_provider(chat_id: int) -> str:
+def get_chat_image_provider(chat_id: int) -> str | None:
+    """Провайдер картинок чата; None — в free рисования нет (с 2026-12-11, провайдеры пула убраны, решение Алексея)."""
     if chat_tier(chat_id) == "free":
-        return FREE_IMAGE_PROVIDER
+        return None
     key = db.get_chat_image_provider_db(chat_id)
     if key not in IMAGE_PROVIDERS:
         # Ключ в БД не из текущего реестра (например, после отката ветки) — не падать,
@@ -1433,14 +1368,14 @@ def persona_review_style(chat_id: int) -> str:
 
 
 TIER_FREE_MSG = (
-    "Баланс закончился, я перешла в бесплатный режим: Luna, картинки через GPT "
-    "(лимит в сутки). Баланс — /cost"
+    "Баланс закончился, я перешла в бесплатный режим: Gemini Flash-Lite, без картинок "
+    "(рисую только в платном режиме). Баланс — /cost"
 )
 
 
 def _tier_paid_msg(chat_id: int) -> str:
     model = model_meta(get_chat_model(chat_id))["label"]
-    provider = IMAGE_PROVIDERS[get_chat_image_provider(chat_id)]["label"]
+    provider = IMAGE_PROVIDERS[get_chat_image_provider(chat_id) or db.DEFAULT_IMAGE_PROVIDER]["label"]
     return f"Платный режим включён: {model}, картинки — {provider}. Выбор модели — /models"
 
 
@@ -1553,19 +1488,6 @@ def _search_allowed(user_id: int, chat_id: int, is_group: bool) -> bool:
     return db.usage_count("search", _day_start_ts(), chat_id) < UNVERIFIED_SEARCH_PER_DAY
 
 
-def image_quota(chat_id: int, is_group: bool, user_id: int) -> tuple[int, int] | None:
-    """(использовано, лимит) дневного лимита картинок free-режима; None — лимита нет (paid).
-    Лимит действует на ВСЕХ, включая проверенных. Считаем billed=0 с полуночи по Берлину:
-    личка — на чат, группа — на пользователя."""
-    if chat_tier(chat_id) == "paid":
-        return None
-    since = _day_start_ts()
-    if is_group:
-        return (db.usage_count("image", since, chat_id, user_id=user_id, billed=False),
-                FREE_IMAGES_GROUP_PER_USER_PER_DAY)
-    return db.usage_count("image", since, chat_id, billed=False), FREE_IMAGES_PRIVATE_PER_DAY
-
-
 async def _tavily_search(update, user_id: int, chat_id: int, is_group: bool, user_text: str,
                          reply_context: str) -> tuple[str, str]:
     """Схема бесплатного режима: should_search (Haiku) → Tavily. Возвращает (запрос, результаты);
@@ -1577,116 +1499,6 @@ async def _tavily_search(update, user_id: int, chat_id: int, is_group: bool, use
         return "", ""
     react(update.message, REACTION_SEARCH)
     return search_query, await call_claude_aux(web_search, search_query, label="web_search") or ""
-
-
-def _clean_citation_url(url: str) -> str:
-    """Срезает utm_* (OpenAI дописывает utm_source=openai ко всем ссылкам выдачи); остальные параметры не трогает."""
-    parts = urlsplit(url)
-    query = "&".join(p for p in parts.query.split("&") if p and not p.lower().startswith("utm_"))
-    return urlunsplit(parts._replace(query=query))
-
-
-def _clean_urls_in_text(text: str) -> str:
-    """Модель GPT вставляет в выжимку markdown-ссылки с теми же utm_source — чистим и в тексте (замер стенда 2026-10-24)."""
-    return re.sub(r"https?://[^\s)\]]+", lambda m: _clean_citation_url(m.group(0)), text)
-
-
-async def _gpt_web_search(query: str) -> tuple[str, list[tuple[str, str]]] | None:
-    """Веб-поиск GPT через пул: POST {POOL_BASE_URL}/v1/responses, Bearer-ключ бота, tools=[{"type":"web_search"}].
-
-    Возвращает (выжимка, [(домен, url)]) или None при любой ошибке/пустом ответе — вызывающий код сам решает, идти ли
-    на Tavily. max_output_tokens НЕ передаём (на этой полосе не honoured, клиент режет сам), store не передаём.
-    Одна повторная попытка на 429/5xx/сеть; 400 при заданном reasoning — один повтор без него. Источники — из
-    url_citation, без дублей, ≤ SEARCH_GPT_MAX_SOURCES, utm_source=openai срезан; ссылки настоящие, не редиректы.
-    Учёт: LLM-строка gpt_search (вход без кэша, кэш-чтение отдельно, выход = output_tokens, reasoning уже внутри) и
-    по строке kind=search/gpt на каждый web_search_requests."""
-    url = f"{POOL_BASE_URL}/v1/responses"
-    payload = {
-        "model": SEARCH_GPT_MODEL,
-        "tools": [{"type": "web_search"}],
-        "input": (f"Поисковый запрос: {query}\n\n"
-                  "Найди актуальные факты и дай сжатую выжимку: цифры, даты, названия, без вступлений. "
-                  "Отвечай на языке запроса."),
-    }
-    if SEARCH_GPT_EFFORT:
-        payload["reasoning"] = {"effort": SEARCH_GPT_EFFORT}
-    headers = {"Authorization": f"Bearer {ANTHROPIC_API_KEY}"}
-    data = None
-    attempt = 1
-    while attempt <= 2:
-        try:
-            resp = await asyncio.to_thread(http_requests.post, url, json=payload, headers=headers,
-                                           timeout=SEARCH_GPT_TIMEOUT)
-        except Exception as e:
-            logger.warning(f"gpt_search: запрос не прошёл (попытка {attempt}/2): {type(e).__name__}: {e}")
-        else:
-            if resp.status_code == 200:
-                try:
-                    data = resp.json()
-                except Exception as e:
-                    logger.warning(f"gpt_search: ответ не разобран: {e}")
-                    return None
-                break
-            if resp.status_code == 400 and "reasoning" in payload:
-                logger.warning(f"gpt_search: HTTP 400 при reasoning.effort={SEARCH_GPT_EFFORT!r} — повтор без него: "
-                               f"{resp.text[:200]}")
-                payload.pop("reasoning")
-                continue
-            if resp.status_code not in (429, 500, 502, 503, 504):
-                logger.warning(f"gpt_search: HTTP {resp.status_code} (не повторяем): {resp.text[:200]}")
-                return None
-            logger.warning(f"gpt_search: HTTP {resp.status_code} (попытка {attempt}/2)")
-        if attempt == 1:
-            await asyncio.sleep(GEMINI_RETRY_DELAY)
-        attempt += 1
-    if data is None:
-        return None
-
-    try:
-        texts, cites, calls = [], [], 0
-        for item in data.get("output") or []:
-            kind = item.get("type")
-            if kind == "web_search_call":
-                calls += 1
-            elif kind == "message":
-                for c in item.get("content") or []:
-                    if c.get("type") == "output_text":
-                        texts.append(c.get("text") or "")
-                        cites += [(a.get("title") or "", a.get("url") or "")
-                                  for a in c.get("annotations") or [] if a.get("type") == "url_citation"]
-        usage = data.get("usage") or {}
-        inp, out = usage.get("input_tokens") or 0, usage.get("output_tokens") or 0
-        cached = (usage.get("input_tokens_details") or {}).get("cached_tokens") or 0
-        reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens") or 0
-        total = usage.get("total_tokens")
-        if total is not None and total != inp + out:
-            logger.warning(f"gpt_search: total_tokens={total} != input+output={inp + out} — reasoning вне output_tokens?")
-        searches = (usage.get("server_tool_use") or {}).get("web_search_requests")
-        searches = calls if searches is None else searches
-        fresh = max(0, inp - cached)   # cached_tokens входят во вход по формату OpenAI — считаем по цене кэша отдельно
-        _record_usage("llm", SEARCH_GPT_MODEL, "gpt_search",
-                      calc_llm_cost(SEARCH_GPT_MODEL, fresh, out, cache_read=cached), fresh, out, 0, cached,
-                      thinking=reasoning)
-        for _ in range(searches):
-            _record_usage("search", "gpt", "gpt_search", GPT_SEARCH_PRICE)
-    except Exception as e:
-        logger.warning(f"gpt_search: неожиданная форма ответа: {type(e).__name__}: {e}")
-        return None
-    text = "".join(texts).strip()
-    if not text:
-        logger.warning(f"gpt_search: пустой текст (status={data.get('status')})")
-        return None
-
-    sources, seen = [], set()
-    for _, u in cites:
-        u = _clean_citation_url(u) if u else ""
-        host = urlparse(u).netloc.lower().removeprefix("www.")
-        if u and u not in seen:
-            seen.add(u)
-            sources.append((host, u))
-            if len(sources) == SEARCH_GPT_MAX_SOURCES:
-                break
-    return _clean_urls_in_text(text)[:SEARCH_GPT_MAX_CHARS], sources
 
 
 SEARCH_HAIKU_PROMPT = ("Поисковый запрос: {query}\n\nСегодня {today} (Берлин). Найди в интернете актуальные факты и дай сжатую "
@@ -1753,7 +1565,7 @@ def _claude_search_call(query: str) -> tuple[str, list[str], list[str]] | None:
 
 
 async def _claude_web_search(query: str) -> tuple[str, list[tuple[str, str]]] | None:
-    """Поиск Claude Haiku 5.5 через Claude API (не пул). Возвращает (выжимка, [(домен, url)]) как _gpt_web_search
+    """Поиск Claude Haiku 5.5 через Claude API (не пул). Возвращает (выжимка, [(домен, url)]) как раньше _gpt_web_search (удалён 2026-12-11)
     или None (ключа нет / ошибка / пустой текст / все поиски с ошибкой)."""
     if claude_search_client is None:
         return None
@@ -1777,20 +1589,20 @@ async def _claude_web_search(query: str) -> tuple[str, list[tuple[str, str]]] | 
 
 
 def search_provider_for(chat_id: int, model_id: str) -> str:
-    """'haiku' | 'gpt' | 'tavily' — откуда берёт данные поиска ЭТОТ чат. free: SEARCH_PROVIDER_FREE (ручного выбора нет).
-    paid: режим /searchmode; auto = haiku (есть CLAUDE_API_KEY) или gpt; haiku без ключа — gpt. model_id оставлен в
+    """'haiku' | 'tavily' — откуда берёт данные поиска ЭТОТ чат. free: SEARCH_PROVIDER_FREE (ручного выбора нет).
+    paid: режим /searchmode; auto и haiku = haiku (есть CLAUDE_API_KEY), без ключа — tavily; tavily — tavily. model_id оставлен в
     сигнатуре: провайдер поиска не зависит от модели чата, но все вызывающие передают модель."""
     if chat_tier(chat_id) == "free":
         return SEARCH_PROVIDER_FREE
     mode = db.get_chat_search_mode_db(chat_id)
-    if mode in ("auto", "haiku"):
-        return "haiku" if claude_search_client is not None else "gpt"
-    return mode if mode in ("gpt", "tavily") else "gpt"
+    if mode == "tavily":
+        return "tavily"
+    return "haiku" if claude_search_client is not None else "tavily"   # auto, haiku и устаревший gpt (мигрирован в auto)
 
 
 # Кого звать после сбоя провайдера (Tavily — последним, его зовёт вызывающий). Один провайдер второй раз не зовём.
-SEARCH_CHAIN = {"haiku": ("haiku", "gpt"), "gpt": ("gpt",)}
-_SEARCH_FN = {"haiku": lambda q: _claude_web_search(q), "gpt": lambda q: _gpt_web_search(q)}
+SEARCH_CHAIN = {"haiku": ("haiku",)}
+_SEARCH_FN = {"haiku": lambda q: _claude_web_search(q)}
 
 
 async def provider_search(provider: str, query: str) -> tuple[str, list[tuple[str, str]]] | None:
@@ -1806,8 +1618,8 @@ async def provider_search(provider: str, query: str) -> tuple[str, list[tuple[st
 
 async def search_with_provider(update, user_id: int, chat_id: int, is_group: bool, user_text: str,
                                reply_context: str, provider: str) -> tuple[str, str, list]:
-    """should_search → провайдер поиска (haiku | gpt | tavily; всё прочее — tavily). Возвращает (запрос, результаты,
-    источники); источники — [(подпись, url)] только у haiku/gpt. Цепочка provider_search (haiku → gpt) пуста → Tavily
+    """should_search → провайдер поиска (haiku | tavily; всё прочее — tavily). Возвращает (запрос, результаты,
+    источники); источники — [(подпись, url)] только у haiku. Цепочка provider_search (haiku) пуста → Tavily
     как запасной (с пометкой в логе), если он настроен; второй раз тот же провайдер не зовём — иначе платим дважды."""
     if provider not in SEARCH_CHAIN:
         sq, sr = await _tavily_search(update, user_id, chat_id, is_group, user_text, reply_context)
@@ -1937,39 +1749,14 @@ GEMINI_TIMEOUT = 60
 GEMINI_MAX_RETRIES = 1
 GEMINI_RETRY_DELAY = 2
 
-# GPT Image 2, добавлен 2026-09: идёт через пул router.apitoken.sale (POOL_BASE_URL,
-# заголовок Authorization: Bearer ANTHROPIC_API_KEY — тот же ключ, что и Claude/аудио),
-# а НЕ напрямую в OpenAI. Проверено живым запросом с сервера 07.09.2026: POST
-# {POOL_BASE_URL}/v1/images/generations с {"model": "gpt-image-2", "prompt": ..., "n": 1,
-# "size": "1024x1024"} вернул 200, тело — {"data": [{"b64_json": "..."}]} (b64_json, не url
-# — как у настоящего gpt-image-1 в OpenAI). Ключ передаётся заголовком, не query-параметром
-# — как и у аудио-транскрипции, в URL секрета нет, текст сетевого исключения requests
-# безопасно попадает в лог как есть (в отличие от banana ниже, см. известный баг v0.8.1).
-#
-# GPT_IMAGE_TIMEOUT=60 не хватало — инцидент 2026-09-07 (сразу после первого деплоя):
-# сложный составной промпт («апокалипсис, ночь, еда, Debian») упал с ReadTimeout ровно
-# на 60с. Замер с сервера тем же промптом — 40.9с до 200 (близко к старому потолку,
-# видимо реальный запрос был чуть тяжелее или пул притормозил). GPT Image 2 генерирует
-# заметно дольше banana (тот укладывался в 60с), запас увеличен вдвое.
-GPT_IMAGE_TIMEOUT = 120
-GPT_IMAGE_MAX_RETRIES = 1
-GPT_IMAGE_RETRY_DELAY = 2
+# (История: до 2026-12-11 были ещё провайдеры пула GPT Image 2 / 2.5 Flare / Sunburst — удалены вместе с пулом, docs/claude/images.md.)
 
 # Реестр провайдеров генерации картинок, по аналогии с MODELS — но переключение per-chat
 # хранится в отдельной таблице chat_image_provider (db.py), не в chat_models. Доступность
-# по тарифу (ТЗ v0.10): banana/flare/sunburst — платный режим, gpt — везде (в free
-# единственный, с дневным лимитом), см. docs/claude/billing.md.
+# по тарифу (ТЗ v0.10): banana/bananapro — только платный режим; в free рисования нет (с 2026-12-11), см. docs/claude/billing.md.
 #
-# backend — как звать провайдера в generate_image_with_error: "gemini" → _try_gemini_image
-# (прямой Google API, отдельный GEMINI_API_KEY), "pool" → _try_gpt_image(model_id, label)
-# (через пул router.apitoken.sale, тот же ключ, что и Claude). model_id — только у backend
-# "pool", это ID модели пула, а не отображаемое имя.
-#
-# GPT Image 2.5 Flare/Sunburst добавлены 2026-09-22: тот же пул и формат ответа, что у
-# GPT Image 2, но ID модели пула — С ПРЕФИКСОМ "openai/" (в отличие от голого "gpt-image-2"
-# у обычного GPT Image 2) — проверено живым запросом к GET /v1/models пула 22.09.2026.
-# Цена пула — $0.02/картинка, как у GPT Image 2. При size=1024x1024 пул отдаёт PNG
-# 1254×1254 — не баг, наблюдение с той же проверки, чинить нечего.
+# backend — как звать провайдера в generate_image_with_error: сейчас только "gemini" → _try_gemini_image (прямой Google API,
+# GEMINI_API_KEY). model_id — ID модели Google, а не отображаемое имя.
 #
 # Nano Banana (gemini): модель banana — env BANANA_MODEL (откат на gemini-3.1-flash-image без правки кода),
 # уровень thinking — env BANANA_THINKING_LEVEL (minimal/medium/high; дефолт medium — решение Алексея
@@ -2006,9 +1793,6 @@ IMAGE_PROVIDERS = {
                  "thinking": True, "default_size": "1K"},
     "bananapro": {"label": "Nano Banana Pro",    "cmds": ["bananapro"],       "backend": "gemini", "model_id": BANANAPRO_MODEL,
                  "thinking": False, "default_size": "2K", "restricted": True},
-    "gpt":      {"label": "GPT Image 2",         "cmds": ["gptimage"],        "backend": "pool", "model_id": "gpt-image-2"},
-    "flare":    {"label": "GPT Image 2.5 Flare",    "cmds": ["flare", "gpt25f"], "backend": "pool", "model_id": "openai/gpt-image-2.5-flare"},
-    "sunburst": {"label": "GPT Image 2.5 Sunburst", "cmds": ["sunburst", "gpt25s"], "backend": "pool", "model_id": "openai/gpt-image-2.5-sunburst"},
 }
 # Дефолт — "gpt" (решение Алексея 2026-09-19: banana дороже, GPT дешевле — платит по
 # умолчанию бесплатный бюджет, а не более дорогой канал). Живёт в db.py
@@ -2022,9 +1806,9 @@ IMAGE_PROVIDERS = {
 # У каждого провайдера обязана быть цена — иначе KeyError в _record_usage ПОСЛЕ уже
 # оплаченной генерации (деньги списаны через пул/Google, а usage_log не записался).
 assert all(
-    (m["model_id"] in GEMINI_IMAGE_PRICING) if m["backend"] == "gemini" else (k in IMAGE_PRICES)
+    m["backend"] == "gemini" and m["model_id"] in GEMINI_IMAGE_PRICING
     for k, m in IMAGE_PROVIDERS.items()
-), "У каждого провайдера картинок должна быть цена: pool — IMAGE_PRICES, gemini — GEMINI_IMAGE_PRICING по model_id"
+), "У каждого провайдера картинок должна быть цена: gemini — GEMINI_IMAGE_PRICING по model_id (провайдеров пула больше нет)"
 
 
 def gemini_image_cost(model_id: str, size: str, usage: dict) -> float:
@@ -2041,54 +1825,20 @@ def gemini_image_cost(model_id: str, size: str, usage: dict) -> float:
 def image_price_text(key: str) -> str:
     """Цена для /imagemodels и справки: «$0.0336 (2K — $0.0504)» / «$0.02»."""
     meta = IMAGE_PROVIDERS[key]
-    if meta["backend"] != "gemini":
-        return f"${IMAGE_PRICES[key] * PRICE_MARKUP:g}"
     sizes = GEMINI_IMAGE_PRICING[meta["model_id"]]["sizes"]
     a, b = sizes["1K"] * PRICE_MARKUP, sizes["2K"] * PRICE_MARKUP
     return f"${a:g} (1K и 2K)" if a == b else f"${a:g} (2K — ${b:g})"
 
 # --- Голос/видео: расшифровка и фоновое распознавание (v0.11.0) ---
-# Модель для аудио-транскрипции. Проверено живым запросом 31.08.2026: gemini-2.5-flash
-# отдаёт 404 ("no longer available to new users"), Google сам предлагает gemini-3.6-flash
-# — им и пользуемся, текст и audio/wav inline_data оба вернули 200. ВАЖНО: на чистой
-# тишине модель ГАЛЛЮЦИНИРУЕТ правдоподобный текст вместо пустой строки — это не баг
-# парсинга, так себя ведёт сама модель. Не полагаться на транскрипт как на 100%
-# достоверный, особенно короткие/тихие войсы.
-#
-# С v0.11.9 транскрипция идёт через пул router.apitoken.sale (`POOL_BASE_URL`,
-# заголовок x-goog-api-key: ANTHROPIC_API_KEY — тот же ключ, что и Claude), а НЕ через
-# прямой Google API с отдельным GEMINI_API_KEY. Проверено живым запросом 06.09.2026 с
-# сервера: audio/wav inline_data на gemini-3.6-flash вернул 200 через пул (даже несмотря
-# на то, что доки пула заявляют «Modalities: text and image input» — на практике
-# audio проходит). Banana (_try_gemini_image) осталась на прямом Google API: у пула нет
-# модели ГЕНЕРАЦИИ ЧЕРЕЗ GEMINI — gemini-3.1-flash-image-preview там отдаёт 404 «not
-# found», проверено тем же запросом. У пула ЕСТЬ своя модель для картинок под другим
-# именем — GPT Image 2 (см. IMAGE_PROVIDERS ниже), это не то же самое, что «банан через
-# пул», а второй независимый провайдер.
-# 2026-10-28: gemini-3.6-flash пропала из каталога пула, расшифровка отвечала 404 → gemini-3.1-flash-lite (по докам пула
-# аудио inline принимают все текстовые модели Gemini). 2026-11-14: пул убрал и Flash-Lite — голос на gemini-3.8-flash.
-# 2026-12-02 (issue #32): пул убрал Flash (404), голос переехал: ОСНОВНОЙ путь — Gemini 3.1 Flash-Lite напрямую у Google
-# (GEMINI_AUDIO_DIRECT_MODEL, метка `voice`), ЗАПАСНОЙ — Hydrogen пула (GEMINI_AUDIO_MODEL_NAME, метка `voice_fallback`; на тишине
-# отвечает «тишина», замер #31; живую запись — проверить на стенде). Без GEMINI_API_KEY — только Hydrogen пула.
-# Аудио в пуле принимает ТОЛЬКО Gemini через нативный generateContent: у GPT `input_audio` → 400, /v1/audio/transcriptions →
-# 404 (проверено 2026-11-14), поэтому запасной провайдер у голоса — Gemini же. Hydrogen думает всегда — части ответа с "thought": true
-# в текст не берём (_audio_text_from_parts), рассуждения тарифицируются как выход (_record_gemini_usage).
-# GEMINI_AUDIO_MODEL в .env — смена без правки кода (нужен --force-recreate). OGG/Opus из Telegram на Flash — проверить на
-# первом же голосовом (стенд, docs/claude/staging-checklist-lite-gone.md).
-GEMINI_AUDIO_MODEL_NAME = os.environ.get("GEMINI_AUDIO_MODEL", "").strip() or SERVICE_MODELS["hydrogen"]["id"]   # запасной путь, пул
-# Запасной путь голоса (2026-11-14, Gemini в пуле лежал часами с 429): прямой Google API с GEMINI_API_KEY (тот же ключ, что у
-# banana), модель gemini-3.1-flash-lite — в пуле её нет, у Google жива, OGG/Opus принимает (проверено с сервера 2026-11-14).
-# Включается, только если пул не вернул 200 (сеть, 429, 5xx, 404); 200 с пустым текстом — «речи нет», запасной путь не зовём.
-# Цена — прайс Google без скидки пула, аудио на входе дороже текста (ai.google.dev/pricing, сверено 2026-11-14), $ за 1M.
-# После отказа пула голос GEMINI_AUDIO_STICKY_SECONDS идёт сразу в Google: отказ 429 пул отдаёт только через 8–10 с.
+# Расшифровка речи — Gemini 3.1 Flash-Lite НАПРЯМУЮ у Google (GEMINI_API_KEY, generateContent, метка usage_log `voice`); OGG/Opus из Telegram
+# принимает (проверено с сервера 2026-11-14). ВАЖНО: на чистой тишине Flash/Flash-Lite ГАЛЛЮЦИНИРУЮТ правдоподобный текст вместо пустой строки
+# (замер #31) — не полагаться на транскрипт как на 100% достоверный, особенно короткие/тихие войсы. Части ответа с "thought": true в текст не
+# берём (_audio_text_from_parts), рассуждения тарифицируются как выход. Цена — прайс Google (аудио на входе дороже текста), $ за 1M.
+# 2026-12-11 (ТЗ pool-gone): пул закрыт — запасной путь голоса через пул (Hydrogen, `voice_fallback`) УДАЛЁН: ошибка Google или отсутствие
+# GEMINI_API_KEY → None (вызывающий отвечает отказом/плейсхолдером). Аудио принимает только Gemini (у GPT `input_audio` → 400, проверено 2026-11-14).
 GOOGLE_API_BASE_URL = "https://generativelanguage.googleapis.com"
 GEMINI_AUDIO_DIRECT_MODEL = os.environ.get("GEMINI_AUDIO_DIRECT_MODEL", "").strip() or "gemini-3.1-flash-lite"
 GEMINI_AUDIO_DIRECT_PRICES = {"gemini-3.1-flash-lite": {"in": 0.25, "audio_in": 0.50, "out": 1.50}}
-GEMINI_AUDIO_STICKY_SECONDS = FALLBACK_STICKY_SECONDS
-_audio_direct_down_until = 0.0   # monotonic; состояние провайдера, не чата — гонка между чатами безвредна (лишний вызов Google)
-# POOL_BASE_URL — общий пул router.apitoken.sale, не только для Gemini: с добавлением
-# GPT Image 2 через него же идёт и OpenAI-совместимый /v1/images/generations.
-POOL_BASE_URL = "https://router.apitoken.sale"
 GEMINI_AUDIO_TRANSCRIPT_MAX_CHARS = 1500  # уходит в group_messages/историю — не раздувать контекст
 MAX_VOICE_SECONDS = 300       # длиннее — не транскрибируем, только плейсхолдер
 MAX_VIDEO_NOTE_SECONDS = 60   # кружочки и так капаются клиентом Telegram на 60с
@@ -2202,37 +1952,22 @@ async def _try_gemini_image(prompt: str, *, provider_key: str, size: str = "1K")
     return None, last_error_msg, None, None
 
 
-def _record_gemini_usage(meta: dict, model: str, label: str) -> None:
-    """Учёт вызова нативного generateContent по usageMetadata (инвариант: каждый платный вызов — в usage_log).
-    promptTokenCount включает cachedContentTokenCount; рассуждения (thoughtsTokenCount) тарифицируются как выход."""
-    try:
-        cached = meta.get("cachedContentTokenCount") or 0
-        inp = max(0, (meta.get("promptTokenCount") or 0) - cached)
-        thoughts = meta.get("thoughtsTokenCount") or 0
-        out = (meta.get("candidatesTokenCount") or 0) + thoughts
-        _record_usage("llm", model, label, calc_llm_cost(model, inp, out, cache_read=cached),
-                      inp, out, 0, cached, thinking=thoughts)
-    except Exception:
-        logger.exception(f"usage_log: не удалось записать {label}")
-
-
 def _audio_text_from_parts(parts: list) -> str:
     """Текст расшифровки из parts ответа generateContent: части с "thought": true (рассуждения Flash) пропускаются."""
     return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
 
 
 async def _transcribe_audio_gemini(audio_bytes: bytes, mime_type: str) -> str | None:
-    """Расшифровывает речь из голосового/видео через Gemini: основной путь — Flash-Lite напрямую у Google (GEMINI_API_KEY),
-    запасной — Hydrogen на пуле router.apitoken.sale (ANTHROPIC_API_KEY); порядок — с 2026-12-02. None — при любой
-    ошибке или отсутствии речи.
+    """Расшифровывает речь из голосового/видео через Gemini 3.1 Flash-Lite НАПРЯМУЮ у Google (GEMINI_API_KEY). Запасного пути нет
+    (пул закрыт 2026-12-11). None — при любой ошибке, отсутствии ключа или речи.
 
-    Запрос идёт через asyncio.to_thread — не блокирует event loop, как и _try_gemini_image
-    (переведена на тот же паттерн 2026-09-19). Ключ передаётся заголовком x-goog-api-key, а не
-    query-параметром — в URL секрета нет, текст сетевого исключения requests безопасно
-    попадает в лог как есть.
+    Запрос идёт через asyncio.to_thread — не блокирует event loop, как и _try_gemini_image. Ключ передаётся заголовком
+    x-goog-api-key, а не query-параметром — в URL секрета нет, текст сетевого исключения requests безопасно попадает в лог как есть.
     """
-    global _audio_direct_down_until
     import base64
+    if not GEMINI_API_KEY:
+        logger.warning("voice: GEMINI_API_KEY не задан — расшифровки нет")
+        return None
     payload = {
         "contents": [{
             "parts": [
@@ -2241,24 +1976,13 @@ async def _transcribe_audio_gemini(audio_bytes: bytes, mime_type: str) -> str | 
             ]
         }],
     }
-    if GEMINI_API_KEY and _audio_direct_down_until <= time.monotonic():
-        ok, text = await _gemini_audio_call(GOOGLE_API_BASE_URL, GEMINI_API_KEY, GEMINI_AUDIO_DIRECT_MODEL, payload,
-                                            "Google audio", direct=True)
-        if ok:
-            _audio_direct_down_until = 0.0
-            return text
-        _audio_direct_down_until = time.monotonic() + GEMINI_AUDIO_STICKY_SECONDS
-        logger.warning(f"VOICE FALLBACK {GEMINI_AUDIO_DIRECT_MODEL} (Google напрямую) → {GEMINI_AUDIO_MODEL_NAME} (пул), "
-                       f"ближайшие {GEMINI_AUDIO_STICKY_SECONDS // 60} мин голос идёт сразу в пул")
-    _, text = await _gemini_audio_call(POOL_BASE_URL, ANTHROPIC_API_KEY, GEMINI_AUDIO_MODEL_NAME, payload,
-                                       "Gemini audio (запасной, пул)")
+    _, text = await _gemini_audio_call(GOOGLE_API_BASE_URL, GEMINI_API_KEY, GEMINI_AUDIO_DIRECT_MODEL, payload, "Google audio")
     return text
 
 
-async def _gemini_audio_call(base_url: str, api_key: str, model: str, payload: dict, tag: str,
-                             direct: bool = False) -> tuple[bool, str | None]:
-    """Один провайдер расшифровки (пул или прямой Google): (ответил ли 200 с разборчивым JSON, текст или None).
-    Ключ — заголовком, в URL секрета нет. Учёт: прямой Google (основной) — `voice` по прайсу Google, пул (запасной) — `voice_fallback` по цене модели."""
+async def _gemini_audio_call(base_url: str, api_key: str, model: str, payload: dict, tag: str) -> tuple[bool, str | None]:
+    """Один вызов расшифровки у Google: (ответил ли 200 с разборчивым JSON, текст или None).
+    Ключ — заголовком, в URL секрета нет. Учёт: `voice` по прайсу Google (_record_gemini_direct_audio_usage)."""
     url = f"{base_url}/v1beta/models/{model}:generateContent"
     headers = {"x-goog-api-key": api_key}
     for attempt in range(1, GEMINI_MAX_RETRIES + 1):
@@ -2278,11 +2002,7 @@ async def _gemini_audio_call(base_url: str, api_key: str, model: str, payload: d
             except Exception as e:
                 logger.warning(f"{tag}: unparseable response: {e}")
                 return False, None
-            meta = data.get("usageMetadata") or {}
-            if direct:
-                _record_gemini_direct_audio_usage(meta, model)
-            else:
-                _record_gemini_usage(meta, model, "voice_fallback")
+            _record_gemini_direct_audio_usage(data.get("usageMetadata") or {}, model)
             return True, (text[:GEMINI_AUDIO_TRANSCRIPT_MAX_CHARS] if text else None)
 
         if resp.status_code in (429, 500, 502, 503, 504) and attempt < GEMINI_MAX_RETRIES:
@@ -2311,70 +2031,6 @@ def _record_gemini_direct_audio_usage(meta: dict, model: str) -> None:
         logger.exception("usage_log: не удалось записать voice")
 
 
-async def _try_gpt_image(prompt: str, model_id: str, label: str) -> tuple[bytes | None, str | None, str | None]:
-    """Провайдер пула router.apitoken.sale (GPT Image 2 / GPT Image 2.5 Flare / Sunburst —
-    все три идут через один и тот же эндпоинт и формат ответа, отличается только
-    model_id). Сигнатура и семантика возврата — как у _try_gemini_image (image, error,
-    provider_label), чтобы generate_image_with_error мог звать оба backend'а единообразно.
-    Запрос идёт через asyncio.to_thread, как и _try_gemini_image и
-    _transcribe_audio_gemini — единый паттерн для всех трёх.
-    """
-    import base64
-    url = f"{POOL_BASE_URL}/v1/images/generations"
-    payload = {"model": model_id, "prompt": prompt, "n": 1, "size": "1024x1024"}
-    headers = {"Authorization": f"Bearer {ANTHROPIC_API_KEY}"}
-
-    last_error_msg: str | None = None
-    for attempt in range(1, GPT_IMAGE_MAX_RETRIES + 1):
-        try:
-            resp = await asyncio.to_thread(http_requests.post, url, json=payload, headers=headers, timeout=GPT_IMAGE_TIMEOUT)
-        except Exception as e:
-            # Ключ в заголовке, не в URL — в отличие от _try_gemini_image текст исключения
-            # requests безопасно логировать как есть (см. комментарий у POOL_BASE_URL).
-            logger.warning(f"{label} request failed (attempt {attempt}/{GPT_IMAGE_MAX_RETRIES}): {e}")
-            last_error_msg = "Сетевая ошибка при обращении к генератору картинок"
-            if attempt < GPT_IMAGE_MAX_RETRIES:
-                await asyncio.sleep(GPT_IMAGE_RETRY_DELAY)
-            continue
-
-        if resp.status_code == 200:
-            try:
-                data = resp.json()
-                b64 = data["data"][0]["b64_json"]
-            except Exception as e:
-                logger.warning(f"{label} returned 200 with unparseable JSON: {e}")
-                last_error_msg = f"{label} вернул некорректный ответ"
-                break
-            logger.info(f"Image generated via {label} (attempt {attempt})")
-            return base64.b64decode(b64), None, label
-
-        try:
-            error_data = resp.json()
-            error_msg = error_data.get("error", {}).get("message", f"HTTP {resp.status_code}")
-        except Exception:
-            error_msg = f"HTTP {resp.status_code}"
-
-        if resp.status_code in (429, 500, 502, 503, 504):
-            logger.warning(f"{label} transient error (attempt {attempt}/{GPT_IMAGE_MAX_RETRIES}): {error_msg}")
-            last_error_msg = f"{label} ответил: {error_msg}"
-            if attempt < GPT_IMAGE_MAX_RETRIES:
-                await asyncio.sleep(GPT_IMAGE_RETRY_DELAY)
-            continue
-
-        # Модерация OpenAI-совместимых image-эндпоинтов обычно приходит как 400 с упоминанием
-        # safety/moderation/policy в тексте ошибки — не проверено живым отказом (не нашли
-        # промпт, чтобы модель отказалась), но тот же паттерн, что у настоящего OpenAI API.
-        # Ловим сюда же логику переформулировки, что и у banana.
-        if resp.status_code == 400 and any(w in error_msg.lower() for w in ("safety", "moderation", "policy")):
-            logger.warning(f"{label} refused: {error_msg[:200]}")
-            return None, "__REFUSAL__", None
-
-        logger.warning(f"{label} non-retryable error: {error_msg}")
-        return None, f"{label} ответил: {error_msg}", None
-
-    return None, last_error_msg, None
-
-
 async def _rewrite_prompt(prompt: str) -> str | None:
     try:
         resp = await aux_create(
@@ -2398,12 +2054,6 @@ async def _rewrite_prompt(prompt: str) -> str | None:
         return None
 
 
-async def _try_pool_image(prompt: str, *, model_id: str, label: str):
-    """_try_gpt_image в общем 4-элементном виде (info=None: у pool-провайдеров цена — константа)."""
-    image, error, provider = await _try_gpt_image(prompt, model_id=model_id, label=label)
-    return image, error, provider, None
-
-
 async def generate_image_with_error(prompt: str, chat_id: int, size: str | None = None):
     """Провайдер выбирается per-chat (IMAGE_PROVIDERS/chat_image_provider). Между собой НЕ
     фоллбечат: разный провайдер — разный счёт (gemini не трогает баланс пула, pool тратит
@@ -2412,18 +2062,17 @@ async def generate_image_with_error(prompt: str, chat_id: int, size: str | None 
     второй не пробуем.
 
     size — "2K" по запросу (маркер [[DRAW 2K: ...]], «2к», /imagine 2k); None — дефолт провайдера
-    (1K, у bananapro 2K). Для pool-провайдеров (gpt/flare/sunburst) игнорируется.
+    (1K, у bananapro 2K).
     Возвращает (image, error, provider_label, imeta); imeta = {"size": "1K"|"2K", "ext": "jpg"|"png"}.
     """
     provider_key = get_chat_image_provider(chat_id)
+    if provider_key is None:   # free: рисования нет (вызывающие отказывают раньше — _image_limit_blocked; это страховка)
+        return None, FREE_NO_IMAGES_MSG, None, {}
     meta = IMAGE_PROVIDERS[provider_key]
     provider_label = meta["label"]
     backend = meta["backend"]
 
-    if backend == "pool":
-        try_fn = functools.partial(_try_pool_image, model_id=meta["model_id"], label=meta["label"])
-        eff_size = "1K"
-    elif backend == "gemini":
+    if backend == "gemini":
         eff_size = size if size in IMAGE_SIZES else meta.get("default_size", "1K")
         try_fn = functools.partial(_try_gemini_image, provider_key=provider_key, size=eff_size)
     else:
@@ -2433,9 +2082,6 @@ async def generate_image_with_error(prompt: str, chat_id: int, size: str | None 
         return None, "Генератор картинок сейчас недоступен. Попробуй позже.", None, {}
 
     def _record(info: dict | None) -> dict:
-        if info is None:   # pool: цена — константа
-            _record_usage("image", provider_key, "image", IMAGE_PRICES[provider_key])
-            return {"size": "1K", "ext": "png"}
         # В usage_log: разрешение — в label (image / image_2k), thinking-токены — в thinking (и в output,
         # как у LLM: thinking входит в output), промпт — в input.
         label = "image" if info["size"] == "1K" else f"image_{info['size'].lower()}"
@@ -2486,19 +2132,18 @@ async def _send_image(message, image: bytes, imeta: dict, caption: str, short_ca
         return await _send(short_caption)
 
 
+FREE_NO_IMAGES_MSG = "Рисую только в платном режиме, а сейчас у чата бесплатный. Баланс — /cost, пополнить — /pay."
+
+
 async def _image_limit_blocked(update, chat_id: int, is_group: bool, user_id: int,
                                silent: bool = False) -> bool:
-    """True — дневной лимит картинок free-режима исчерпан, рисовать нельзя. Явный запрос
-    получает короткий ответ с лимитом и временем сброса; спонтанное рисование (silent) —
-    молча, маркер [[DRAW]] к этому моменту уже вырезан из ответа."""
-    quota = image_quota(chat_id, is_group, user_id)
-    if quota is None or quota[0] < quota[1]:
+    """True — рисовать нельзя: чат в free (с 2026-12-11 в бесплатном режиме картинок нет вовсе; раньше здесь был дневной лимит).
+    Имя историческое — все точки входа (/imagine, «нарисуй», маркер [[DRAW]], ответы на фото и файлы) уже звали эту функцию ДО генерации.
+    Явный запрос получает короткий отказ; спонтанное рисование (silent) — молча, маркер [[DRAW]] к этому моменту уже вырезан из ответа."""
+    if chat_tier(chat_id) != "free":
         return False
     if not silent:
-        await update.effective_message.reply_text(
-            f"Лимит картинок на сегодня исчерпан ({quota[0]}/{quota[1]}). Сброс в 00:00 по Берлину, "
-            f"через {_reset_in_text()}. Платный режим снимает лимит — баланс: /cost"
-        )
+        await update.effective_message.reply_text(FREE_NO_IMAGES_MSG)
     return True
 
 
@@ -2544,8 +2189,8 @@ async def _draw_and_send_impl(update, context, chat_id: int, is_group: bool,
                               silent_limit: bool = False, size: str | None = None) -> bool:
     """Генерирует картинку и отправляет в чат. Возвращает True при успехе.
 
-    Первым делом — дневной лимит free-режима (до дорогого перевода промпта и генерации);
-    silent_limit=True для спонтанного [[DRAW]]: при исчерпании не рисуем без единого слова.
+    Первым делом — проверка free (до перевода промпта и генерации: рисования в free нет);
+    silent_limit=True для спонтанного [[DRAW]]: в free не рисуем без единого слова.
 
     draw_prompt — человекочитаемое описание (для caption). en_prompt — готовый английский
     промпт для генератора; если None, draw_prompt переводится через Haiku. Используется и в
@@ -3088,7 +2733,8 @@ def _speaker_card(update, user_id: int, is_group: bool, chat_id: int, info: dict
 def service_block(*, reply_context: str = "", search_query: str = "", search_results: str = "",
                   topup_hint: bool = False, draw_intent: bool = False, draw_size: str | None = None,
                   spontaneous: bool = False, trigger: str = "", image_reply: bool = False,
-                  speaker_profile: str = "", participants_note: str = "", reactions_note: str = "") -> str:
+                  speaker_profile: str = "", participants_note: str = "", reactions_note: str = "",
+                  no_draw: bool = False) -> str:
     """Изменчивый контекст запроса (время, reply, результаты поиска) — в хвост, в последний
     user-turn, а не в system: иначе он ломает префикс кэша. В БД НЕ сохраняется (в
     conversations/group_messages идёт только текст пользователя). reply_context передавать
@@ -3104,7 +2750,13 @@ def service_block(*, reply_context: str = "", search_query: str = "", search_res
         )
     if topup_hint:
         lines.append(FREE_SEARCH_HINT)
-    if draw_intent:
+    if no_draw:
+        # Free (с 2026-12-11): рисования нет. Пометка — ТОЛЬКО здесь, в хвосте (не в system: инвариант кэша префикса).
+        lines.append(
+            "В этом чате бесплатный режим: рисовать картинки ты не можешь. Не обещай рисунок и не используй маркер [[DRAW]]; "
+            "если просят нарисовать — коротко скажи, что рисуешь только в платном режиме."
+        )
+    elif draw_intent:
         marker = "[[DRAW 2K: …]]" if draw_size == "2K" else "[[DRAW: …]]"
         lines.append(
             "Пользователь явно просит нарисовать картинку. Придумай промпт сам — по смыслу просьбы, контексту чата "
@@ -3608,7 +3260,7 @@ async def cmd_memory_backfill(update: Update, context: ContextTypes.DEFAULT_TYPE
 # где появилось новое (`db.dedup_due_groups`, таблица `memory_dedup_state`). Режим — `data/dedup_auto.json`: off | estimate (дефолт) | apply.
 DEDUP_AUTO_WEEKDAY = 1                         # PTB 22.8: 0 = воскресенье, 1 = понедельник
 DEDUP_AUTO_TIME = dt_time(5, 7, tzinfo=BERLIN_TZ)   # после чистки памяти 04:30
-DEDUP_AUTO_MODEL_ID = SERVICE_MODELS["hydrogen"]["id"]    # сознательное исключение «служебка — Luna» (третье): Hydrogen пула (с 2026-12-02, #32; Flash пул убрал), метка memory_dedup
+DEDUP_AUTO_MODEL_ID = MODELS["flash_g"]["id"]    # сознательное исключение «служебка — DEFAULT_MODEL_ID» (третье): Flash у Google (с 2026-12-11, пул закрыт; Luna и Haiku слияние фактов делали хуже — не менять без замера), метка memory_dedup
 DEDUP_AUTO_MIN_FACTS = 10                      # группа меньше — не проверяем
 DEDUP_AUTO_MIN_NEW = 5                         # «есть новое»: новых фактов с прошлой проверки >= max(MIN_NEW, NEW_RATIO × фактов после неё)
 DEDUP_AUTO_NEW_RATIO = 0.2
@@ -4487,10 +4139,9 @@ def build_group_messages(chat_id: int, reply_context: str = "", limit: int = GRO
 DAILY_REVIEW_MODEL_ID = MODELS["argon_g"]["id"]
 
 # --- /forget: подтверждение, область, «сувениры» (docs/claude/memory.md → «/forget», ТЗ docs/claude/tz-forget-confirm.md) ---
-# Выбор «сувениров» на Neon пула в платном чате (с 2026-12-02, #32; раньше Argon пула — его пул убрал: Neon дешевле Argon у Google в 3.7 раза,
-# тот же кошелёк, фолбэк neon → neon_g → Sol) — ВТОРОЕ осознанное исключение из «служебное — только Luna» (первое — обзор выше);
-# модель чата (/carbon) не учитывается. Free — DEFAULT_MODEL_ID.
-FORGET_PICK_MODEL_ID = MODELS["neon"]["id"]
+# Выбор «сувениров» на Argon у Google в платном чате (с 2026-12-11, пул закрыт; до этого Neon пула, раньше Argon пула) — ВТОРОЕ осознанное
+# исключение из «служебное — только DEFAULT_MODEL_ID» (первое — обзор выше); модель чата не учитывается. Free — DEFAULT_MODEL_ID.
+FORGET_PICK_MODEL_ID = MODELS["argon_g"]["id"]   # с 2026-12-11 (пул закрыт) — Argon у Google; раньше Neon пула
 FORGET_CONFIRM_TTL = 300             # сколько живут кнопки предупреждения, с
 FORGET_BACKUP_DAYS = 30              # сколько хранится файл-копия стёртых строк
 FORGET_BACKUP_DIR = DATA_DIR / "forget-backups"
@@ -7005,10 +6656,6 @@ def _cost_report(scope: int | None, viewer_id: int) -> str:
     if scope is not None:
         is_group = scope < 0
         lines.append(f"Режим: {_tier_label(scope)} · {'проверен' if is_chat_verified(scope) else 'не проверен'}")
-        quota = image_quota(scope, is_group, viewer_id)
-        if quota:
-            who = " (у тебя)" if is_group else ""
-            lines.append(f"картинок сегодня{who}: {quota[0]}/{quota[1]}")
         if _limits_apply(viewer_id, scope, is_group):
             msgs = db.daily_msgs_get(_berlin_day(), scope, viewer_id)
             searches = db.usage_count("search", _day_start_ts(), scope)
@@ -7360,13 +7007,13 @@ def _in_choices(key_choices: Callable[[], list], error: str) -> Callable[[Any], 
 # --- get: действующее значение, сохранённое, пояснение ---
 def _get_model(chat_id: int) -> dict:
     stored = db.get_chat_model_db(chat_id)
-    note = "бесплатный режим — всегда Luna" if chat_tier(chat_id) == "free" else ""
+    note = "бесплатный режим — всегда Flash-Lite" if chat_tier(chat_id) == "free" else ""
     return {"value": _model_key(get_chat_model(chat_id)), "stored": None if stored is None else _model_key(stored), "note": note}
 
 
 def _get_image(chat_id: int) -> dict:
-    note = "бесплатный режим — рисуем через GPT" if chat_tier(chat_id) == "free" else ""
-    return {"value": get_chat_image_provider(chat_id), "stored": db.get_chat_image_provider_db(chat_id), "note": note}
+    note = "бесплатный режим — рисования нет, только в платном" if chat_tier(chat_id) == "free" else ""
+    return {"value": get_chat_image_provider(chat_id) or db.DEFAULT_IMAGE_PROVIDER, "stored": db.get_chat_image_provider_db(chat_id), "note": note}
 
 
 def _get_persona(chat_id: int) -> dict:
@@ -7407,7 +7054,7 @@ def _get_autoignore(chat_id: int) -> dict:
 # --- apply: запись с побочными эффектами → (успех, текст ошибки) ---
 async def _apply_model(chat_id, value, *, context=None, probe_chat_id=None):
     meta = MODELS[value]
-    # Luna — дефолт, проба ей не нужна (возврат на него не должен падать); в free (пишет только админ) пробы нет.
+    # Flash-Lite (DEFAULT_MODEL_ID) — дефолт free, проба ей не нужна (возврат на него не должен падать); в free (пишет только админ) пробы нет.
     if chat_tier(chat_id) != "free" and meta["id"] != DEFAULT_MODEL_ID:
         try:
             await _probe_model(context, probe_chat_id if probe_chat_id is not None else chat_id, meta["id"])
@@ -7479,9 +7126,7 @@ def _t_model_restricted(value, chat_id):
 
 def _t_image_free(value, chat_id):
     meta = IMAGE_PROVIDERS[value]
-    if value == FREE_IMAGE_PROVIDER:
-        return f"Сейчас бесплатный режим — рисую через {meta['label']} (лимит картинок в сутки). Баланс — /cost"
-    return f"{meta['label']} — доступно в платном режиме. Баланс — /cost, пополнить — {ADMIN_CONTACT}."
+    return f"{meta['label']} — рисую только в платном режиме, в бесплатном картинок нет. Баланс — /cost, пополнить — {ADMIN_CONTACT}."
 
 
 def _t_image_restricted(value, chat_id):
@@ -7680,32 +7325,39 @@ async def cmd_claude_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/haiku /sonnet /opus /fable — заглушка на один релиз: пул закрыл модели Anthropic (2026-10-28)."""
     await update.effective_message.reply_text(
         "Модели Claude мне больше недоступны — их закрыл поставщик. Выбери другую в /models: "
-        "/carbon, /neon, /luna или модели напрямую у Google — /argon_g, /neon_g, /flash_g, /lite.")
+        "/argon, /neon, /flash или /lite.")
 
 
-GONE_POOL_NOTE = "\nℹ️ Пул убрал эту модель (2026-12-01) — работаю через Google напрямую (цена — прайс Google +10%, см. /models)."
+async def cmd_pool_model_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/carbon /luna — заглушка на один релиз: пул закрылся (2026-12-11), этих моделей больше нет."""
+    await update.effective_message.reply_text(
+        "Эта модель больше недоступна — поставщик, через которого я её использовала, закрылся. "
+        "Выбери другую в /models: /argon, /neon, /flash или /lite.")
 
 
-async def cmd_carbon(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await _set_chat_model(update, context, "carbon")
+async def cmd_pool_image_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/gptimage /flare /sunburst (/gpt25f /gpt25s) — заглушка на один релиз: пул закрылся (2026-12-11)."""
+    await update.effective_message.reply_text(
+        "Этот провайдер картинок больше недоступен — поставщик закрылся. Рисую через Nano Banana: /banana или /bananapro "
+        "(платный режим; в бесплатном рисования нет).")
+
+
+GONE_POOL_NOTE = "\nℹ️ Пул закрылся — работаю через Google напрямую (цена — прайс Google +10%, см. /models)."
 
 
 async def cmd_neon(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await _set_chat_model(update, context, "neon")
+    """/neon — пул закрылся (2026-12-11): команда выбирает ту же модель у Google (/neon_g) с пояснением (как /flash и /argon)."""
+    await _set_chat_model(update, context, "neon_g", note=GONE_POOL_NOTE)
 
 
 async def cmd_argon(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/argon — пул убрал Argon 2026-12-01: команда выбирает ту же модель у Google (/argon_g) с пояснением (issue #32)."""
+    """/argon — пул убрал Argon 2026-12-01 и закрылся 2026-12-11: команда выбирает ту же модель у Google (/argon_g) с пояснением (issue #32)."""
     await _set_chat_model(update, context, "argon_g", note=GONE_POOL_NOTE)
 
 
 async def cmd_flash(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/flash — пул убрал Flash 2026-12-01: команда выбирает ту же модель у Google (/flash_g) с пояснением (issue #32)."""
     await _set_chat_model(update, context, "flash_g", note=GONE_POOL_NOTE)
-
-
-async def cmd_luna(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await _set_chat_model(update, context, "luna")
 
 
 async def cmd_argon_g(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -7725,7 +7377,7 @@ async def cmd_lite(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _set_chat_model(update, context, "lite")
 
 
-SEARCH_PROVIDER_LABELS = {"haiku": "Claude Haiku", "gpt": "GPT", "tavily": "Tavily"}
+SEARCH_PROVIDER_LABELS = {"haiku": "Claude Haiku", "tavily": "Tavily"}
 
 
 def _search_status_line(chat_id: int) -> str:
@@ -7734,22 +7386,22 @@ def _search_status_line(chat_id: int) -> str:
     if chat_tier(chat_id) == "free":
         return f"Поиск: {actual} (бесплатный режим, выбор — после пополнения). /searchmode"
     mode = db.get_chat_search_mode_db(chat_id)
-    return f"Поиск: {mode} (сейчас: {actual}). /searchmode auto|haiku|gpt|tavily"
+    return f"Поиск: {mode} (сейчас: {actual}). /searchmode auto|haiku|tavily"
 
 
 SEARCHMODE_USAGE = (
-    "/searchmode auto|haiku|gpt|tavily\n"
-    "  auto — поиск Claude Haiku (при любой модели чата) · haiku — то же явно · gpt — поиск GPT · tavily — Tavily.\n"
-    "  Если источник не ответил — следующий: Haiku → GPT → Tavily.\n"
+    "/searchmode auto|haiku|tavily\n"
+    "  auto — поиск Claude Haiku (при любой модели чата) · haiku — то же явно · tavily — Tavily.\n"
+    "  Если источник не ответил — следующий: Haiku → Tavily.\n"
     "  Решение «искать ли» везде за службой (should_search), режим выбирает только источник."
 )
 
 
 async def cmd_searchmode(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/searchmode [auto|haiku|gpt|tavily] [chat_id] — режим поиска чата (chat_search_mode). Без аргумента —
+    """/searchmode [auto|haiku|tavily] [chat_id] — режим поиска чата (chat_search_mode). Без аргумента —
     текущий режим и варианты. Кто переключает — can_change("search_mode"): любой в личке и в группе; чужой чат
-    (chat_id) — только админ бота. В free ручного выбора нет (цена поиска GPT неизвестна) — действует
-    SEARCH_PROVIDER_FREE; админ может записать выбор, он включится после пополнения."""
+    (chat_id) — только админ бота. В free ручного выбора нет — действует
+    SEARCH_PROVIDER_FREE (Tavily); админ может записать выбор, он включится после пополнения."""
     admin = is_admin(update.effective_user.id)
     chat_id = update.effective_chat.id
     in_target = True
@@ -7759,7 +7411,7 @@ async def cmd_searchmode(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 chat_id = int(context.args[1])
             except ValueError:
-                await update.effective_message.reply_text("ID чата — это число. Формат: /searchmode gpt -1001234567890")
+                await update.effective_message.reply_text("ID чата — это число. Формат: /searchmode tavily -1001234567890")
                 return
     if not context.args:
         await update.effective_message.reply_text(f"{_search_status_line(chat_id)}\n\n{SEARCHMODE_USAGE}")
@@ -7795,10 +7447,8 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tier = chat_tier(chat_id)
     _, label = _chat_display(update, chat_id)
     lines = [f"Модель для {label}: {model_meta(current)['label']}", f"Режим: {_tier_label(chat_id)}"]
-    # Заголовок — по провайдеру модели (model_provider): Luna (GPT) не должна оказаться под «Gemini».
-    group_titles = {"gemini": "Gemini через пул (явного кэша промпта нет; неявный срабатывает не всегда):",
-                    "openai": "GPT (кэш промпта автоматический):",
-                    "google": "Gemini напрямую у Google (при сбое — Neon пула, затем GPT):"}
+    # Заголовок — по провайдеру модели (model_provider); с 2026-12-11 в реестре только нативная полоса Google.
+    group_titles = {"google": "Gemini напрямую у Google (при сбое — другая модель Google):"}
     shown_provider = None
     for key, meta in MODELS.items():
         prov = "google" if meta.get("native") else model_provider(meta["id"])
@@ -7819,23 +7469,23 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     lines += ["", "Цены — прайс провайдера за миллион токенов (вход/выход).", _search_status_line(chat_id)]
     # Генерация картинок — те же провайдеры, что в /imagemodels, но компактно и с ценами за картинку.
-    current_img = get_chat_image_provider(chat_id)
+    current_img = get_chat_image_provider(chat_id)   # None в free
     lines += ["", "Генерация картинок:"]
     for ikey, imeta in IMAGE_PROVIDERS.items():
         imark = "▸" if ikey == current_img else " "
-        itail = "  (платный режим)" if ikey != FREE_IMAGE_PROVIDER and tier == "free" else ""
+        itail = "  (платный режим)" if tier == "free" else ""
         if imeta.get("restricted"):
             itail += "  (админы)"
         lines.append(f"{imark} /{imeta['cmds'][0]:9} {imeta['label']:24} ~{image_price_text(ikey)} за картинку{itail}")
     lines.append("Nano Banana — 2K по запросу («нарисуй 2к …», /imagine 2k …), приходит документом. Подробнее — /imagemodels.")
     lines.append("(админы) — в группе переключают только админы чата и бота.")
     if tier == "free":
-        lines.append("В бесплатном режиме работает только Luna; остальные модели — после пополнения баланса (/cost).")
+        lines.append("В бесплатном режиме работает только Flash-Lite, картинок нет; остальное — после пополнения баланса (/cost).")
         saved = db.get_chat_model_db(chat_id)
         if saved and saved != DEFAULT_MODEL_ID:
             lines.append(f"Прошлый выбор ({model_meta(saved)['label']}) вернётся в платном режиме.")
     if admin:
-        lines.append("Переключить чужой чат: /carbon <chat_id>")
+        lines.append("Переключить чужой чат: /argon_g <chat_id>")
     await update.effective_message.reply_text("\n".join(lines))
 
 
@@ -7847,7 +7497,7 @@ async def _set_image_provider(update: Update, context: ContextTypes.DEFAULT_TYPE
     провайдера всплывёт при первой настоящей генерации — оба пути (/imagine, «нарисуй»)
     уже умеют честно сообщать о недоступности.
 
-    В free (кроме админа) переключать нечего: рисуем только через GPT, запись
+    В free (кроме админа) переключать нечего: рисования в free нет, запись
     chat_image_provider не меняем — прошлый платный выбор восстановится в paid.
     Права — can_change("image_provider"); restricted (Nano Banana Pro) в группе — админы чата/бота.
     """
@@ -7864,7 +7514,7 @@ async def _set_image_provider(update: Update, context: ContextTypes.DEFAULT_TYPE
     warn = "" if known or not context.args else \
         "\n⚠️ Такого чата нет среди разрешённых — записала, но проверь ID."
     if tier == "free":  # только админ
-        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, но пока рисуем через GPT."
+        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения (в бесплатном картинок нет)."
 
     await apply_setting("image_provider", chat_id, key)
     await update.effective_message.reply_text(f"{label}: рисуем через {meta['label']}.{warn}")
@@ -8024,22 +7674,21 @@ async def cmd_imagemodels(update: Update, context: ContextTypes.DEFAULT_TYPE):
     current = get_chat_image_provider(chat_id)
     tier = chat_tier(chat_id)
     _, label = _chat_display(update, chat_id)
-    lines = [f"Провайдер картинок для {label}: {IMAGE_PROVIDERS[current]['label']}",
+    lines = [f"Провайдер картинок для {label}: {IMAGE_PROVIDERS[current]['label'] if current else 'нет (в бесплатном режиме рисования нет)'}",
              f"Режим: {_tier_label(chat_id)}", "", "Доступно:"]
     for key, meta in IMAGE_PROVIDERS.items():
         mark = "▸" if key == current else " "
-        tail = "  (платный режим)" if key != FREE_IMAGE_PROVIDER and tier == "free" else ""
+        tail = "  (платный режим)" if tier == "free" else ""
         cmd = "/" + meta["cmds"][0]
         aliases = " (" + ", ".join("/" + c for c in meta["cmds"][1:]) + ")" if len(meta["cmds"]) > 1 else ""
         lines.append(f"{mark} {cmd}{aliases} {meta['label']} — ~{image_price_text(key)} за картинку{tail}")
     lines.append("")
     if tier == "free":
-        lines.append("В бесплатном режиме — только GPT Image 2 и лимит картинок в сутки "
-                     f"(личка {FREE_IMAGES_PRIVATE_PER_DAY}, группа {FREE_IMAGES_GROUP_PER_USER_PER_DAY} на участника).")
+        lines.append("В бесплатном режиме картинок нет — рисую только в платном (баланс — /cost).")
     else:
-        lines.append("Платный режим: без дневного лимита картинок; стоимость списывается с баланса (/cost).")
+        lines.append("Платный режим: стоимость картинки списывается с баланса (/cost).")
     if admin:
-        lines.append("Переключить чужой чат: /gptimage <chat_id>")
+        lines.append("Переключить чужой чат: /banana <chat_id>")
     await update.effective_message.reply_text("\n".join(lines))
 
 
@@ -8062,17 +7711,14 @@ USER_HELP = """\
   /imagine <q>   — генерация изображения (/imagine 2k <q> — в 2K, документом)
                    или «нарисуй "…"» — дословно; без кавычек Клодушка сама придумает картинку
   /models        — модели, режим (платный/бесплатный) и что сейчас у чата
-  /luna          — GPT-6 Luna (единственная модель бесплатного режима)
-  /carbon        — Gemini 4 Carbon (платный режим, дефолт; самая сильная, отвечает ~20 с; кэша промпта нет)
-  /neon          — Gemini 4 Neon (платный режим, для кода и сложных рассуждений; кэша промпта нет)
-  /argon_g /neon_g /flash_g /lite — Argon, Neon, Flash и Gemini 3.1 Flash-Lite напрямую у Google (платный режим; цены — в /models); /argon и /flash — то же, что /argon_g и /flash_g (пул убрал эти модели)
-  /searchmode    — откуда брать данные для поиска: auto|haiku|gpt|tavily (платный режим; без аргумента — текущий)
+  /argon_g       — Gemini 4 Argon напрямую у Google (платный режим, дефолт; цены — в /models); /argon — то же
+  /neon_g /flash_g /lite — Neon, Flash и Gemini 3.1 Flash-Lite напрямую у Google (платный режим; /lite — единственная модель бесплатного режима); /neon и /flash — то же, что /neon_g и /flash_g
+  /luna /carbon  — этих моделей больше нет (поставщик закрылся): отвечают подсказкой выбрать другую
+  /searchmode    — откуда брать данные для поиска: auto|haiku|tavily (платный режим; без аргумента — текущий)
   /imagemodels   — какой провайдер картинок сейчас у чата
   /banana        — рисовать через Nano Banana 2.1 (платный режим)
   /bananapro     — рисовать через Nano Banana Pro (платный режим, 2K; в группе — админам чата и бота)
-  /gptimage      — рисовать через GPT Image 2 (единственный в бесплатном режиме)
-  /flare (/gpt25f)    — рисовать через GPT Image 2.5 Flare (платный режим)
-  /sunburst (/gpt25s) — рисовать через GPT Image 2.5 Sunburst (платный режим)
+  /gptimage /flare /sunburst — этих провайдеров картинок больше нет (поставщик закрылся); в бесплатном режиме картинок нет вовсе
   /dev           — режим разработчика в личке (платный режим): код файлами, workspace; /dev off — выключить, /dev reset — очистить тред
   /ws            — файлы workspace режима разработчика: /ws get|rm <имя>, /ws clear yes
   /personas      — режимы характера и какой сейчас у чата
@@ -8114,34 +7760,29 @@ ADMIN_HELP = """\
 
 Модели (без аргумента — текущий чат; с chat_id — любой, только админу):
   /models [chat_id]        — список моделей, цены, окно; ▸ = текущая
-  /luna [chat_id]          — GPT-6 Luna — $0.10/$0.50, окно 872K (единственная модель бесплатного режима и всех служебных вызовов)
-  /carbon [chat_id]        — Gemini 4 Carbon — $4/$20, окно 1M (дефолт платного режима; ответ ~18–20 с)
-  /neon [chat_id]          — Gemini 4 Neon — $3/$15, окно 1M (платный режим)
-  /flash, /argon [chat_id] — пул убрал Flash и Argon 2026-12-01: выбирают /flash_g и /argon_g (те же модели у Google) с пояснением
-  /argon_g [chat_id]       — Gemini 4 Argon напрямую у Google — прайс Google +10% ($2.2/$11, с 01.12.2026 $4.4/$22); модель дневного обзора
-  /neon_g [chat_id]        — Gemini 4 Neon напрямую у Google — прайс Google +10%: $3.3/$16.5
-  /flash_g [chat_id]       — Gemini 3.8 Flash напрямую у Google — $0.825/$4.125 (с 01.01.2027 $1.65/$8.25)
-  /lite [chat_id]          — Gemini 3.1 Flash-Lite напрямую у Google — $0.275/$1.65
-                             нативные: ключ GEMINI_API_KEY, мимо пула; при сбое Google — Neon пула, затем GPT
-  chat_id — число с минусом, например: /carbon -1001109809707
-  Gemini-модели без кэша промпта: вход каждый раз по полной цене. Если модель чата упала, ответ даёт другой поставщик, до двух переходов
-  (carbon → Neon пула → GPT Sol; neon → Neon у Google → GPT Sol; luna → Flash у Google → Hydrogen пула; нативные Google → Neon пула → GPT Terra/Sol;
-  без GEMINI_API_KEY нативные звенья пропускаются), в /cost такие строки с меткой *_fallback; админам приходит причина сбоя.
-  Всё, кроме Luna, — админу или чату в платном режиме. Выбор постоянный (chat_models), в бесплатном режиме
-  не применяется (там всегда Luna), но и не стирается. Перед записью — пробный запрос (кроме Luna).
+  /argon_g, /argon [chat_id] — Gemini 4 Argon напрямую у Google — прайс Google +10% ($2.2/$11, с 01.12.2026 $4.4/$22); дефолт платного режима и модель дневного обзора
+  /neon_g, /neon [chat_id] — Gemini 4 Neon напрямую у Google — прайс Google +10%: $3.3/$16.5
+  /flash_g, /flash [chat_id] — Gemini 3.8 Flash напрямую у Google — $0.825/$4.125 (с 01.01.2027 $1.65/$8.25)
+  /lite [chat_id]          — Gemini 3.1 Flash-Lite напрямую у Google — $0.275/$1.65 (единственная модель бесплатного режима и всех служебных вызовов)
+                             все модели — ключ GEMINI_API_KEY (пул закрыт 2026-12-11)
+  chat_id — число с минусом, например: /argon_g -1001109809707
+  Gemini-модели без кэша промпта: вход каждый раз по полной цене. Если модель чата упала, ответ даёт другая модель Google, до двух переходов
+  (argon_g → neon_g → flash_g; neon_g → argon_g → flash_g; flash_g → neon_g → lite; lite → flash_g; без GEMINI_API_KEY цепочка пуста),
+  в /cost такие строки с меткой *_fallback; админам приходит причина сбоя. Все звенья — один кошелёк Google: при кончившейся предоплате цепочка не спасёт.
+  Всё, кроме Lite, — админу или чату в платном режиме. Выбор постоянный (chat_models), в бесплатном режиме
+  не применяется (там всегда Lite), но и не стирается. Перед записью — пробный запрос (кроме Lite).
+  /luna /carbon /neon-пула больше нет — /luna и /carbon отвечают подсказкой, /neon выбирает /neon_g.
   /haiku /sonnet /opus /fable больше нет (пул закрыл Claude) — отвечают подсказкой выбрать другую модель.
 
 Поиск (без аргумента — текущий режим чата; chat_id вторым аргументом — любой чат, только админу):
-  /searchmode [auto|haiku|gpt|tavily] [chat_id] — auto = поиск Claude Haiku (Claude API), без CLAUDE_API_KEY — GPT.
+  /searchmode [auto|haiku|tavily] [chat_id] — auto = поиск Claude Haiku (Claude API), без CLAUDE_API_KEY — Tavily.
                            В бесплатном режиме выбора нет (SEARCH_PROVIDER_FREE)
 
 Провайдер картинок (без аргумента — текущий чат; с chat_id — любой, только админу):
   /imagemodels [chat_id]   — текущий провайдер картинок чата
   /banana [chat_id]        — Nano Banana 2.1 (~$0.034 за 1K, $0.05 за 2K; дефолт платного режима)
   /bananapro [chat_id]     — Nano Banana Pro (~$0.134 за 2K, платный режим; в группе — админам чата и бота)
-  /gptimage [chat_id]      — GPT Image 2 (~$0.02; в бесплатном режиме единственный)
-  /flare [chat_id] (/gpt25f)      — GPT Image 2.5 Flare (~$0.02, платный режим)
-  /sunburst [chat_id] (/gpt25s)   — GPT Image 2.5 Sunburst (~$0.02, платный режим)
+  /gptimage /flare /sunburst — больше нет (пул закрыт 2026-12-11); в бесплатном режиме картинок нет вовсе
   Без пробного запроса (генерация стоит денег): ошибка провайдера всплывёт при рисовании.
 
 Характер (без аргумента — текущий чат; с chat_id — любой, только админу):
@@ -8503,7 +8144,7 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
     try:
         results, search_sources = "", []
-        # /search: провайдер чата и его цепочка (haiku → gpt), пусто → Tavily.
+        # /search: провайдер чата и его цепочка (haiku), пусто → Tavily.
         provider = search_provider_for(update.effective_chat.id, get_chat_model(update.effective_chat.id))
         if provider in SEARCH_CHAIN:
             found = await provider_search(provider, query)
@@ -8752,7 +8393,7 @@ def parse_forget_keep(data, n: int) -> list[int]:
 
 async def pick_forget_keepsakes(chat_id: int, facts: list) -> list:
     """Две самые смешные записи из области стирания (список dict строк memory) или [] — сбой модели стиранию не мешает.
-    Платный чат — Argon, free — Luna; вызов через aux_create (фолбэк не отключаем), расход — label="forget" на счёт чата
+    Платный чат — Argon у Google, free — DEFAULT_MODEL_ID; вызов через aux_create (фолбэк не отключаем), расход — label="forget" на счёт чата
     (usage_ctx поставил gate_update и для нажатия кнопки)."""
     try:
         cands = forget_candidates(facts, int(time.time()))
@@ -9653,7 +9294,7 @@ async def post_init(application):
     api_errors.set_admin_notifier(notify_admins)
     logger.info(f"Bot: @{bot_username} (ID: {context_bot_id})")
     _spawn_background_task(memory_purge_job())  # разовая чистка на старте, не блокируя запуск
-    _spawn_background_task(check_fallback_models())  # сверка моделей фолбэка с каталогом пула, только warning
+    # check_fallback_models (сверка с каталогом пула) удалена 2026-12-11: пула нет.
     if miniapp_enabled():   # мини-приложение настроек: сервер внутри процесса + кнопка меню (docs/claude/miniapp.md)
         _spawn_background_task(_run_miniapp_server())
         _spawn_background_task(_setup_miniapp_menu(application.bot))
@@ -10667,7 +10308,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             system = build_system(user_id, is_group, chat_id if is_group else None)
             doc_history = with_service_block([{"role": "user", "content": full_prompt}], service_block(
-                speaker_profile=_speaker_card(update, user_id, is_group, chat_id)))
+                speaker_profile=_speaker_card(update, user_id, is_group, chat_id), no_draw=chat_tier(chat_id) == "free"))
 
             _model = get_chat_model(chat_id)
             logger.info(
@@ -10728,7 +10369,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             system = build_system(user_id, is_group, chat_id if is_group else None)
             vision_messages = with_service_block(vision_messages, service_block(
-                speaker_profile=_speaker_card(update, user_id, is_group, chat_id)))
+                speaker_profile=_speaker_card(update, user_id, is_group, chat_id), no_draw=chat_tier(chat_id) == "free"))
             _model = get_chat_model(chat_id)
             logger.info(
                 f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=photo "
@@ -10791,7 +10432,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _maybe_extract_private_memory(user_id)
         return
     if draw_intent:
-        # Лимит free проверяем ДО вызова модели (как /imagine): исчерпан — ответ уже отправлен, в историю ничего.
+        # Free проверяем ДО вызова модели (как /imagine): рисования нет — отказ уже отправлен, в историю ничего.
         if await _image_limit_blocked(update, chat_id, is_group, user_id):
             return
 
@@ -10799,7 +10440,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         await context.bot.send_chat_action(chat_id=chat_id, action="typing")
 
-        # Поиск: should_search → провайдер чата (gpt | Tavily) → результаты в служебный блок.
+        # Поиск: should_search → провайдер чата (haiku | Tavily) → результаты в служебный блок.
         search_query, search_results, search_sources = await search_with_provider(
             update, user_id, chat_id, is_group, user_text, reply_context,
             search_provider_for(chat_id, get_chat_model(chat_id)))
@@ -10831,6 +10472,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 search_query=sq, search_results=sr, topup_hint=topup_hint,
                 draw_intent=draw_intent, draw_size=intent_size, image_reply=reply_to_own_image,
                 speaker_profile=speaker_card, participants_note=group_note, reactions_note=group_reactions,
+                no_draw=chat_tier(chat_id) == "free",
             )))
 
         messages = compose(search_query, search_results)
@@ -11676,11 +11318,11 @@ def main():
     app.add_handler(CommandHandler("ratelimit", cmd_ratelimit))
     app.add_handler(CommandHandler("cost", cmd_cost))
     app.add_handler(CommandHandler(["haiku", "sonnet", "opus", "fable"], cmd_claude_gone))
-    app.add_handler(CommandHandler("carbon", cmd_carbon))
     app.add_handler(CommandHandler("argon", cmd_argon))
     app.add_handler(CommandHandler("neon", cmd_neon))
     app.add_handler(CommandHandler("flash", cmd_flash))
-    app.add_handler(CommandHandler("luna", cmd_luna))
+    app.add_handler(CommandHandler(["carbon", "luna"], cmd_pool_model_gone))
+    app.add_handler(CommandHandler(["gptimage", "flare", "gpt25f", "sunburst", "gpt25s"], cmd_pool_image_gone))
     app.add_handler(CommandHandler("lite", cmd_lite))
     app.add_handler(CommandHandler("argon_g", cmd_argon_g))
     app.add_handler(CommandHandler("neon_g", cmd_neon_g))
@@ -11694,7 +11336,8 @@ def main():
         "start", "help", "clear", "memory", "memory_full", "forget", "imagine", "search",
         "id", "version", "users", "captcha_on", "captcha_off", "captcha_unban", "chats",
         "review", "review_on", "review_off", "verify", "unverify", "ban", "unban", "topup",
-        "activity", "ratelimit", "cost", "haiku", "sonnet", "opus", "fable", "models",
+        "activity", "ratelimit", "cost", "haiku", "sonnet", "opus", "fable", "models", "carbon", "luna", "gptimage", "flare",
+        "gpt25f", "sunburst", "gpt25s",
         "imagemodels", "update", "profile", "profile_ok", "profile_no", "profile_digest",
         "dev", "ws", "hidden", "unhide", "safety_scan", "review_persona", "autoignore", "unignore",
         "manager", "managers", "settings",

@@ -1,5 +1,10 @@
 # Голос, кружочки и видео (v0.11.0)
 
+## Голос с 2026-12-11 (пул закрыт, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1)
+Расшифровка речи — ТОЛЬКО Gemini 3.1 Flash-Lite напрямую у Google (`GEMINI_AUDIO_DIRECT_MODEL`, метка `voice`, `_record_gemini_direct_audio_usage`). Запасной путь через пул (Hydrogen, `voice_fallback`, `GEMINI_AUDIO_MODEL_NAME`, липкое окно `_audio_direct_down_until`, `POOL_BASE_URL`) удалён:
+ошибка Google или отсутствие `GEMINI_API_KEY` → `_transcribe_audio_gemini` возвращает `None` (вызывающий отвечает отказом/плейсхолдером, как при длинном файле), деньги не списываются. **Риск:** Flash-Lite на чистой тишине может галлюцинировать текст (замер #31) — запасной `flash_g` НЕ добавлен.
+Не проверено вживую (нужен стенд): запись голосового и кружочка после выкатки. Всё про запасной путь через пул ниже — **история до 2026-12-11**.
+
 Перед правкой `_transcribe_audio_gemini`, `_extract_video_frames`, `_describe_media`,
 веток `voice`/`video_note`/`video`/`animation` в `handle_message` — читай этот файл.
 

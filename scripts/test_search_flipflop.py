@@ -51,7 +51,7 @@ def test_callers_pass_reply_context_separately(monkeypatch):
     monkeypatch.setattr(bot, "call_claude_aux", aux)
     monkeypatch.setattr(bot, "_search_allowed", lambda *a: True)
     msg = SimpleNamespace(message=SimpleNamespace())
-    asyncio.run(bot.search_with_provider(msg, 1, 1, True, "вопрос", "цитата", "gpt"))
+    asyncio.run(bot.search_with_provider(msg, 1, 1, True, "вопрос", "цитата", "haiku"))
     monkeypatch.setattr(bot, "tavily", object())
     asyncio.run(bot.search_with_provider(msg, 1, 1, True, "вопрос", "цитата", "tavily"))
     assert calls == [("should_search", ("вопрос", "цитата"))] * 2

@@ -19,7 +19,7 @@ Path.mkdir = lambda self, *a, **k: None if str(self).replace("\\", "/") == "/app
 import bot  # noqa: E402
 Path.mkdir = _orig_mkdir
 
-LUNA, FLASH_G = bot.MODELS["luna"]["id"], bot.MODELS["flash_g"]["id"]
+LUNA, FLASH_G = bot.MODELS["lite"]["id"], bot.MODELS["flash_g"]["id"]   # LUNA — историческое имя: основная модель служебных вызовов (с 2026-12-11 Lite)
 
 
 def rate_limit():
@@ -44,7 +44,7 @@ def alerts(monkeypatch):
 def test_quiet_label_no_window_no_alert(alerts):
     bot._enter_fallback(LUNA, FLASH_G, rate_limit(), "activity_check")
     assert LUNA not in bot._fallback_until and alerts == []
-    assert bot._fallback_plan(LUNA)[0] == LUNA          # следующий вызов Luna идёт в пул как обычно
+    assert bot._fallback_plan(LUNA)[0] == LUNA          # следующий вызов основной модели идёт как обычно
 
 
 def test_user_facing_label_opens_window_and_alerts(alerts):
