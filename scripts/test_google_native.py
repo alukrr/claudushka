@@ -66,39 +66,44 @@ def test_registry_and_prices():
     assert all(bot.is_native_model(m) for m in (ARGON_G, FLASH_G, LITE))
     assert not bot.is_native_model("gemini-4-argon") and not bot.is_native_model("gpt-6-luna") and not bot.is_native_model(None)
     a = bot.MODELS["argon_g"]
-    assert (a["in"], a["out"]) == pytest.approx((2.2, 11.0))                      # прайс Google +10%
-    assert (bot.MODELS["flash_g"]["in"], bot.MODELS["flash_g"]["out"]) == pytest.approx((0.825, 4.125))
-    assert (bot.MODELS["lite"]["in"], bot.MODELS["lite"]["out"]) == pytest.approx((0.275, 1.65))
+    assert (a["in"], a["out"]) == pytest.approx((2.0, 10.0))                      # ЛИСТ Google; наценка +10% — PRICE_MARKUP при записи (Часть 2)
+    assert (bot.MODELS["flash_g"]["in"], bot.MODELS["flash_g"]["out"]) == pytest.approx((0.75, 3.75))
+    assert (bot.MODELS["lite"]["in"], bot.MODELS["lite"]["out"]) == pytest.approx((0.25, 1.5))
+    assert bot.PRICE_MARKUP == pytest.approx(1.10) and not hasattr(bot, "_gprice") and not hasattr(bot, "GOOGLE_NATIVE_MARKUP")
+    d0 = datetime(2026, 11, 30, tzinfo=bot.BERLIN_TZ)                      # до ступени Argon (с 2026-12-01 — $4/$20)
+    assert bot.display_price(a, d0) == pytest.approx((2.2, 11.0)) and bot.display_price(bot.MODELS["lite"]) == pytest.approx((0.275, 1.65))
     assert bot.model_provider(ARGON_G) == "gemini"
-    assert bot.FREE_MODEL_KEYS == ("lite",) and bot.DEFAULT_MODEL_ID == LITE      # free и служебные вызовы — Lite (с 2026-12-11)
-    assert not any(k in bot.FREE_MODEL_KEYS for k in ("argon_g", "flash_g"))
-    assert set(bot.MODELS) == {"argon_g", "neon_g", "flash_g", "lite"}            # модели пула из реестра убраны
+    assert bot.FREE_MODEL_KEYS == ("haiku",) and bot.DEFAULT_MODEL_ID == bot.MODELS["haiku"]["id"]   # free и служебные вызовы — Haiku (Часть 2)
+    assert not any(k in bot.FREE_MODEL_KEYS for k in ("argon_g", "flash_g", "lite"))
+    assert set(bot.MODELS) == {"haiku", "argon_g", "neon_g", "flash_g", "lite"}   # модели пула из реестра убраны
 
 
 def test_neon_g_native_and_price():
     n = bot.MODELS["neon_g"]
     assert n["id"] == "google-direct/gemini-4-neon" and n["api_model"] == "gemini-4-neon" and bot.is_native_model(n["id"])
-    assert (n["in"], n["out"]) == pytest.approx((3.3, 16.5))                      # прайс Google 3/15 +10%
-    assert "price_steps" not in n and bot.effective_price(n) == pytest.approx((3.3, 16.5))
+    assert (n["in"], n["out"]) == pytest.approx((3.0, 15.0))                      # лист Google 3/15
+    assert "price_steps" not in n and bot.effective_price(n) == pytest.approx((3.0, 15.0)) and bot.display_price(n) == pytest.approx((3.3, 16.5))
     assert "neon_g" not in bot.FREE_MODEL_KEYS
 
 
 def test_price_steps_by_date():
     a, f = bot.MODELS["argon_g"], bot.MODELS["flash_g"]
     tz = bot.BERLIN_TZ
-    assert bot.effective_price(a, datetime(2026, 11, 30, 23, 59, tzinfo=tz)) == pytest.approx((2.2, 11.0))
-    assert bot.effective_price(a, datetime(2026, 12, 1, 0, 0, tzinfo=tz)) == pytest.approx((4.4, 22.0))
-    assert bot.effective_price(f, datetime(2026, 12, 31, tzinfo=tz)) == pytest.approx((0.825, 4.125))
-    assert bot.effective_price(f, datetime(2027, 1, 1, tzinfo=tz)) == pytest.approx((1.65, 8.25))
+    assert bot.effective_price(a, datetime(2026, 11, 30, 23, 59, tzinfo=tz)) == pytest.approx((2.0, 10.0))
+    assert bot.effective_price(a, datetime(2026, 12, 1, 0, 0, tzinfo=tz)) == pytest.approx((4.0, 20.0))
+    assert bot.effective_price(f, datetime(2026, 12, 31, tzinfo=tz)) == pytest.approx((0.75, 3.75))
+    assert bot.effective_price(f, datetime(2027, 1, 1, tzinfo=tz)) == pytest.approx((1.5, 7.5))
+    assert bot.display_price(a, datetime(2026, 12, 2, tzinfo=tz)) == pytest.approx((4.4, 22.0))       # пользователь видит лист × 1.10
     assert bot.effective_price(bot.price_meta("gemini-4-carbon")) == (4.0, 20.0)  # у убранных моделей пула ступеней нет (LEGACY_PRICES)
 
 
-def test_fallback_chains_native_only():
-    # 2026-12-11: пула нет — цепочки только из нативных моделей Google
-    assert bot.FALLBACK_CHAINS[ARGON_G][0] == "google-direct/gemini-4-neon"
-    assert bot.FALLBACK_CHAINS[FLASH_G][0] == "google-direct/gemini-4-neon"
-    assert bot.FALLBACK_CHAINS[LITE] == (FLASH_G,)
-    assert all(bot.is_native_model(m) for chain in bot.FALLBACK_CHAINS.values() for m in chain)
+def test_fallback_chains_google_and_claude():
+    # Часть 2: звено Claude — запас каждой модели Google
+    HAIKU = bot.MODELS["haiku"]["id"]
+    assert bot.FALLBACK_CHAINS[ARGON_G] == ("google-direct/gemini-4-neon", HAIKU)
+    assert bot.FALLBACK_CHAINS[FLASH_G] == (LITE, HAIKU)
+    assert bot.FALLBACK_CHAINS[LITE] == (HAIKU,)
+    assert all(bot.model_lane(m) in ("google", "anthropic") for chain in bot.FALLBACK_CHAINS.values() for m in chain)
 
 
 def test_payload_conversion():
@@ -140,11 +145,12 @@ def test_track_response_bills_native_price(net, monkeypatch):
     rec = []
     monkeypatch.setattr(bot, "_record_usage", lambda *a, **k: rec.append((a, k)))
     monkeypatch.setattr(bot, "effective_price", lambda meta, now=None: (meta["in"], meta["out"]))
+    monkeypatch.setattr(bot, "PRICE_MARKUP", 1.0)                       # здесь — цена вызова без наценки (наценку добавляет _record_usage)
     r = bot.google_native_create(model=ARGON_G, messages=HI)
     bot._track_response(ARGON_G, r, "dialog")
     args, kw = rec[0]
     assert args[:3] == ("llm", ARGON_G, "dialog") and args[4:8] == (600, 250, 0, 400) and kw["thinking"] == 200
-    assert args[3] == pytest.approx((600 * 2.2 + 400 * 2.2 * 0.05 + 250 * 11.0) / 1e6)
+    assert args[3] == pytest.approx((600 * 2.0 + 400 * 2.0 * 0.05 + 250 * 10.0) / 1e6)
 
 
 def test_max_tokens_marks_truncated(net):
@@ -208,16 +214,20 @@ def test_retries_inside_call(net):
         bot.google_native_create(retries=0, model=LITE, messages=HI)
 
 
-def test_dispatch_native_only(net):
+def test_dispatch_by_lane(net, monkeypatch):
     calls, answers = net
     answers.append(ok())
-    r = bot._messages_create(bot.client_noretry, {"model": ARGON_G, "messages": HI})
+    r = bot._messages_create(bot.claude_client_noretry, {"model": ARGON_G, "messages": HI})
     assert r.model == ARGON_G and len(calls) == 1
-    # не нативный id (пула нет) — громкая ошибка, запроса нет
+    # полоса Claude — не Google (ни одного запроса generateContent)
+    claude = []
+    monkeypatch.setattr(bot, "claude_api_create", lambda retries=0, **kw: claude.append(kw) or "claude")
+    assert bot._messages_create(bot.claude_client_noretry, {"model": "claude-haiku-5-5", "messages": HI}) == "claude" and len(calls) == 1 and len(claude) == 1
+    # модель без полосы (убрана вместе с пулом) — громкая ошибка, запроса нет
     for dead in ("gemini-4-argon", "gemini-4-carbon", "gpt-6-luna", None):
         with pytest.raises(RuntimeError):
-            bot._messages_create(bot.client_noretry, {"model": dead, "messages": []})
-    assert len(calls) == 1
+            bot._messages_create(bot.claude_client_noretry, {"model": dead, "messages": []})
+    assert len(calls) == 1 and len(claude) == 1
 
 
 def test_call_claude_native_then_next_google_link(net, monkeypatch):
@@ -237,7 +247,7 @@ def test_call_claude_native_then_next_google_link(net, monkeypatch):
 
 
 def test_legacy_pool_prices_keep_google_steps():
-    """Убранные пулом Flash и Argon (LEGACY_PRICES — цены старых строк usage_log): ступени у них те же, что у нативных, без наценки +10%."""
+    """Убранные пулом Flash и Argon (LEGACY_PRICES — цены старых строк usage_log): ступени у них те же, что у нативных (обе записи — лист Google, наценка +10% отдельно)."""
     tz = bot.BERLIN_TZ
     a, f = bot.price_meta("gemini-4-argon"), bot.price_meta("gemini-3.8-flash")
     assert bot.effective_price(a, datetime(2026, 11, 30, 23, 59, tzinfo=tz)) == pytest.approx((2.0, 10.0))
@@ -247,4 +257,4 @@ def test_legacy_pool_prices_keep_google_steps():
     for old, k in (("gemini-4-argon", "argon_g"), ("gemini-3.8-flash", "flash_g")):  # ступень пула = ступень нативной без наценки
         (d1, i1, o1), = bot.price_meta(old)["price_steps"]
         (d2, i2, o2), = bot.MODELS[k]["price_steps"]
-        assert d1 == d2 and i2 == pytest.approx(bot._gprice(i1)) and o2 == pytest.approx(bot._gprice(o1))
+        assert d1 == d2 and i2 == pytest.approx(i1) and o2 == pytest.approx(o1)

@@ -1,5 +1,8 @@
 # Память
 
+## Часть 2 (2026-12-11)
+Извлечение памяти, профили, `should_search`, `forget`-выбор в free — теперь на Claude Haiku 5.5 с `aux_params()` (thinking disabled, effort low). Автодедуп по-прежнему на Flash у Google (`DEDUP_AUTO_MODEL_ID`): слияние фактов Haiku делает хуже — без замера не менять.
+
 ## С 2026-12-11 (пул закрыт, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1): автодедуп и `dedup_memory.py`
 `DEDUP_AUTO_MODEL_ID = MODELS["flash_g"]["id"]` (Flash у Google; было Hydrogen пула), вызов — по-прежнему только `sync_create` (метка `memory_dedup`, `max_hops=1`: Flash → Neon_g). `dedup_memory.py`: `MODEL_ALIASES` = `flash_g`/`argon_g`/`neon_g`/`lite` (дефолт `flash_g`), `NATIVE_FALLBACK = {}`,
 `make_client()` требует `GEMINI_API_KEY` (не `ANTHROPIC_API_KEY`), вызов — `bot.google_native_create` через `_native_create` (CLI/TUI запускать только в контейнере); `dedup_tui.py` — те же алиасы. `PRICING`/`THINKING_*` — только нативные (тест `test_dedup_pricing_matches_bot`).

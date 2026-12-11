@@ -1,5 +1,11 @@
 # Фолбэк между провайдерами: цепочка до двух переходов (v2.21.0, ТЗ `docs/claude/tz-fallback-chain.md`, issue #5; до того — один переход: ТЗ no-anthropic 2026-10-28, lite-gone 2026-11-14, Claude → Gemini ТЗ feat/model-fallback)
 
+## ЧАСТЬ 2 (v3.0.0, 2026-12-11): межпровайдерный фолбэк Google ↔ Claude API
+Цепочки: `haiku → lite → flash_g`; `argon_g → neon_g → haiku`; `neon_g → argon_g → haiku`; `flash_g → lite → haiku`; `lite → haiku`. Кошельки раздельные: пустая предоплата Google (402) уводит в Claude, пустой Claude Console — в Google.
+`api_errors.should_fallback`: Claude API (метка `lane` на исключении, ставит `claude_api_create`) — деньги (402, 400 с маркером баланса/лимита), 401/403/404, 429, 5xx/529, обрыв, таймаут — ДА; прочие 400/422 — нет; Google — как раньше; `prompt too long`/safety — нет у всех.
+`fallback_reason(exc, lane=…)`: ключи `claude_balance`/`claude_key`/`claude_quota`/`claude_down`/`claude_refusal` и `google_*`; алерт админу называет кошелёк («Claude Console» / «Google AI Studio»), кулдаун — по причине. Отказ `stop_reason="refusal"` — не ошибка: `_FallbackRun.advance_refusal`, один переход, без окна и алерта,
+`usage_log` метка `<метка>_refused` (деньги за отказ учтены). Ограничение Части 1 («все звенья — один кошелёк») снято. Раздел ниже про цепочки только из Google — история.
+
 ## С 2026-12-11 (пул закрыт, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1): цепочки ТОЛЬКО из нативной полосы Google
 `FALLBACK_CHAINS`: `argon_g → neon_g → flash_g`; `neon_g → argon_g → flash_g`; `flash_g → neon_g → lite`; `lite → flash_g` (id `google-direct/…`). Мёртвых id нет (`test_chains_have_no_dead_ids`), без `GEMINI_API_KEY` цепочка пуста. Обход — по-прежнему один `_FallbackRun`, ретраи и липкие окна как раньше;
 `should_fallback` работает по ветке Google (401/402/403/429 — всегда, 5xx/обрыв — да, 400 prompt-too-long/safety — нет). **Ограничение Части 1:** все звенья — один кошелёк Google (предоплата AI Studio): при 402 цепочка пройдёт все звенья и вернёт ошибку — межпровайдерный фолбэк (Claude API) только в Части 2.

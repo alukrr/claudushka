@@ -169,7 +169,7 @@ def real(tmp_path, monkeypatch):
         return SimpleNamespace(model=kw["model"], content=[SimpleNamespace(type="text", text=e.reply)], stop_reason="end_turn",
                                usage=SimpleNamespace(input_tokens=1000, output_tokens=100, cache_creation_input_tokens=0,
                                                      cache_read_input_tokens=0))
-    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: create(**kw))   # единственная полоса — Google (пул закрыт 2026-12-11)
+    monkeypatch.setattr(bot, "claude_api_create", lambda retries=0, **kw: create(**kw))   # служебка — Claude Haiku напрямую (Часть 2 pool-gone)
     return e
 
 
@@ -199,7 +199,8 @@ def test_request_has_only_user_rule_limit_and_no_forbidden_params(real):
     dialog = json.loads(body.split("Диалог:\n", 1)[1])
     assert all(len(m["content"]) <= bot.MEMORY_EXTRACT_MSG_CHARS for m in dialog)
     assert sum(len(m["content"]) for m in dialog) <= bot.MEMORY_EXTRACT_TOTAL_CHARS
-    assert not ({"thinking", "tools", "cache_control", "output_config"} & set(req))
+    assert not ({"tools", "cache_control", "temperature"} & set(req))
+    assert req["thinking"] == {"type": "disabled"} and req["output_config"] == {"effort": "low"}     # служебка Haiku: без рассуждений
     assert req["model"] == bot.DEFAULT_MODEL_ID
 
 

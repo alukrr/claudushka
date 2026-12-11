@@ -57,7 +57,7 @@ def test_eight_keys():
 
 def test_choices_match_source_registries():
     S = bot.SETTINGS
-    assert [v for v, _ in S["model"].choices(0)] == list(bot.MODELS)
+    assert [v for v, _ in S["model"].choices(0)] == [k for k, m in bot.MODELS.items() if m.get("chat_selectable", True)]   # без Haiku
     assert [v for v, _ in S["image_provider"].choices(0)] == list(bot.IMAGE_PROVIDERS)
     assert [v for v, _ in S["persona"].choices(0)] == list(bot.PERSONAS)
     assert [v for v, _ in S["review_persona"].choices(0)] == ["off", *bot.PERSONAS]
@@ -96,7 +96,7 @@ def test_can_change_group_only():
 
 def test_can_change_model_free_and_restricted():
     assert cc("model", "neon_g", tier="free")[1].startswith("Gemini 4 Neon (Google) — доступно в платном режиме")
-    assert "я и так на" in cc("model", "lite", tier="free")[1]
+    assert "Flash-Lite" in cc("model", "lite", tier="free")[1] and "платном режиме" in cc("model", "lite", tier="free")[1]
     assert cc("model", "neon_g", tier="free", bot_admin=True)[0]            # админ бота сохраняет (с пометкой в команде)
     assert cc("model", "neon_g", tier="free", chat_admin=True)[0] is False  # админ чата — нет
     ok, why = cc("image_provider", "bananapro")
@@ -201,10 +201,10 @@ def test_apply_model_probe(tmpdb, monkeypatch):
     monkeypatch.setattr(bot, "_probe_model", fake_probe)
     ok, _ = run(bot.apply_setting("model", GROUP, "neon_g", context=None, probe_chat_id=777))
     assert ok and probes == [(777, "google-direct/gemini-4-neon")] and db.get_chat_model_db(GROUP) == "google-direct/gemini-4-neon"
-    # Lite (дефолт free) — без пробы
+    # Lite в платном чате проверяется, как и остальные (без пробы только DEFAULT_MODEL_ID = Haiku, он в чате не выбирается)
     probes.clear()
     ok, _ = run(bot.apply_setting("model", GROUP, "lite", context=None, probe_chat_id=777))
-    assert ok and probes == []
+    assert ok and probes == [(777, "google-direct/gemini-3.1-flash-lite")]
 
 
 def test_apply_model_probe_failure_writes_nothing(tmpdb, monkeypatch):
@@ -246,6 +246,6 @@ def test_get_shapes(tmpdb):
 
 def test_get_free_notes(tmpdb, monkeypatch):
     monkeypatch.setattr(bot, "chat_tier", lambda cid: "free")
-    assert bot.SETTINGS["model"].get(GROUP)["note"] == "бесплатный режим — всегда Flash-Lite"
-    assert bot.SETTINGS["model"].get(GROUP)["value"] == "lite"
+    assert bot.SETTINGS["model"].get(GROUP)["note"] == "бесплатный режим — всегда Claude Haiku 5.5"
+    assert bot.SETTINGS["model"].get(GROUP)["value"] == "haiku"
     assert "активность не работает" in bot.SETTINGS["activity"].get(GROUP)["note"]

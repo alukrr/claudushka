@@ -34,12 +34,12 @@ RETRY_DELAYS = (2, 6, 15)
 
 # Не чаще одного письма админу про пустой баланс в полчаса: 2026-08-03 таких ошибок
 # прилетело 41 штука за два часа — без кулдауна это 41 сообщение в личку подряд.
-# Кулдаун раздельный по кошельку ("pool" / "google"): пустой пул не должен глушить пустую предоплату Google и наоборот.
+# Кулдаун раздельный по кошельку ("claude" / "google"): пустой баланс Claude Console не должен глушить пустую предоплату Google и наоборот.
 BALANCE_ALERT_COOLDOWN = 1800
 _last_balance_alert: dict[str, float] = {}
 BALANCE_ALERT_TEXTS = {
-    "pool": "💸 Кончились деньги на apitoken.sale — 402 insufficient balance.\n"
-            "Запросы не проходят, бот отвечает отказом. Пополни баланс пула.",
+    "claude": "💸 Кончился баланс (или лимит трат) Claude API — Claude Console.\n"
+              "Запросы к Claude не проходят, бот ответил отказом или ушёл на Gemini. Пополни: platform.claude.com → Billing.",
     "google": "💸 Кончилась предоплата Google AI Studio — HTTP 402.\n"
               "Запросы к Google не проходят, бот ответил отказом. Пополни: ai.studio/projects.",
 }
@@ -57,10 +57,10 @@ def set_admin_notifier(fn) -> None:
 
 
 async def _alert_admin_balance(exc: BaseException) -> None:
-    """Сказать админу, что кончились деньги и ГДЕ (пул или Google). Пользователь этого сам не починит."""
+    """Сказать админу, что кончились деньги и ГДЕ (Claude Console или Google AI Studio). Пользователь этого сам не починит."""
     if _admin_notifier is None:
         return
-    source = "google" if is_google_native_error(exc) else "pool"
+    source = "google" if is_google_native_error(exc) else "claude"
     now = time.monotonic()
     if now - _last_balance_alert.get(source, -BALANCE_ALERT_COOLDOWN) < BALANCE_ALERT_COOLDOWN:
         return
@@ -111,17 +111,42 @@ def is_safety_block(exc: BaseException) -> bool:
     return SAFETY_BLOCK_MARKER in f"{exc} {getattr(exc, 'body', '')}".lower()
 
 
-def is_insufficient_balance(exc: BaseException) -> bool:
-    """402 — кончились деньги: на прокси (или лимит трат по ключу) либо предоплата Google AI Studio.
-    Чей кошелёк — решает is_google_native_error.
+# Полоса Claude API (bot.claude_api_create): ловит исключения SDK и ставит на них атрибут `lane = "anthropic"` — так отличаем свою
+# ошибку от ошибки Google (у той в теле type=google_native) и от прочих. Кошелёк Claude: 402 `billing_error` (проблема с платёжными данными,
+# docs/api/errors) ИЛИ 400 `invalid_request_error` с текстом про баланс/лимит трат — так приходит пустой предоплаченный баланс и достигнутый
+# spend limit организации/воркспейса (официально задокументирован только лимит трат → 400; текст про «credit balance is too low» —
+# по обращениям пользователей, в доках API его нет; проверить на стенде, список маркеров правится здесь).
+CLAUDE_LANE = "anthropic"
+CLAUDE_BALANCE_MARKERS = ("credit balance", "plans & billing", "plans and billing", "spend limit", "specified api usage limits",
+                          "usage limits")
 
-    Своего класса в SDK нет (402 не входит в маппинг), прилетает голый APIStatusError,
-    поэтому смотрим на status_code. Отличать важно: ретраить бессмысленно, а пользователю
-    «что-то сломалось на моей стороне» — враньё, чинит это только пополнение баланса.
+
+def is_claude_api_error(exc: BaseException) -> bool:
+    """Ошибку вернул Claude API напрямую (полоса `anthropic`): атрибут lane, который ставит bot.claude_api_create."""
+    return getattr(exc, "lane", None) == CLAUDE_LANE
+
+
+def is_claude_balance(exc: BaseException) -> bool:
+    """Ошибка Claude API про деньги: 402, либо 400 с маркером баланса/лимита трат (CLAUDE_BALANCE_MARKERS)."""
+    if not is_claude_api_error(exc):
+        return False
+    status = getattr(exc, "status_code", None) or 0
+    if status == 402:
+        return True
+    if status in (400, 422):
+        text = f"{exc} {getattr(exc, 'body', '')}".lower()
+        return any(m in text for m in CLAUDE_BALANCE_MARKERS)
+    return False
+
+
+def is_insufficient_balance(exc: BaseException) -> bool:
+    """Кончились деньги: 402 (Google — предоплата AI Studio; Claude API — billing_error) либо Claude 400 с маркером баланса
+    (is_claude_balance). Чей кошелёк — решает is_google_native_error / is_claude_api_error.
+
+    У 402 своего класса в SDK нет (не входит в маппинг), прилетает голый APIStatusError, поэтому смотрим на status_code. Отличать
+    важно: ретраить бессмысленно, а пользователю «что-то сломалось на моей стороне» — враньё, чинит это только пополнение баланса.
     """
-    return getattr(exc, "status_code", None) == 402 or (
-        isinstance(exc, anthropic.APIStatusError) and "insufficient balance" in str(exc).lower()
-    )
+    return getattr(exc, "status_code", None) == 402 or is_claude_balance(exc)
 
 
 # Ошибка ПОСРЕДИ стрима приходит SSE-событием `error` при HTTP 200: SDK 1.7.0 (проверено) бросает
@@ -156,29 +181,7 @@ def is_retryable(exc: BaseException) -> bool:
     return isinstance(exc, (anthropic.RateLimitError, anthropic.APIConnectionError))
 
 
-# Признаки «упал апстрим пула», а не наш ключ/запрос (из dnd-mcp, 2026-10-23). Нужны для 401/403/404:
-# пул иногда отдаёт их, когда канал/подписка модели на его стороне недоступны. Список уточнять по логу.
-UPSTREAM_MARKERS = ("subscription", "upstream", "no available", "overloaded", "channel", "quota",
-                    "model_blocked")   # 403 model_blocked — пул закрыл модель для аккаунта (Claude, 2026-10-28)
-
-
-# 400 «модель у пула выключена» (2026-11-19: «Gemini models are currently unavailable on this service. Retrying will not
-# help; do not retry this request and use another model.»). Это не баг запроса — другой поставщик ответит.
-MODEL_UNAVAILABLE_MARKERS = ("currently unavailable", "use another model")
-
-
-def is_model_unavailable(exc: BaseException) -> bool:
-    """400/422, которым пул говорит «эта модель у нас выключена, бери другую» (не ошибка нашего запроса)."""
-    status = getattr(exc, "status_code", None) or 0
-    if not (isinstance(exc, anthropic.BadRequestError) or status in (400, 422)):
-        return False
-    text = f"{exc} {getattr(exc, 'body', '')}".lower()
-    return any(m in text for m in MODEL_UNAVAILABLE_MARKERS)
-
-
 # Нативная полоса Google (bot.google_native_create → _google_status_error): тело ошибки {"error": {"type": "google_native"}}.
-# Префикс id нативных моделей — чтобы api_errors не импортировал bot (нужен только для правила про 402).
-NATIVE_MODEL_PREFIX = "google-direct/"
 GOOGLE_NATIVE_ERROR_TYPE = "google_native"
 # 400 от Google — повод для фолбэка, только если в тексте ключ/биллинг/доступ. Проверено вживую 2026-11-25: НЕВЕРНЫЙ ключ даёт
 # HTTP 400 «API key not valid. Please pass a valid API key.» (status INVALID_ARGUMENT, reason API_KEY_INVALID), а запрос БЕЗ ключа —
@@ -187,7 +190,7 @@ GOOGLE_KEY_BILLING_MARKERS = ("api key", "billing", "permission")
 
 
 def is_google_native_error(exc: BaseException) -> bool:
-    """Ошибку вернул Google напрямую (нативная полоса), а не пул: тело `{"error": {"type": "google_native"}}`."""
+    """Ошибку вернул Google напрямую (нативная полоса): тело `{"error": {"type": "google_native"}}`."""
     if not isinstance(exc, anthropic.APIStatusError):
         return False
     body = getattr(exc, "body", None)
@@ -197,48 +200,55 @@ def is_google_native_error(exc: BaseException) -> bool:
 
 def should_fallback(exc: BaseException, next_model: str | None = None) -> bool:
     """Модель недоступна — пора отвечать следующим звеном цепочки (docs/claude/model-fallback.md). Повод зависит от того,
-    КТО вернул ошибку и КУДА идём дальше.
+    КТО вернул ошибку.
 
-    Переключаем: 5xx/529, 429, обрыв/таймаут, ошибка посреди стрима, 404 (модель не знает пул),
-    401/403/404 пула с признаками апстрима, 400 «модель выключена, бери другую» (MODEL_UNAVAILABLE_MARKERS);
-    Google напрямую: 401/402/403/429 ВСЕГДА (ключ/биллинг/предоплата/квота Google; у пула свой ключ и кошелёк), 400 — если в тексте
-    GOOGLE_KEY_BILLING_MARKERS; 402 пула — только если `next_model` нативная (у Google свой кошелёк).
-    НЕ переключаем: 402 пула при следующем звене на том же пуле (баланс общий), прочие 400/422 (баг запроса, в т.ч.
-    prompt is too long — его лечит обрезка — и safety-блок), 401/403 пула без признаков (ключ)."""
+    Claude API (lane=anthropic): деньги (402, 400 с маркером баланса/лимита трат), 401/403/404 (ключ, доступ, модель), 429, 5xx/529, обрыв и
+    таймаут — ДА; прочие 400/422 — нет. Google напрямую: 401/402/403/429 ВСЕГДА (ключ/биллинг/предоплата/квота), 400 — если в тексте
+    GOOGLE_KEY_BILLING_MARKERS, 5xx/обрыв — да. Остальное: 5xx/429/обрыв/404 — да.
+    НЕ переключаем (у любого поставщика): `prompt is too long` (его лечит обрезка), safety-блок, прочие 400/422 (баг запроса).
+    next_model оставлен в сигнатуре для вызывающих (кошельки разных поставщиков раздельные, правила от следующего звена больше не зависят).
+    Отказ модели `stop_reason="refusal"` — не исключение, его обрабатывает _FallbackRun.advance_refusal."""
     status = getattr(exc, "status_code", None) or 0
-    if is_google_native_error(exc):
-        if is_prompt_too_long(exc) or is_safety_block(exc):
+    if is_prompt_too_long(exc) or is_safety_block(exc):
+        return False
+    if is_claude_api_error(exc):
+        if is_claude_balance(exc) or status in (401, 402, 403, 404):
+            return True
+        if status in (400, 422):
             return False
-        if status in (401, 402, 403, 429):      # раньше проверки баланса ниже: она — про кошелёк пула (инцидент 2026-12-01)
+        return is_retryable(exc)
+    if is_google_native_error(exc):
+        if status in (401, 402, 403, 429):      # раньше проверки баланса: у Google свой кошелёк (инцидент 2026-12-01)
             return True
         if status in (400, 422):
             text = f"{exc} {getattr(exc, 'body', '')}".lower()
             return any(m in text for m in GOOGLE_KEY_BILLING_MARKERS)
-    if is_insufficient_balance(exc):
-        return bool(next_model) and next_model.startswith(NATIVE_MODEL_PREFIX)
-    if is_model_unavailable(exc):
-        return True
     if isinstance(exc, anthropic.BadRequestError) or status in (400, 422):
         return False
     if is_retryable(exc):
         return True
-    if status in (401, 403, 404):
-        if status == 404:
-            return True
-        text = f"{exc} {getattr(exc, 'body', '')}".lower()
-        return any(m in text for m in UPSTREAM_MARKERS)
-    return False
+    return status == 404
 
 
-def fallback_reason(exc: BaseException, google: bool | None = None) -> tuple[str, str]:
+def fallback_reason(exc: BaseException, google: bool | None = None, lane: str | None = None) -> tuple[str, str]:
     """(ключ причины, текст для админа) — почему звено цепочки не ответило. Ключ — для кулдауна алертов по причине:
-    «Google без денег» не должен глушить «пул лежит». google=None — определить по телу ошибки (обрыв/таймаут тела не имеют —
-    тогда вызывающий знает поставщика по id модели и передаёт флаг)."""
+    «Google без денег» не должен глушить «Claude лежит». Поставщика определяет `lane` ("google" | "anthropic"), иначе метка исключения
+    (lane/тело ошибки), иначе флаг `google` (обрыв/таймаут тела не имеют — вызывающий знает поставщика по id модели)."""
     status = getattr(exc, "status_code", None)
     what = status or type(exc).__name__
-    if google is None:
-        google = is_google_native_error(exc)
-    if google:
+    if lane is None:
+        lane = CLAUDE_LANE if is_claude_api_error(exc) else ("google" if (google if google is not None else is_google_native_error(exc)) else None)
+    if lane == CLAUDE_LANE:
+        if getattr(exc, "claude_refusal", False):
+            return "claude_refusal", "Claude API: модель отказалась отвечать (refusal)"
+        if is_claude_balance(exc):
+            return "claude_balance", f"Claude API: кончился баланс или лимит трат в Claude Console (HTTP {status})"
+        if status in (401, 403):
+            return "claude_key", f"Claude API: ключ или доступ (HTTP {status})"
+        if status == 429:
+            return "claude_quota", "Claude API: лимит запросов (HTTP 429)"
+        return "claude_down", f"Claude API не отвечает ({what})"
+    if lane == "google":
         text = f"{exc} {getattr(exc, 'body', '')}".lower()
         if status == 402:
             return "google_balance", "Google: кончилась предоплата AI Studio (HTTP 402)"
@@ -247,11 +257,7 @@ def fallback_reason(exc: BaseException, google: bool | None = None) -> tuple[str
         if status in (401, 403) or (status in (400, 422) and any(m in text for m in GOOGLE_KEY_BILLING_MARKERS)):
             return "google_key", f"Google: ключ или биллинг (HTTP {status})"
         return "google_down", f"Google не отвечает ({what})"
-    if is_insufficient_balance(exc):
-        return "pool_balance", "пул: кончился баланс (402)"
-    if status == 404 or is_model_unavailable(exc) or (status in (401, 403) and not is_retryable(exc)):
-        return "pool_model_off", f"пул выключил модель (HTTP {status})"
-    return "pool_down", f"пул не отвечает ({what})"
+    return "other_down", f"сбой ({what})"
 
 
 def user_message(exc: BaseException, default: str | None = None, clear_hint: str = CLEAR_HINT_DEFAULT) -> str:
@@ -267,6 +273,9 @@ def user_message(exc: BaseException, default: str | None = None, clear_hint: str
         return "Слишком часто. Притормози на минутку — я не резиновая."
     if isinstance(exc, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
         return "Проблема с доступом к сервису. Это чинит Алексей, не ты."
+    if is_insufficient_balance(exc):      # раньше BadRequestError: пустой баланс Claude приходит как 400
+        return ("Деньги на API кончились, я на мели. Алексею уже стукнула — "
+                "скиньтесь ему на токены, что ли, а то чо как эти.")
     if is_prompt_too_long(exc):
         return f"Контекст переполнен — я больше не влезаю в собственную память. {clear_hint}"
     if is_safety_block(exc):
@@ -276,12 +285,9 @@ def user_message(exc: BaseException, default: str | None = None, clear_hint: str
         return "Запрос не прошёл: он API не понравился. Попробуй переформулировать."
     if isinstance(exc, anthropic.NotFoundError):
         # Важно не путать с 529: «модели нет» и «сервис перегружен» требуют разных действий.
-        return "Такой модели нет — пул её не знает."
+        return "Такой модели нет."
     if isinstance(exc, anthropic.APIConnectionError):
         return "Не достучалась до сервиса. Попробуй ещё раз."
-    if is_insufficient_balance(exc):
-        return ("Деньги на API кончились, я на мели. Алексею уже стукнула — "
-                "скиньтесь ему на токены, что ли, а то чо как эти.")
     if isinstance(exc, anthropic.APIStatusError):
         return "Сервис ответил ошибкой. Попробуй позже."
     return default or "Что-то сломалось на моей стороне. Попробуй ещё раз."
@@ -515,16 +521,17 @@ def halve_history(messages: list) -> list | None:
 
 
 def log_api_error(exc: BaseException, *, context_label: str) -> None:
-    """Полный traceback в лог. Для 401/403 — явное указание на ключ, чтобы не искать."""
+    """Полный traceback в лог. Для 401/403 — явное указание на ключ ПОСТАВЩИКА, чтобы не искать."""
     status = getattr(exc, "status_code", None)
     where = f"[{context_label}]" + (f" HTTP {status}" if status else "")
     if isinstance(exc, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
+        key = "CLAUDE_API_KEY" if is_claude_api_error(exc) else "GEMINI_API_KEY"
         logger.error(
-            f"{where} ПРОВЕРЬ ANTHROPIC_API_KEY (ключ невалиден, отозван или нет прав): {exc}",
+            f"{where} ПРОВЕРЬ {key} (ключ невалиден, отозван или нет прав): {exc}",
             exc_info=True,
         )
     elif is_insufficient_balance(exc):
-        what = "ПРЕДОПЛАТУ Google AI Studio (ai.studio/projects)" if is_google_native_error(exc) else "БАЛАНС на прокси"
+        what = "ПРЕДОПЛАТУ Google AI Studio (ai.studio/projects)" if is_google_native_error(exc) else "БАЛАНС Claude Console (platform.claude.com)"
         logger.error(f"{where} ПОПОЛНИ {what} — запросы не проходят: {exc}", exc_info=True)
     else:
         logger.error(f"{where} {type(exc).__name__}: {exc}", exc_info=True)

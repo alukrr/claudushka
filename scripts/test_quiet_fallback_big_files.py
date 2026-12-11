@@ -19,7 +19,7 @@ Path.mkdir = lambda self, *a, **k: None if str(self).replace("\\", "/") == "/app
 import bot  # noqa: E402
 Path.mkdir = _orig_mkdir
 
-LUNA, FLASH_G = bot.MODELS["lite"]["id"], bot.MODELS["flash_g"]["id"]   # LUNA — историческое имя: основная модель служебных вызовов (с 2026-12-11 Lite)
+LUNA, FLASH_G = bot.MODELS["haiku"]["id"], bot.MODELS["lite"]["id"]   # LUNA — историческое имя: основная модель служебных вызовов (Haiku), FLASH_G — её первое звено фолбэка (Lite)
 
 
 def rate_limit():
@@ -33,6 +33,7 @@ def alerts(monkeypatch):
     bot._fallback_until.clear()
     monkeypatch.setattr(bot, "FALLBACK_ENABLED", True)
     monkeypatch.setattr(bot, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(bot, "CLAUDE_API_KEY", "test-key")
     monkeypatch.setattr(bot, "_last_fallback_alert", {})
     sent = []
     monkeypatch.setattr(bot, "notify_admins", lambda text: sent.append(text))

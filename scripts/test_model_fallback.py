@@ -43,20 +43,23 @@ def ok_response(model: str):
                            usage=SimpleNamespace(input_tokens=10, output_tokens=5))
 
 
+def claude_exc(status: int, text: str = "boom"):
+    e = make_exc(status, text)
+    e.lane = api_errors.CLAUDE_LANE
+    return e
+
+
 @pytest.mark.parametrize("exc,expected", [
+    # без метки полосы (обрыв, таймаут, чужое): 5xx/429/404 — да; 400/401/402/403 — нет
     (make_exc(500), True), (make_exc(529), True), (make_exc(503), True), (make_exc(429), True),
     (anthropic.APIConnectionError(request=httpx.Request("POST", "http://x")), True),
     (make_exc(404), True),
-    (make_exc(403, "no available channel for model"), True),
-    (make_exc(401, "upstream subscription expired"), True),
-    (make_exc(401, "invalid x-api-key"), False),
-    (make_exc(403, "forbidden"), False),
-    (make_exc(402, "insufficient balance"), False),
-    (make_exc(400, "prompt is too long: 300000 tokens"), False),
-    (make_exc(400, "bad param"), False),
-    (make_exc(422, "unprocessable"), False),
-    (make_exc(400, "Gemini models are currently unavailable on this service. Retrying will not help; do not retry "
-                   "this request and use another model."), True),     # пул выключил Gemini, 2026-11-19
+    (make_exc(401, "invalid x-api-key"), False), (make_exc(403, "forbidden"), False), (make_exc(402, "insufficient balance"), False),
+    (make_exc(400, "prompt is too long: 300000 tokens"), False), (make_exc(400, "bad param"), False), (make_exc(422, "unprocessable"), False),
+    # Claude API (метка lane): ключ/доступ, баланс, перегрузка — да; запрос — нет
+    (claude_exc(401, "invalid x-api-key"), True), (claude_exc(403, "forbidden"), True), (claude_exc(402, "billing"), True),
+    (claude_exc(400, "Your credit balance is too low to access the Anthropic API."), True),
+    (claude_exc(529, "overloaded"), True), (claude_exc(400, "bad param"), False),
 ])
 def test_should_fallback(exc, expected):
     assert api_errors.should_fallback(exc) is expected
@@ -68,11 +71,11 @@ def test_should_fallback_midstream_error():
     assert api_errors.should_fallback(exc) is True
 
 
-# 2026-12-11 (ТЗ pool-gone): пула нет — модели чата и звенья цепочек только нативные Google.
+# Часть 2 ТЗ pool-gone: полосы — Google (нативная) и Claude API; модели чата и звенья цепочек — оттуда.
 FLASH_G, ARGON_G, NEON_G = (bot.MODELS[k]["id"] for k in ("flash_g", "argon_g", "neon_g"))
 LITE = bot.MODELS["lite"]["id"]
+HAIKU = bot.MODELS["haiku"]["id"]
 SOL = "gpt-6.1-sol"     # «чужой» id: цены старых строк usage_log
-UNAVAILABLE = "Gemini models are currently unavailable on this service. Retrying will not help; use another model."
 
 
 def test_fallback_kwargs_strips_and_copies():
@@ -89,24 +92,26 @@ def test_fallback_kwargs_strips_and_copies():
 
 
 def test_fallback_first_hop():
-    """Первое звено: Argon → Neon_g, Neon_g → Argon, Flash → Neon_g, Lite → Flash. Мёртвых id и пула нет."""
+    """Первое звено: Haiku → Lite, Argon → Neon_g, Neon_g → Argon, Flash → Lite, Lite → Haiku (запас Claude — последним)."""
     first = lambda m: bot.fallback_chain(m)[0]  # noqa: E731
-    assert first(ARGON_G) == NEON_G and first(NEON_G) == ARGON_G and first(FLASH_G) == NEON_G and first(LITE) == FLASH_G
+    assert first(HAIKU) == LITE and first(ARGON_G) == NEON_G and first(NEON_G) == ARGON_G and first(FLASH_G) == LITE and first(LITE) == HAIKU
     assert bot.fallback_chain(SOL) == [] and bot.fallback_chain("gemini-4-carbon") == [] and bot.fallback_chain("gpt-6-luna") == []
-    assert bot.fallback_chain("gemini-3.1-flash-lite") == [] and bot.fallback_chain("claude-haiku-5-5") == []
+    assert bot.fallback_chain("gemini-3.1-flash-lite") == [] and bot.fallback_chain("claude-sonnet-5-5") == []
     for src, chain in bot.FALLBACK_CHAINS.items():              # у всех звеньев есть цена
         assert all(bot.price_meta(m) is not None for m in (src, *chain))
 
 
-def test_no_google_key_chains_are_empty(monkeypatch):
-    """Без GEMINI_API_KEY нативных звеньев нет, а других тоже: цепочка пуста."""
+def test_no_keys_chains_are_empty(monkeypatch):
+    """Без обоих ключей звеньев нет; без ключа Google Haiku остаётся единственным звеном."""
     monkeypatch.setattr(bot, "GEMINI_API_KEY", "")
+    assert bot.fallback_chain(ARGON_G) == [HAIKU] and bot.fallback_chain(HAIKU) == []
+    monkeypatch.setattr(bot, "CLAUDE_API_KEY", "")
     assert all(bot.fallback_chain(m) == [] for m in bot.FALLBACK_CHAINS)
 
 
 def test_lite_to_flash_headroom_is_4000():
     """Переход Lite → Flash (Google): запас на рассуждения заменяется запасом Flash (4000 вместо 1000)."""
-    assert bot._headroom(LITE) == 1000 and bot._headroom(FLASH_G) == 4000
+    assert bot._headroom(LITE) == 1000 and bot._headroom(FLASH_G) == 4000 and bot._headroom(HAIKU) == 4000
     kw = dict(model=LITE, max_tokens=bot.out_tokens(LITE, 100), system="s", messages=[])
     assert kw["max_tokens"] == 1100
     assert bot.kwargs_for_model(kw, FLASH_G)["max_tokens"] == 100 + 4000
@@ -118,6 +123,7 @@ def clean(monkeypatch):
     bot._fallback_until.clear()
     monkeypatch.setattr(bot, "FALLBACK_ENABLED", True)
     monkeypatch.setattr(bot, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(bot, "CLAUDE_API_KEY", "test-key")
     monkeypatch.setattr(bot, "_last_fallback_alert", {})
     monkeypatch.setattr(bot, "_fire", lambda coro: coro.close())
     async def no_sleep(*a, **k):
@@ -130,7 +136,7 @@ def clean(monkeypatch):
 
 
 class FakeMessages:
-    """Модели из `fail` (по умолчанию — все нативные Google) падают с primary_exc (если задан), остальные отвечают."""
+    """Модели из `fail` (по умолчанию — все) падают с primary_exc (если задан), остальные отвечают."""
     def __init__(self, primary_exc=None, fail=None):
         self.calls = []
         self.primary_exc = primary_exc
@@ -138,7 +144,7 @@ class FakeMessages:
 
     def create(self, **kw):
         self.calls.append(kw)
-        failing = kw["model"] in self.fail if self.fail is not None else kw["model"].startswith("google-direct/")
+        failing = kw["model"] in self.fail if self.fail is not None else True
         if failing and self.primary_exc:
             raise self.primary_exc
         return ok_response(kw["model"])
@@ -146,7 +152,8 @@ class FakeMessages:
 
 def use_fake(monkeypatch, primary_exc=None, fail=None):
     fake = FakeMessages(primary_exc, fail)
-    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: fake.create(**kw))   # единственная полоса — тот же фейк
+    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: fake.create(**kw))   # обе полосы — один фейк
+    monkeypatch.setattr(bot, "claude_api_create", lambda retries=0, **kw: fake.create(**kw))
     return fake
 
 
@@ -173,54 +180,57 @@ def test_5xx_falls_back_one_retry_then_next_link(monkeypatch, clean):
 
 
 def test_google_402_goes_to_next_link_without_pause(monkeypatch, clean):
-    """Предоплата AI Studio кончилась (402 Google): следующее звено (тот же кошелёк — в проде повторит то же; в тесте звено отвечает)."""
+    """Предоплата AI Studio кончилась (402 Google): следующее звено без повторов."""
     fake = use_fake(monkeypatch, bot._google_status_error(402, "prepayment credits are depleted", "u"), fail={ARGON_G})
     r = run(dialog(ARGON_G))
     assert api_errors.response_text(r) == "ok" and [c["model"] for c in fake.calls][-1] == NEON_G
 
 
-def test_pool_style_400_model_off_still_switches(monkeypatch, clean):
-    """400 «модель выключена, бери другую» — повод для фолбэка без повтора (api_errors.is_model_unavailable; полезно и для Google)."""
-    fake = use_fake(monkeypatch, make_exc(400, UNAVAILABLE), fail={ARGON_G})
-    r = run(dialog(ARGON_G))
-    assert api_errors.response_text(r) == "ok"
-    assert [c["model"] for c in fake.calls] == [ARGON_G, NEON_G]
-    assert clean == [NEON_G] and bot._fallback_plan(ARGON_G)[0] == NEON_G
+def test_claude_balance_goes_to_google_and_names_wallet(monkeypatch, clean):
+    """Баланс Claude Console кончился (400 «credit balance is too low»): ответ даёт Google; алерт админу называет кошелёк Claude Console."""
+    alerts = []
+    monkeypatch.setattr(bot, "notify_admins", lambda text: alerts.append(text))
+    monkeypatch.setattr(bot, "_fire", lambda x: None)
+    fake = use_fake(monkeypatch, claude_exc(400, "Your credit balance is too low to access the Anthropic API."), fail={HAIKU})
+    r = run(dialog(HAIKU))
+    assert api_errors.response_text(r) == "ok" and [c["model"] for c in fake.calls][-1] == LITE and clean == [LITE]
+    assert [c["model"] for c in fake.calls].count(HAIKU) == 1      # деньги кончились: повторов нет
+    assert len(alerts) == 1 and "Claude Console" in alerts[0] and HAIKU in alerts[0] and LITE in alerts[0]
 
 
 def test_sync_create_next_link(monkeypatch, clean):
-    fake = use_fake(monkeypatch, make_exc(400, UNAVAILABLE), fail={NEON_G})
+    fake = use_fake(monkeypatch, make_exc(529), fail={NEON_G})
     r = bot.sync_create(label="x", model=NEON_G, max_tokens=4030, system="s", messages=[{"role": "user", "content": "x"}])
     assert api_errors.response_text(r) == "ok" and fake.calls[-1]["model"] == ARGON_G and clean == [ARGON_G]
 
 
-@pytest.mark.parametrize("model,target", [(ARGON_G, NEON_G), (NEON_G, ARGON_G), (FLASH_G, NEON_G), (LITE, FLASH_G)])
+@pytest.mark.parametrize("model,target", [(HAIKU, LITE), (ARGON_G, NEON_G), (NEON_G, ARGON_G), (FLASH_G, LITE), (LITE, HAIKU)])
 def test_each_model_goes_to_its_pair(monkeypatch, model, target):
     fake = use_fake(monkeypatch, make_exc(500), fail={model})
     run(dialog(model))
     assert fake.calls[-1]["model"] == target
 
 
-def test_lite_down_answers_via_flash_with_flash_headroom(monkeypatch, clean):
-    fake = use_fake(monkeypatch, make_exc(404), fail={LITE})
-    r = run(bot.call_claude(None, None, label="t", model=LITE, max_tokens=bot.out_tokens(LITE, 50), system="s",
-                            messages=[{"role": "user", "content": "hi"}]))
+def test_haiku_down_answers_via_lite_with_lite_headroom(monkeypatch, clean):
+    fake = use_fake(monkeypatch, claude_exc(404), fail={HAIKU})
+    r = run(bot.call_claude(None, None, label="t", model=HAIKU, max_tokens=bot.out_tokens(HAIKU, 50), system="s",
+                            messages=[{"role": "user", "content": "hi"}], **bot.aux_params(HAIKU)))
     assert api_errors.response_text(r) == "ok"
-    assert fake.calls[-1]["model"] == FLASH_G and fake.calls[-1]["max_tokens"] == 50 + 4000
-    assert clean == [FLASH_G]
-    assert bot._fallback_plan(LITE)[0] == FLASH_G and bot._fallback_plan(ARGON_G)[0] == ARGON_G
+    assert fake.calls[-1]["model"] == LITE and fake.calls[-1]["max_tokens"] == 50 + 1000 and "thinking" not in fake.calls[-1]
+    assert clean == [LITE]
+    assert bot._fallback_plan(HAIKU)[0] == LITE and bot._fallback_plan(ARGON_G)[0] == ARGON_G
 
 
-def test_flash_chain_ends_on_lite(monkeypatch):
-    """Flash и Neon лежат вместе: второе звено цепочки — Lite (Flash → Neon_g → Lite)."""
-    fake = use_fake(monkeypatch, make_exc(500), fail={FLASH_G, NEON_G})
-    r = run(dialog(FLASH_G))
-    assert api_errors.response_text(r) == "ok" and fake.calls[-1]["model"] == LITE
-    fake = use_fake(monkeypatch, make_exc(500), fail={FLASH_G, NEON_G, LITE})   # лежат все три — ошибка последнего звена
+def test_haiku_chain_ends_on_flash(monkeypatch):
+    """Haiku и Lite лежат вместе: второе звено цепочки — Flash (Haiku → Lite → Flash)."""
+    fake = use_fake(monkeypatch, make_exc(500), fail={HAIKU, LITE})
+    r = run(dialog(HAIKU))
+    assert api_errors.response_text(r) == "ok" and fake.calls[-1]["model"] == FLASH_G
+    fake = use_fake(monkeypatch, make_exc(500), fail={HAIKU, LITE, FLASH_G})   # лежат все три — ошибка последнего звена
     bot._fallback_until.clear()
     with pytest.raises(anthropic.APIStatusError):
-        run(dialog(FLASH_G))
-    assert {c["model"] for c in fake.calls} == {FLASH_G, NEON_G, LITE}
+        run(dialog(HAIKU))
+    assert {c["model"] for c in fake.calls} == {HAIKU, LITE, FLASH_G}
 
 
 def test_sticky_window_then_return(monkeypatch):
@@ -243,7 +253,7 @@ def test_sticky_is_per_model(monkeypatch):
 
 
 @pytest.mark.parametrize("exc", [make_exc(400, "prompt is too long: 9"), make_exc(401, "invalid key")])
-def test_no_fallback_for_400_key(monkeypatch, exc):
+def test_no_fallback_for_400_untagged_key(monkeypatch, exc):
     fake = use_fake(monkeypatch, exc, fail={ARGON_G})
     with pytest.raises(anthropic.APIStatusError):
         run(dialog(ARGON_G))
@@ -267,15 +277,14 @@ def test_probe_never_falls_back(monkeypatch):
 
 
 def test_sync_create_fallback(monkeypatch, clean):
-    assert bot.DEFAULT_MODEL_ID == LITE            # служебные вызовы — Lite; её пара — Flash у Google
-    fake = use_fake(monkeypatch, make_exc(500), fail={LITE})
-    r = bot.sync_create(label="x", model=bot.DEFAULT_MODEL_ID, max_tokens=30 + 1000, system="s",
-                        messages=[{"role": "user", "content": "x"}], thinking={"type": "disabled"},
-                        output_config={"effort": "low"})
+    assert bot.DEFAULT_MODEL_ID == HAIKU            # служебные вызовы — Haiku; её первое звено — Lite у Google
+    fake = use_fake(monkeypatch, claude_exc(500), fail={HAIKU})
+    r = bot.sync_create(label="x", model=bot.DEFAULT_MODEL_ID, max_tokens=30 + 4000, system="s",
+                        messages=[{"role": "user", "content": "x"}], **bot.aux_params())
     assert api_errors.response_text(r) == "ok"
-    assert fake.calls[-1]["model"] == FLASH_G and "thinking" not in fake.calls[-1]
-    assert fake.calls[-1]["max_tokens"] == 30 + bot._headroom(FLASH_G) == 4030
-    assert clean == [FLASH_G]
+    assert fake.calls[-1]["model"] == LITE and "thinking" not in fake.calls[-1] and "output_config" not in fake.calls[-1]
+    assert fake.calls[-1]["max_tokens"] == 30 + bot._headroom(LITE) == 1030
+    assert clean == [LITE]
 
 
 def test_prices_present():
@@ -291,7 +300,8 @@ def test_prices_present():
 
 
 def test_dedup_pricing_matches_bot():
-    """dedup_memory.PRICING — ручная копия MODELS из bot.py (общего модуля нет): расхождение цен/запаса — падение. С 2026-12-11 — только нативные."""
+    """dedup_memory.PRICING — ручная копия MODELS из bot.py (общего модуля нет): расхождение цен/запаса — падение. Только нативные Google,
+    лист без наценки (наценку добавляет usage_log бота)."""
     import dedup_memory as dm
     native = [m for m in bot.MODELS.values() if m.get("native")]
     assert set(dm.MODEL_ALIASES.values()) == {m["id"] for m in native}           # дедуп знает ровно нативные модели бота

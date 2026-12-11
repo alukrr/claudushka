@@ -55,6 +55,6 @@ def test_cmd_help_sends_every_part_to_admin(monkeypatch):
 def test_sdk_retry_wait_is_capped_even_if_pool_says_866s():
     opts = SimpleNamespace(get_max_retries=lambda default: 3)
     long_wait = httpx2.Headers({"retry-after": "866"})
-    assert bot.client._calculate_retry_timeout(3, opts, long_wait) == bot.SDK_RETRY_WAIT_CAP
+    assert bot.claude_client._calculate_retry_timeout(3, opts, long_wait) == bot.SDK_RETRY_WAIT_CAP
     short_wait = httpx2.Headers({"retry-after": "2"})
-    assert bot.client._calculate_retry_timeout(3, opts, short_wait) == 2.0      # короткое ожидание пула уважаем
+    assert bot.claude_client._calculate_retry_timeout(3, opts, short_wait) == 2.0      # короткое ожидание пула уважаем

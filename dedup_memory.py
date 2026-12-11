@@ -114,15 +114,15 @@ MODEL_ALIASES = {
 NATIVE_ALIASES = dict(MODEL_ALIASES)   # историческое имя (прежде нативные были отдельным словарём)
 NATIVE_FALLBACK: dict = {}             # собственного фолбэка нет (пары через пул убраны 2026-12-11)
 
-# $/MTok in,out + множители кэша — дубль MODELS из bot.py (прайс Google ×1.10 — GOOGLE_NATIVE_MARKUP), менять синхронно: расхождение ловит
-# scripts/test_model_fallback.py::test_dedup_pricing_matches_bot (общего модуля нет — решение за Алексеем, ТЗ п. 3.2).
+# $/MTok in,out + множители кэша — дубль MODELS из bot.py (ЛИСТ Google, без наценки: наценку +10% добавляет usage_log бота), менять синхронно:
+# расхождение ловит scripts/test_model_fallback.py::test_dedup_pricing_matches_bot (общего модуля нет — решение за Алексеем, ТЗ п. 3.2).
 # Кортеж: (in, out, cache_read_mult, cache_write_5m_mult, cache_write_1h_mult). БЕЗ ступеней price_steps: оценка дедупа приблизительна
 # (Argon у Google дорожает вдвое с 2026-12-01, Flash — с 2027-01-01 — здесь не учтено).
 PRICING = {
-    "google-direct/gemini-3.8-flash": (0.825, 4.125, 0.1, 1.0, 1.0),
-    "google-direct/gemini-4-argon": (2.2, 11.0, 0.05, 1.0, 1.0),
-    "google-direct/gemini-4-neon": (3.3, 16.5, 0.05, 1.0, 1.0),
-    "google-direct/gemini-3.1-flash-lite": (0.275, 1.65, 0.1, 1.0, 1.0),
+    "google-direct/gemini-3.8-flash": (0.75, 3.75, 0.1, 1.0, 1.0),
+    "google-direct/gemini-4-argon": (2.0, 10.0, 0.05, 1.0, 1.0),
+    "google-direct/gemini-4-neon": (3.0, 15.0, 0.05, 1.0, 1.0),
+    "google-direct/gemini-3.1-flash-lite": (0.25, 1.5, 0.1, 1.0, 1.0),
 }
 
 # Gemini думает ВСЕГДА (thinking не выключить) и токены рассуждения идут в вывод. Запас к max_tokens — как thinking_headroom в bot.py

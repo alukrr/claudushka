@@ -420,7 +420,7 @@ def test_usage_logged_with_forget_label_on_chat_of_the_press(env, monkeypatch):
         calls.append(kw)
         return SimpleNamespace(model=kw["model"], content=[SimpleNamespace(type="text", text='{"keep": [1, 2]}')],
                                stop_reason="end_turn", usage=SimpleNamespace(input_tokens=100, output_tokens=10))
-    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: create(**kw))   # единственная полоса — Google (пул закрыт)
+    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: create(**kw))   # /forget в paid — Argon у Google
 
     async def scenario():
         bot.usage_ctx.set((G1, "group", U))   # так ставит gate_update для нажатия кнопки

@@ -1,5 +1,8 @@
 # Рисование
 
+## Часть 2 (2026-12-11)
+Перевод промпта рисования (`draw_translate`) и переписывание отказа — Haiku (служебка). Цены картинок в `/models`, `/imagemodels` — с наценкой +10% (`image_price_text` = лист × `PRICE_MARKUP`; `usage_log` — тоже с наценкой).
+
 ## С 2026-12-11 (пул закрыт, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1)
 - **`IMAGE_PROVIDERS` — только `banana` и `bananapro`** (Gemini напрямую у Google); `gpt`, `flare`, `sunburst` и `IMAGE_PRICES`, `_try_gpt_image`, `_try_pool_image`, backend `"pool"` удалены. Команды `/gptimage /flare /gpt25f /sunburst /gpt25s` — заглушка `cmd_pool_image_gone` (подсказка про `/banana`).
 - **В free картинок нет.** `get_chat_image_provider` → `None`; `FREE_IMAGE_PROVIDER`, `image_quota`, `FREE_IMAGES_*` (дневные лимиты) удалены. `_image_limit_blocked` (имя историческое; зовётся ДО перевода промпта и генерации из `/imagine`, «нарисуй», `_draw_and_send_impl`, ответов на фото/файлы):

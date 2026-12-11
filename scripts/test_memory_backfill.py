@@ -230,7 +230,7 @@ def test_usage_goes_to_admin_private_chat_with_label(env, monkeypatch):
         return SimpleNamespace(model=kw["model"], content=[SimpleNamespace(type="text", text='{"facts": ["Любит чай"], "profile_updates": []}')],
                                stop_reason="end_turn", usage=SimpleNamespace(input_tokens=2000, output_tokens=50, cache_creation_input_tokens=0,
                                                                               cache_read_input_tokens=0))
-    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: create(**kw))   # единственная полоса — Google (пул закрыт 2026-12-11)
+    monkeypatch.setattr(bot, "claude_api_create", lambda retries=0, **kw: create(**kw))   # служебка — Claude Haiku напрямую (Часть 2 pool-gone)
     fill(A, 20)
     sent = []
 
@@ -244,7 +244,8 @@ def test_usage_goes_to_admin_private_chat_with_label(env, monkeypatch):
     finally:
         c.close()
     assert rows == [(ADMIN, "memory_backfill", bot.DEFAULT_MODEL_ID)]            # не на чат пользователя A
-    assert not ({"thinking", "tools", "cache_control", "output_config"} & set(seen[0]))
+    assert not ({"tools", "cache_control", "temperature"} & set(seen[0]))
+    assert seen[0]["thinking"] == {"type": "disabled"} and seen[0]["output_config"] == {"effort": "low"}     # служебка Haiku: без рассуждений
     assert private_facts(A)[0][0] == "Любит чай" and "Расход:" in sent[-1]
 
 
@@ -403,7 +404,7 @@ def _raw_env(monkeypatch, text, stop="end_turn"):
     def create(**kw):
         return SimpleNamespace(model=kw["model"], content=[SimpleNamespace(type="text", text=text)], stop_reason=stop,
                                usage=SimpleNamespace(input_tokens=10, output_tokens=5, cache_creation_input_tokens=0, cache_read_input_tokens=0))
-    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: create(**kw))   # единственная полоса — Google (пул закрыт 2026-12-11)
+    monkeypatch.setattr(bot, "claude_api_create", lambda retries=0, **kw: create(**kw))   # служебка — Claude Haiku напрямую (Часть 2 pool-gone)
 
 
 @pytest.mark.parametrize("text,stop,bad", [

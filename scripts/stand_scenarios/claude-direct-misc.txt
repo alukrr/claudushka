@@ -1,0 +1,18 @@
+# Часть 2 ТЗ pool-gone — служебные роли: ручной /review (Argon у Google), /forget (выбор «сувениров» — Argon у Google в paid; в free — Haiku),
+# автодедуп в режиме estimate (Flash у Google, без списаний). Затрагивает память ТЕСТЕРА b в личке стенда (/forget стирает её — стенд, не прод).
+# Нужно: у b в личке есть факты памяти; тестер a — админ бота. Тратит копейки.
+to bot
+timeout 150
+b: /forget
+expect: .{20,}
+expect_not: Traceback|Exception
+b click: Да
+expect: .{10,}
+expect_not: Traceback|Exception
+a: /dedup_auto estimate
+expect: .{10,}
+expect_not: Traceback|Exception
+to group
+a: /review
+expect: .{20,}
+expect_not: Traceback|Exception|не отвечает
