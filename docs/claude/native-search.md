@@ -1,4 +1,9 @@
 > **НЕ ДЕЙСТВУЕТ с 2026-10-28 (v2.0.0).** Нативный `web_search` Anthropic удалён вместе с моделями Claude: `call_dialog_native`,
+
+## С 2026-12-11 (пул закрыт, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1)
+Поиск GPT через пул (`_gpt_web_search`, `SEARCH_GPT_*` кроме лимитов выжимки, `GPT_SEARCH_PRICE`, `SEARCH_PROVIDER_FREE=gpt`) **удалён**. `SEARCH_MODES = ("auto", "haiku", "tavily")`; `SEARCH_CHAIN = {"haiku": ("haiku",)}` → при пустом результате Tavily (вызывающий);
+`search_provider_for`: free → Tavily (`SEARCH_PROVIDER_FREE` не настраивается); paid: `tavily` → Tavily, `auto`/`haiku` → Haiku, а без `CLAUDE_API_KEY` → Tavily. Миграция `pool_gone`: `chat_search_mode` `gpt` → `auto`. `/searchmode gpt` — «неизвестный режим».
+Всё про GPT-поиск и цепочку haiku → gpt → Tavily ниже — **история до 2026-12-11**. Поиск Claude Haiku 5.5 (Claude API напрямую, не пул) работает как раньше.
 > `native_answer`, `NATIVE_SEARCH*`, `pause_turn`, режим `claude` в `/searchmode`, `_native_search_on` — в коде нет.
 > Действуют раздел «Поиск Claude Haiku 5.5 (провайдер `haiku`)» ниже и раздел «Провайдеры поиска» (`gpt` / `tavily`): `search_provider_for` →
 > `auto` = `haiku` (есть `CLAUDE_API_KEY`) или `gpt`; free — `SEARCH_PROVIDER_FREE`; `chat_search_mode = 'claude'` мигрирован в `auto`. Реакция 👀 ставится в

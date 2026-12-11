@@ -169,7 +169,7 @@ def real(tmp_path, monkeypatch):
         return SimpleNamespace(model=kw["model"], content=[SimpleNamespace(type="text", text=e.reply)], stop_reason="end_turn",
                                usage=SimpleNamespace(input_tokens=1000, output_tokens=100, cache_creation_input_tokens=0,
                                                      cache_read_input_tokens=0))
-    monkeypatch.setattr(bot, "client", SimpleNamespace(messages=SimpleNamespace(create=create)))
+    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: create(**kw))   # единственная полоса — Google (пул закрыт 2026-12-11)
     return e
 
 

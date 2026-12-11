@@ -1,4 +1,4 @@
-"""Юнит-тесты фолбэка между провайдерами пула (ТЗ no-anthropic и lite-gone, docs/claude/model-fallback.md).
+"""Юнит-тесты фолбэка (ТЗ no-anthropic, lite-gone, pool-gone; docs/claude/model-fallback.md). С 2026-12-11 — только нативная полоса Google.
 
 Без сети: клиент подменён. Запуск из корня репозитория:
     TELEGRAM_BOT_TOKEN=x ANTHROPIC_API_KEY=x python -m pytest scripts/test_model_fallback.py -q
@@ -68,60 +68,47 @@ def test_should_fallback_midstream_error():
     assert api_errors.should_fallback(exc) is True
 
 
-# 2026-12-02 (issue #32): Flash и Argon пула убраны; пул-модели чата — Carbon (дефолт) и Neon, служебная — Hydrogen.
-LUNA, CARBON, NEON = (bot.MODELS[k]["id"] for k in ("luna", "carbon", "neon"))
-HYDROGEN = bot.SERVICE_MODELS["hydrogen"]["id"]
+# 2026-12-11 (ТЗ pool-gone): пула нет — модели чата и звенья цепочек только нативные Google.
 FLASH_G, ARGON_G, NEON_G = (bot.MODELS[k]["id"] for k in ("flash_g", "argon_g", "neon_g"))
-TERRA, SOL = "gpt-6.1-terra", "gpt-6.1-sol"
+LITE = bot.MODELS["lite"]["id"]
+SOL = "gpt-6.1-sol"     # «чужой» id: цены старых строк usage_log
 UNAVAILABLE = "Gemini models are currently unavailable on this service. Retrying will not help; use another model."
 
 
 def test_fallback_kwargs_strips_and_copies():
     system = [{"type": "text", "text": "s", "cache_control": {"type": "ephemeral"}}]
     messages = [{"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}]}]
-    kw = dict(model=NEON, system=system, messages=messages, max_tokens=100 + bot._headroom(NEON),
+    kw = dict(model=ARGON_G, system=system, messages=messages, max_tokens=100 + bot._headroom(ARGON_G),
               thinking={"type": "adaptive"}, output_config={"effort": "low"}, tools=[{"type": "web_search"}])
-    out = bot.kwargs_for_model(kw, TERRA)
-    assert out["model"] == TERRA
-    assert out["max_tokens"] == 100 + bot._headroom(TERRA)       # запас Gemini заменён запасом GPT (Neon 2000 → Terra 2000)
+    out = bot.kwargs_for_model(kw, LITE)
+    assert out["model"] == LITE
+    assert out["max_tokens"] == 100 + bot._headroom(LITE)       # запас Argon (4000) заменён запасом Lite (1000)
     assert not {"thinking", "output_config", "tools"} & out.keys()
     assert "cache_control" not in str(out["system"]) + str(out["messages"])
     assert "cache_control" in str(system) and "cache_control" in str(messages) and "thinking" in kw  # оригиналы целы
 
 
 def test_fallback_first_hop():
-    """Первое звено: Luna → Flash у Google; Neon ↔ Neon у Google; Carbon → Neon ТОГО ЖЕ пула (у Google Carbon в боте нет);
-    Hydrogen → Neon пула; нативные → Neon пула (Flash и Argon пул убрал 2026-12-01). GPT — только вторым."""
+    """Первое звено: Argon → Neon_g, Neon_g → Argon, Flash → Neon_g, Lite → Flash. Мёртвых id и пула нет."""
     first = lambda m: bot.fallback_chain(m)[0]  # noqa: E731
-    assert first(LUNA) == FLASH_G
-    assert first(NEON) == NEON_G and first(NEON_G) == NEON
-    assert first(CARBON) == NEON and first(HYDROGEN) == NEON
-    assert first(FLASH_G) == NEON and first(ARGON_G) == NEON
-    assert bot.fallback_chain(TERRA) == [] and bot.fallback_chain(SOL) == []
-    assert bot.fallback_chain("gemini-3.1-flash-lite") == []   # убрана пулом 2026-11-14
-    assert bot.fallback_chain("gemini-3.8-flash") == [] and bot.fallback_chain("gemini-4-argon") == []   # убраны пулом 2026-12-01
-    assert bot.fallback_chain("claude-haiku-5-5") == []
+    assert first(ARGON_G) == NEON_G and first(NEON_G) == ARGON_G and first(FLASH_G) == NEON_G and first(LITE) == FLASH_G
+    assert bot.fallback_chain(SOL) == [] and bot.fallback_chain("gemini-4-carbon") == [] and bot.fallback_chain("gpt-6-luna") == []
+    assert bot.fallback_chain("gemini-3.1-flash-lite") == [] and bot.fallback_chain("claude-haiku-5-5") == []
     for src, chain in bot.FALLBACK_CHAINS.items():              # у всех звеньев есть цена
         assert all(bot.price_meta(m) is not None for m in (src, *chain))
 
 
-def test_no_google_key_chains_skip_native(monkeypatch):
-    """Без GEMINI_API_KEY нативные звенья выкинуты: Luna → Hydrogen пула, Neon → Sol, Carbon → Neon → Sol."""
+def test_no_google_key_chains_are_empty(monkeypatch):
+    """Без GEMINI_API_KEY нативных звеньев нет, а других тоже: цепочка пуста."""
     monkeypatch.setattr(bot, "GEMINI_API_KEY", "")
-    assert bot.fallback_chain(LUNA) == [HYDROGEN]
-    assert bot.fallback_chain(CARBON) == [NEON, SOL] and bot.fallback_chain(NEON) == [SOL]
-    assert bot.fallback_chain(ARGON_G) == [NEON, SOL]              # нативная → пул: ключ не нужен для звеньев пула
-    assert bot.fallback_chain(NEON_G) == [NEON, SOL]
-    for chain in bot.FALLBACK_CHAINS.values():
-        assert all(bot.price_meta(m) is not None for m in chain)
+    assert all(bot.fallback_chain(m) == [] for m in bot.FALLBACK_CHAINS)
 
 
-def test_luna_to_flash_headroom_is_4000():
-    """Переход Luna → Flash (Google): запас на рассуждения заменяется запасом Flash (4000 вместо 2000)."""
-    assert bot._headroom(LUNA) == 2000 and bot._headroom(FLASH_G) == 4000       # Google без thinking — запас 4000
-    assert bot._headroom(CARBON) == bot._headroom(HYDROGEN) == bot._headroom(NEON) == 2000   # пул с thinking (#34) — 2000
-    kw = dict(model=LUNA, max_tokens=bot.out_tokens(LUNA, 100), system="s", messages=[])
-    assert kw["max_tokens"] == 2100
+def test_lite_to_flash_headroom_is_4000():
+    """Переход Lite → Flash (Google): запас на рассуждения заменяется запасом Flash (4000 вместо 1000)."""
+    assert bot._headroom(LITE) == 1000 and bot._headroom(FLASH_G) == 4000
+    kw = dict(model=LITE, max_tokens=bot.out_tokens(LITE, 100), system="s", messages=[])
+    assert kw["max_tokens"] == 1100
     assert bot.kwargs_for_model(kw, FLASH_G)["max_tokens"] == 100 + 4000
     assert bot.kwargs_for_model(kw, FLASH_G)["model"] == FLASH_G
 
@@ -143,7 +130,7 @@ def clean(monkeypatch):
 
 
 class FakeMessages:
-    """Модели из `fail` (по умолчанию — все Gemini пула) падают с primary_exc (если задан), остальные отвечают."""
+    """Модели из `fail` (по умолчанию — все нативные Google) падают с primary_exc (если задан), остальные отвечают."""
     def __init__(self, primary_exc=None, fail=None):
         self.calls = []
         self.primary_exc = primary_exc
@@ -151,7 +138,7 @@ class FakeMessages:
 
     def create(self, **kw):
         self.calls.append(kw)
-        failing = kw["model"] in self.fail if self.fail is not None else kw["model"].startswith("gemini")
+        failing = kw["model"] in self.fail if self.fail is not None else kw["model"].startswith("google-direct/")
         if failing and self.primary_exc:
             raise self.primary_exc
         return ok_response(kw["model"])
@@ -159,10 +146,7 @@ class FakeMessages:
 
 def use_fake(monkeypatch, primary_exc=None, fail=None):
     fake = FakeMessages(primary_exc, fail)
-    c = SimpleNamespace(messages=fake)
-    monkeypatch.setattr(bot, "client", c)
-    monkeypatch.setattr(bot, "client_noretry", c)
-    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: fake.create(**kw))   # нативная полоса — тот же фейк
+    monkeypatch.setattr(bot, "google_native_create", lambda retries=0, **kw: fake.create(**kw))   # единственная полоса — тот же фейк
     return fake
 
 
@@ -177,111 +161,115 @@ def dialog(model, **extra):
 
 def test_normal_path_no_fallback(monkeypatch, clean):
     fake = use_fake(monkeypatch)
-    run(dialog(NEON))
-    assert [c["model"] for c in fake.calls] == [NEON] and clean == [NEON]
+    run(dialog(ARGON_G))
+    assert [c["model"] for c in fake.calls] == [ARGON_G] and clean == [ARGON_G]
 
 
-def test_5xx_falls_back_one_retry_then_google(monkeypatch, clean):
-    fake = use_fake(monkeypatch, make_exc(529))
-    run(dialog(NEON))
-    assert [c["model"] for c in fake.calls] == [NEON] * 2 + [NEON_G]
+def test_5xx_falls_back_one_retry_then_next_link(monkeypatch, clean):
+    fake = use_fake(monkeypatch, make_exc(529), fail={ARGON_G})
+    run(dialog(ARGON_G))
+    assert [c["model"] for c in fake.calls] == [ARGON_G] * 2 + [NEON_G]
     assert clean == [NEON_G]                       # учёт по фактической модели
 
 
-@pytest.mark.parametrize("model,target", [(NEON, NEON_G), (CARBON, NEON)])
-def test_pool_gemini_off_400_goes_to_next_link_without_retry(monkeypatch, clean, model, target):
-    """2026-11-19: пул отвечает 400 «Gemini currently unavailable» — без повтора сразу следующее звено (Neon у Google; у Carbon —
-    Neon пула), окно липнет."""
-    fake = use_fake(monkeypatch, make_exc(400, UNAVAILABLE), fail={model})
-    r = run(dialog(model))
+def test_google_402_goes_to_next_link_without_pause(monkeypatch, clean):
+    """Предоплата AI Studio кончилась (402 Google): следующее звено (тот же кошелёк — в проде повторит то же; в тесте звено отвечает)."""
+    fake = use_fake(monkeypatch, bot._google_status_error(402, "prepayment credits are depleted", "u"), fail={ARGON_G})
+    r = run(dialog(ARGON_G))
+    assert api_errors.response_text(r) == "ok" and [c["model"] for c in fake.calls][-1] == NEON_G
+
+
+def test_pool_style_400_model_off_still_switches(monkeypatch, clean):
+    """400 «модель выключена, бери другую» — повод для фолбэка без повтора (api_errors.is_model_unavailable; полезно и для Google)."""
+    fake = use_fake(monkeypatch, make_exc(400, UNAVAILABLE), fail={ARGON_G})
+    r = run(dialog(ARGON_G))
     assert api_errors.response_text(r) == "ok"
-    assert [c["model"] for c in fake.calls] == [model, target]
-    assert clean == [target] and bot._fallback_plan(model)[0] == target
+    assert [c["model"] for c in fake.calls] == [ARGON_G, NEON_G]
+    assert clean == [NEON_G] and bot._fallback_plan(ARGON_G)[0] == NEON_G
 
 
-def test_pool_gemini_off_400_sync_create(monkeypatch, clean):
-    fake = use_fake(monkeypatch, make_exc(400, UNAVAILABLE), fail={NEON})
-    r = bot.sync_create(label="x", model=NEON, max_tokens=4030, system="s", messages=[{"role": "user", "content": "x"}])
-    assert api_errors.response_text(r) == "ok" and fake.calls[-1]["model"] == NEON_G and clean == [NEON_G]
+def test_sync_create_next_link(monkeypatch, clean):
+    fake = use_fake(monkeypatch, make_exc(400, UNAVAILABLE), fail={NEON_G})
+    r = bot.sync_create(label="x", model=NEON_G, max_tokens=4030, system="s", messages=[{"role": "user", "content": "x"}])
+    assert api_errors.response_text(r) == "ok" and fake.calls[-1]["model"] == ARGON_G and clean == [ARGON_G]
 
 
-@pytest.mark.parametrize("model,target", [(LUNA, FLASH_G), (NEON, NEON_G), (CARBON, NEON), (HYDROGEN, NEON),
-                                          (NEON_G, NEON), (FLASH_G, NEON), (ARGON_G, NEON)])
+@pytest.mark.parametrize("model,target", [(ARGON_G, NEON_G), (NEON_G, ARGON_G), (FLASH_G, NEON_G), (LITE, FLASH_G)])
 def test_each_model_goes_to_its_pair(monkeypatch, model, target):
     fake = use_fake(monkeypatch, make_exc(500), fail={model})
     run(dialog(model))
     assert fake.calls[-1]["model"] == target
 
 
-def test_luna_down_answers_via_flash_with_flash_headroom(monkeypatch, clean):
-    fake = use_fake(monkeypatch, make_exc(404), fail={LUNA})
-    r = run(bot.call_claude(None, None, label="t", model=LUNA, max_tokens=bot.out_tokens(LUNA, 50), system="s",
+def test_lite_down_answers_via_flash_with_flash_headroom(monkeypatch, clean):
+    fake = use_fake(monkeypatch, make_exc(404), fail={LITE})
+    r = run(bot.call_claude(None, None, label="t", model=LITE, max_tokens=bot.out_tokens(LITE, 50), system="s",
                             messages=[{"role": "user", "content": "hi"}]))
     assert api_errors.response_text(r) == "ok"
     assert fake.calls[-1]["model"] == FLASH_G and fake.calls[-1]["max_tokens"] == 50 + 4000
     assert clean == [FLASH_G]
-    assert bot._fallback_plan(LUNA)[0] == FLASH_G and bot._fallback_plan(NEON)[0] == NEON
+    assert bot._fallback_plan(LITE)[0] == FLASH_G and bot._fallback_plan(ARGON_G)[0] == ARGON_G
 
 
-def test_luna_chain_ends_on_hydrogen_pool(monkeypatch):
-    """Luna и Flash у Google лежат вместе: второе звено цепочки — Hydrogen пула (Luna → Flash_g → Hydrogen), GPT там нет."""
-    fake = use_fake(monkeypatch, make_exc(500), fail={LUNA, FLASH_G})
-    r = run(dialog(LUNA))
-    assert api_errors.response_text(r) == "ok" and fake.calls[-1]["model"] == HYDROGEN
-    fake = use_fake(monkeypatch, make_exc(500), fail={LUNA, FLASH_G, HYDROGEN})   # лежат все три — ошибка последнего звена
+def test_flash_chain_ends_on_lite(monkeypatch):
+    """Flash и Neon лежат вместе: второе звено цепочки — Lite (Flash → Neon_g → Lite)."""
+    fake = use_fake(monkeypatch, make_exc(500), fail={FLASH_G, NEON_G})
+    r = run(dialog(FLASH_G))
+    assert api_errors.response_text(r) == "ok" and fake.calls[-1]["model"] == LITE
+    fake = use_fake(monkeypatch, make_exc(500), fail={FLASH_G, NEON_G, LITE})   # лежат все три — ошибка последнего звена
     bot._fallback_until.clear()
     with pytest.raises(anthropic.APIStatusError):
-        run(dialog(LUNA))
-    assert {c["model"] for c in fake.calls} == {LUNA, FLASH_G, HYDROGEN}
+        run(dialog(FLASH_G))
+    assert {c["model"] for c in fake.calls} == {FLASH_G, NEON_G, LITE}
 
 
 def test_sticky_window_then_return(monkeypatch):
-    fake = use_fake(monkeypatch, make_exc(529))
-    run(dialog(NEON))
+    fake = use_fake(monkeypatch, make_exc(529), fail={ARGON_G})
+    run(dialog(ARGON_G))
     fake.calls.clear()
-    run(dialog(NEON))                               # окно открыто: основную модель не трогаем вообще
+    run(dialog(ARGON_G))                               # окно открыто: основную модель не трогаем вообще
     assert [c["model"] for c in fake.calls] == [NEON_G]
-    bot._fallback_until[NEON] = time.monotonic() - 1   # окно истекло
+    bot._fallback_until[ARGON_G] = time.monotonic() - 1   # окно истекло
     fake.calls.clear()
     fake.primary_exc = None
-    run(dialog(NEON))
-    assert [c["model"] for c in fake.calls] == [NEON]
+    run(dialog(ARGON_G))
+    assert [c["model"] for c in fake.calls] == [ARGON_G]
 
 
 def test_sticky_is_per_model(monkeypatch):
-    use_fake(monkeypatch, make_exc(529))
-    run(dialog(NEON))
-    assert bot._fallback_plan(CARBON)[0] == CARBON
+    use_fake(monkeypatch, make_exc(529), fail={ARGON_G})
+    run(dialog(ARGON_G))
+    assert bot._fallback_plan(FLASH_G)[0] == FLASH_G
 
 
 @pytest.mark.parametrize("exc", [make_exc(400, "prompt is too long: 9"), make_exc(401, "invalid key")])
 def test_no_fallback_for_400_key(monkeypatch, exc):
-    fake = use_fake(monkeypatch, exc)
+    fake = use_fake(monkeypatch, exc, fail={ARGON_G})
     with pytest.raises(anthropic.APIStatusError):
-        run(dialog(NEON))
-    assert all(c["model"] == NEON for c in fake.calls)
+        run(dialog(ARGON_G))
+    assert all(c["model"] == ARGON_G for c in fake.calls)
     assert not bot._fallback_until
 
 
 def test_disabled(monkeypatch):
     monkeypatch.setattr(bot, "FALLBACK_ENABLED", False)
-    fake = use_fake(monkeypatch, make_exc(529))
+    fake = use_fake(monkeypatch, make_exc(529), fail={ARGON_G})
     with pytest.raises(anthropic.APIStatusError):
-        run(dialog(NEON))
+        run(dialog(ARGON_G))
     assert len(fake.calls) == len(api_errors.RETRY_DELAYS) + 1     # старая лестница ретраев
 
 
 def test_probe_never_falls_back(monkeypatch):
-    fake = use_fake(monkeypatch, make_exc(404))
+    fake = use_fake(monkeypatch, make_exc(404), fail={ARGON_G})
     with pytest.raises(anthropic.NotFoundError):
-        run(bot._probe_model(None, 1, NEON))
-    assert all(c["model"] == NEON for c in fake.calls)
+        run(bot._probe_model(None, 1, ARGON_G))
+    assert all(c["model"] == ARGON_G for c in fake.calls)
 
 
 def test_sync_create_fallback(monkeypatch, clean):
-    assert bot.DEFAULT_MODEL_ID == LUNA            # служебные вызовы — Luna; её пара — Flash у Google
-    fake = use_fake(monkeypatch, make_exc(500), fail={LUNA})
-    r = bot.sync_create(label="x", model=bot.DEFAULT_MODEL_ID, max_tokens=30 + 2000, system="s",
+    assert bot.DEFAULT_MODEL_ID == LITE            # служебные вызовы — Lite; её пара — Flash у Google
+    fake = use_fake(monkeypatch, make_exc(500), fail={LITE})
+    r = bot.sync_create(label="x", model=bot.DEFAULT_MODEL_ID, max_tokens=30 + 1000, system="s",
                         messages=[{"role": "user", "content": "x"}], thinking={"type": "disabled"},
                         output_config={"effort": "low"})
     assert api_errors.response_text(r) == "ok"
@@ -293,37 +281,23 @@ def test_sync_create_fallback(monkeypatch, clean):
 def test_prices_present():
     for m in list(bot.FALLBACK_CHAINS) + [x for chain in bot.FALLBACK_CHAINS.values() for x in chain]:
         assert bot.price_meta(m) is not None
-    assert bot._billed_model(TERRA, SimpleNamespace(model=TERRA)) == TERRA
-    # старые Claude-строки usage_log по-прежнему имеют подпись
-    assert bot.price_meta("claude-haiku-5-5")["label"] == "Haiku 5.5"
-    assert bot.price_meta("claude-fable-5-1")["label"] == "Fable 5.1"
+    assert bot._billed_model(SOL, SimpleNamespace(model=SOL)) == SOL
+    # старые строки usage_log (пул, Claude) по-прежнему имеют подпись и цену
+    for old, label in (("claude-haiku-5-5", "Haiku 5.5"), ("claude-fable-5-1", "Fable 5.1"), ("gemini-4-carbon", "Gemini 4 Carbon"),
+                       ("gemini-4-neon", "Gemini 4 Neon"), ("gemini-4-hydrogen", "Gemini 4 Hydrogen"), ("gpt-6-luna", "GPT-6 Luna")):
+        assert bot.price_meta(old)["label"] == label, old
+    assert bot.calc_llm_cost("gpt-6-luna", 1_000_000, 0) == pytest.approx(0.10)
+    assert bot.calc_llm_cost("gemini-4-carbon", 1_000_000, 1_000_000) == pytest.approx(24.0)
 
 
 def test_dedup_pricing_matches_bot():
-    """dedup_memory.PRICING — ручная копия MODELS из bot.py (общего модуля нет): расхождение цен/запаса — падение."""
+    """dedup_memory.PRICING — ручная копия MODELS из bot.py (общего модуля нет): расхождение цен/запаса — падение. С 2026-12-11 — только нативные."""
     import dedup_memory as dm
-    pool_models = [m for m in bot.MODELS.values() if not m.get("native")] + list(bot.SERVICE_MODELS.values())   # MODEL_ALIASES (и TUI) — только пул
-    assert set(dm.MODEL_ALIASES.values()) == {m["id"] for m in pool_models}
-    # Нативные — NATIVE_ALIASES / NATIVE_FALLBACK (фолбэк дедупа на ту же модель у Google), цена — базовая из MODELS
-    native = [bot.MODELS[k] for k in dm.NATIVE_ALIASES]
-    assert set(dm.NATIVE_ALIASES.values()) == {m["id"] for m in native}
-    assert set(dm.NATIVE_FALLBACK.values()) <= set(dm.NATIVE_ALIASES.values())   # фолбэк дедупа — только Neon (flash_g/argon_g: пары в пуле нет)
-    for pool_id, nat_id in dm.NATIVE_FALLBACK.items():
-        assert bot.FALLBACK_CHAINS[pool_id][0] == nat_id                  # то же первое звено, что у бота
-    for m in pool_models + native:
+    native = [m for m in bot.MODELS.values() if m.get("native")]
+    assert set(dm.MODEL_ALIASES.values()) == {m["id"] for m in native}           # дедуп знает ровно нативные модели бота
+    assert set(dm.MODEL_ALIASES) == set(k for k, m in bot.MODELS.items() if m.get("native"))   # и под теми же короткими именами
+    assert dm.NATIVE_FALLBACK == {}                                               # собственного фолбэка нет
+    for m in native:
         assert dm.PRICING[m["id"]] == pytest.approx((m["in"], m["out"], m["cache_read_mult"], m["cache_write_5m_mult"],
                                                      m["cache_write_1h_mult"])), m["id"]
-        if m["id"] == HYDROGEN:      # дедуп: запас больше (группа ~100 фактов — 9–12k токенов выхода с рассуждениями, замер #31)
-            assert dm.THINKING_HEADROOM[m["id"]] >= m["thinking_headroom"]
-        else:
-            assert dm.THINKING_HEADROOM[m["id"]] == m["thinking_headroom"]
-
-
-def test_catalog_ids_strips_any_provider_prefix():
-    payload = {"data": [{"id": "openai/gpt-6.1-terra"}, {"id": "google/gemini-3.8-flash"},
-                        {"id": "gemini-4-hydrogen"}, {"id": "google/gemini-4-neon"}, {"id": "openai/gpt-6-luna"},
-                        {"id": "openai/gpt-6.1-sol"}]}
-    ids = bot.catalog_ids(payload)
-    assert ids == {"gpt-6.1-terra", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-neon", "gpt-6-luna", "gpt-6.1-sol"}
-    assert {m for c in bot.FALLBACK_CHAINS.values() for m in c if not bot.is_native_model(m)} <= ids
-    assert bot.catalog_ids({}) == set()
+        assert dm.THINKING_HEADROOM[m["id"]] >= m["thinking_headroom"]            # дедуп: запас больше или равен (большие группы)

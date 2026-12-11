@@ -1,4 +1,8 @@
 > **С 2026-11-14 (v2.16.0)**: free-режим — только GPT-6 Luna (`gpt-6-luna`, $0.10/$0.50; выбора нет, `chat_free_model` не используется); до 2026-11-14 это была Gemini 3.1 Flash-Lite, убранная пулом. Старые строки `usage_log` с `gemini-3.1-flash-lite` подписаны через `LEGACY_PRICES`, не пересчитываются; голос: с 2026-12-02 `label=voice` — `gemini-3.1-flash-lite` у Google, запасной `label=voice_fallback` — `gemini-4-hydrogen` пула (до того наоборот: `voice` — `gemini-3.8-flash` пула);
+
+## С 2026-12-11 (пул закрыт, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1)
+Free: одна модель — Flash-Lite у Google, **картинок нет вообще** (дневные лимиты `FREE_IMAGES_*` и `image_quota` удалены; строка «картинок сегодня» из `/cost` убрана), поиск — Tavily. Лимиты непроверенных на сообщения и поиск — без изменений. `PRICE_MARKUP` пока `1.0` (наценка +10% на всё — Часть 2).
+`TIER_FREE_MSG`: «перешла в бесплатный режим: Gemini Flash-Lite, без картинок».
 > подтверждение `/fable` удалено, «дорогих» (`restricted`) моделей сейчас нет; нативный поиск Anthropic (`native_search`) не
 > считается — остался `gpt_search` (токены) и `kind=search/gpt` (цена вызова пока 0.0). Голос пишется в `usage_log` с
 > `label="voice"` (`_record_gemini_usage`). Старые Claude-строки `usage_log` читаются по `LEGACY_PRICES`. Текст ниже про Haiku/

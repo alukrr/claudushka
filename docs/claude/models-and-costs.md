@@ -1,5 +1,21 @@
 # Модели per-chat (реестр MODELS: Gemini Carbon/Neon и GPT-6 Luna + нативные Google; с 2026-12-02 Carbon — дефолт paid, Flash/Argon пула убраны, v2.30.0)
 
+## ПУЛ ЗАКРЫТ 2026-12-11 — актуальный реестр (v2.32.0, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1)
+Пул router.apitoken.sale прекратил работу (деньги вернули); Gemini пула мёртв (429), GPT пула отключится в любой момент. Всё ниже про Carbon/Neon/Luna/Hydrogen, GPT и пул — **история до 2026-12-11**; действует это:
+- **`MODELS` (выбираются в чате) — только нативная полоса Google:** `argon_g` (`google-direct/gemini-4-argon`, **дефолт paid**, `PAID_DEFAULT_MODEL_KEY`), `neon_g`, `flash_g`, `lite` (`google-direct/gemini-3.1-flash-lite`: **дефолт free и ВСЕХ служебных вызовов**,
+  `DEFAULT_MODEL_KEY = "lite"`, `FREE_MODEL_KEYS = ("lite",)`, запас рассуждений `thinking_headroom` 1000). Цены — прайс Google ×1.10 (`_gprice`), ступени `price_steps` (Argon с 2026-12-01, Flash с 2027-01-01) через `effective_price`.
+- **`SERVICE_MODELS` пуст** (Hydrogen убран); код на него не падает (`_MODELS_BY_ID`, `thinking_budget` читают как есть — `thinking_budget` теперь всегда 0, поле осталось только в мёртвом коде).
+- **`LEGACY_PRICES`** — подписи и цены старых строк `usage_log`: `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gpt-6-luna`, `gpt-6.1-terra/sol`, Flash/Argon пула, Flash-Lite пула, Claude. Эти id модель чата не принимает (`get_chat_model` → дефолт).
+- **`_messages_create`** — единственное место вызова: нативный id → `google_native_create`; любой другой → `logger.error("MODEL LANE MISSING …")` + `RuntimeError` (тихого запроса в пул нет). `client`/`client_noretry` — только носитель маркера «без ретраев», фабрика исключений SDK (`_google_status_error`) и потолок `Retry-After`;
+  созданы с явным `base_url=https://api.anthropic.com` и ключом-заглушкой — ни `ANTHROPIC_API_KEY`, ни `ANTHROPIC_BASE_URL` в них не попадают. `ANTHROPIC_API_KEY` необязателен (`os.environ.get`), бот стартует и с ним, и без него.
+- **Команды:** `/argon_g /neon_g /flash_g /lite` — модели; `/argon /flash /neon` — выбирают `argon_g /flash_g /neon_g` с пояснением (`GONE_POOL_NOTE`); `/carbon` `/luna` — заглушка `cmd_pool_model_gone`; `/haiku /sonnet /opus /fable` — заглушка `cmd_claude_gone`.
+- **Миграция `pool_gone`** (`db._mig_pool_gone`, строго ПОСЛЕ `flash_argon_gone`; id заморожены; счётчики в лог): `chat_models` `gemini-4-carbon` → `google-direct/gemini-4-argon`, `gemini-4-neon` → `google-direct/gemini-4-neon`, `gpt-6-luna` → `google-direct/gemini-3.1-flash-lite`, `gemini-4-hydrogen` → argon;
+  `chat_image_provider` `gpt/flare/sunburst` удалены (чат получит дефолт платного режима `banana`); `chat_search_mode` `gpt` → `auto`. SQL-дефолт `chat_models.model` — `google-direct/gemini-3.1-flash-lite`.
+- **Служебные исключения:** дневной обзор — `argon_g` (`DAILY_REVIEW_MODEL_ID`); `/forget` в paid — `argon_g` (`FORGET_PICK_MODEL_ID`, было Neon пула); автодедуп — `flash_g` (`DEDUP_AUTO_MODEL_ID`, было Hydrogen; на Flash он работал до #32, Luna и Haiku слияние фактов делают хуже — без замера не менять);
+  free — `DEFAULT_MODEL_ID`. Голос — Flash-Lite у Google напрямую (`docs/claude/media.md`).
+- **Не сделано (Часть 2, `feat/claude-direct`):** полоса Claude API (Haiku 5.5 как модель free и служебки), наценка +10% на всё (сейчас `PRICE_MARKUP = 1.0`; нативные Google уже ×1.10 — при включении наценки снять `_gprice`, иначе выйдет ×1.21), межпровайдерный фолбэк, чистка мёртвого кода пула
+  (`pool_session_id`, `thinking_budget`, `GEMINI_AUDIO_*` sticky, `scripts/bench_pool*.py`, пул-сообщения `api_errors`). Мёртвый код, до которого нельзя дойти, до Части 2 оставлен.
+
 Перед правкой `MODELS`, `_set_chat_model`, `/luna /flash /argon`, `/models`, `_track_response`, `calc_llm_cost`, `/cost` —
 читай этот файл. Учёт, тарифы, `/cost` — `docs/claude/billing.md`.
 

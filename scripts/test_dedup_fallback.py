@@ -1,4 +1,4 @@
-"""Фолбэк дедупликации на ту же модель у Google (2026-11-19, пул выключил Gemini). Без сети.
+"""Дедупликация без пула (2026-12-11, ТЗ pool-gone): только нативные модели Google, собственного фолбэка нет. Без сети.
 
     TELEGRAM_BOT_TOKEN=x ANTHROPIC_API_KEY=x python3 -m pytest scripts/test_dedup_fallback.py -q
 """
@@ -58,61 +58,58 @@ def groups(n=2):
                      ["Любит котов", "Обожает котов"], None) for i in range(1, n + 1)]
 
 
+FLASH = "google-direct/gemini-3.8-flash"
+NEON = "google-direct/gemini-4-neon"
+
+
 def test_aliases_and_prices():
-    assert dm.NATIVE_ALIASES == {"flash_g": "google-direct/gemini-3.8-flash", "argon_g": "google-direct/gemini-4-argon",
-                                 "neon_g": "google-direct/gemini-4-neon"}
-    assert set(dm.MODEL_ALIASES) == {"luna", "hydrogen", "carbon", "neon"}      # Flash и Argon пул убрал 2026-12-01
-    for pool, nat in dm.NATIVE_FALLBACK.items():
-        assert nat in dm.PRICING and dm.THINKING_HEADROOM[nat] >= dm.THINKING_HEADROOM[pool]   # Google без thinking — запас не меньше
-        assert dm.is_native(nat) and not dm.is_native(pool)
-    assert "gpt-6-luna" not in dm.NATIVE_FALLBACK          # Luna не подменяем другой моделью
-    assert set(dm.MODEL_ALIASES.values()).isdisjoint(dm.NATIVE_ALIASES.values())   # TUI видит только пул
-
-
-def test_pool_400_unavailable_goes_to_google_and_sticks(native):
-    client = FakeClient(make_exc(400, UNAVAILABLE))
-    state = {}
-    res = list(dm.run_llm(groups(2), "gemini-4-neon", client, state=state))
-    assert [r.status for r in res] == ["ok", "ok"]
-    assert all(r.model_used == "google-direct/gemini-4-neon" for r in res)
-    assert client.calls == ["gemini-4-neon"]             # пул спросили один раз, дальше сразу Google
-    assert native == ["google-direct/gemini-4-neon"] * 2
-    assert state["fallback"] == "google-direct/gemini-4-neon"
-    expected = dm.request_cost("google-direct/gemini-4-neon", 100, 50, 0, 0, 0)
-    assert res[0].cost == pytest.approx(expected)          # цена — по фактической модели
-
-
-def test_5xx_also_falls_back(native):
-    res = list(dm.run_llm(groups(1), "gemini-4-neon", FakeClient(make_exc(503, "overloaded")), state={}))
-    assert res[0].status == "ok" and res[0].model_used == "google-direct/gemini-4-neon"
-
-
-def test_ordinary_400_no_fallback(native):
-    res = list(dm.run_llm(groups(1), "gemini-4-neon", FakeClient(make_exc(400, "bad param")), state={}))
-    assert res[0].status == "error" and native == []
-
-
-@pytest.mark.parametrize("model", ["gpt-6-luna", "gemini-4-hydrogen", "gemini-4-carbon"])
-def test_no_google_lane_models_have_no_fallback(native, model):
-    """Luna, Hydrogen и Carbon без фолбэка: другой модели в дедупе не подменяем, Google-полосы у Hydrogen/Carbon в боте нет."""
-    assert model not in dm.NATIVE_FALLBACK
-    res = list(dm.run_llm(groups(1), model, FakeClient(make_exc(503, "down")), state={}))
-    assert res[0].status == "error" and native == []
-
-
-def test_no_google_key_no_fallback(native, monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY")
-    res = list(dm.run_llm(groups(1), "gemini-4-neon", FakeClient(make_exc(400, UNAVAILABLE)), state={}))
-    assert res[0].status == "error" and native == []
-
-
-def test_pool_ok_no_fallback(native):
-    client = FakeClient()
-    res = list(dm.run_llm(groups(1), "gemini-4-neon", client))
-    assert res[0].status == "ok" and res[0].model_used == "gemini-4-neon" and native == []
+    assert dm.MODEL_ALIASES == {"flash_g": FLASH, "argon_g": "google-direct/gemini-4-argon", "neon_g": NEON,
+                                "lite": "google-direct/gemini-3.1-flash-lite"}
+    assert dm.NATIVE_ALIASES == dm.MODEL_ALIASES
+    assert dm.NATIVE_FALLBACK == {}                                      # пары через пул убраны
+    for mid in dm.MODEL_ALIASES.values():
+        assert mid in dm.PRICING and dm.is_native(mid) and mid in dm.THINKING_HEADROOM and mid in dm.THINKING_EST
 
 
 def test_native_model_chosen_directly(native):
     client = FakeClient()
-    res = list(dm.run_llm(groups(1), "google-direct/gemini-4-neon", client))
-    assert res[0].status == "ok" and client.calls == [] and native == ["google-direct/gemini-4-neon"]
+    res = list(dm.run_llm(groups(1), NEON, client))
+    assert res[0].status == "ok" and client.calls == [] and native == [NEON]
+    assert res[0].model_used == NEON
+
+
+def test_google_error_is_error_without_fallback(native, monkeypatch):
+    """Ошибка Google — ошибка группы (подмены другой моделью нет): прогон идёт дальше, группа не применяется."""
+    def boom(**kw):
+        raise make_exc(503, "overloaded")
+    monkeypatch.setattr(dm, "_native_create", boom)
+    res = list(dm.run_llm(groups(2), FLASH, FakeClient(), state={}))
+    assert [r.status for r in res] == ["error", "error"]
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"])
+def test_pool_models_are_refused(native, model):
+    """Не нативная модель: пула нет — группа в ошибку, вызова в Google нет."""
+    res = list(dm.run_llm(groups(1), model, FakeClient(make_exc(503, "down")), state={}))
+    assert res[0].status == "error" and native == []
+
+
+def test_make_client_needs_google_key_not_pool_key(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "pool-key")
+    with pytest.raises(dm.DedupEnvError) as e:
+        dm.make_client()
+    assert "GEMINI_API_KEY" in str(e.value) and "ANTHROPIC" not in str(e.value)
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    client = dm.make_client()                                            # ключ пула не нужен
+    with pytest.raises(dm.DedupEnvError):
+        client.messages.create(model="gemini-4-neon")
+
+
+def test_run_file_name_has_no_slash(tmp_path):
+    """id нативной модели содержит «/»: журнал прогона не должен молча теряться (путь в несуществующий подкаталог)."""
+    res = dm.GroupResult(dm.GroupKey(1, "private", None, "long"), [1, 2], ["a", "b"], ["a"], None, "ok")
+    path = dm.save_run(FLASH, [res], runs_dir=tmp_path / "runs")
+    assert path is not None and path.exists() and path.parent == tmp_path / "runs" and "/" not in path.name
+    assert "google-direct_gemini-3.8-flash" in path.name

@@ -10,8 +10,8 @@ logger = logging.getLogger(__name__)
 DB_PATH = Path("/app/data/claudushka.db")
 
 # Дефолтный провайдер картинок для ПЛАТНЫХ чатов, никогда не выставлявших /banana или
-# /gptimage (ТЗ v0.10, docs/claude/billing.md). Бесплатные чаты всегда рисуют через GPT —
-# это решает bot.get_chat_image_provider по тарифу, а не эта константа. Строка в
+# /bananapro (ТЗ v0.10, docs/claude/billing.md). В бесплатных чатах рисования нет (с 2026-12-11) —
+# это решает bot.get_chat_image_provider по тарифу (None), а не эта константа. Строка в
 # chat_image_provider появляется только после явной команды.
 DEFAULT_IMAGE_PROVIDER = "banana"
 
@@ -88,6 +88,23 @@ def _mig_flash_argon_gone(conn: sqlite3.Connection) -> None:
     for old, new in (("gemini-3.8-flash", "gemini-4-carbon"), ("gemini-4-argon", "google-direct/gemini-4-argon")):
         n = conn.execute("UPDATE chat_models SET model = ? WHERE model = ?", (new, old)).rowcount
         logger.info(f"flash_argon_gone: chat_models {old} -> {new}: {n}")
+
+
+def _mig_pool_gone(conn: sqlite3.Connection) -> None:
+    """2026-12-11 (ТЗ pool-gone): пул apitoken закрылся — Gemini пула мёртв, GPT пула отключится. chat_models: Carbon → Argon у Google,
+    Neon пула → Neon у Google, Luna → Flash-Lite у Google (выбор платного чата), Hydrogen → Argon у Google. chat_image_provider: провайдеры
+    пула gpt/flare/sunburst удаляются (чат получит дефолт платного режима). chat_search_mode: gpt → auto. Точное сравнение; идентификаторы
+    заморожены на момент миграции; строго ПОСЛЕ flash_argon_gone (тот пишет gemini-4-carbon бывшим Flash). Обратного пути нет. Счётчики — в лог."""
+    for old, new in (("gemini-4-carbon", "google-direct/gemini-4-argon"),
+                     ("gemini-4-neon", "google-direct/gemini-4-neon"),
+                     ("gpt-6-luna", "google-direct/gemini-3.1-flash-lite"),
+                     ("gemini-4-hydrogen", "google-direct/gemini-4-argon")):
+        n = conn.execute("UPDATE chat_models SET model = ? WHERE model = ?", (new, old)).rowcount
+        logger.info(f"pool_gone: chat_models {old} -> {new}: {n}")
+    n = conn.execute("DELETE FROM chat_image_provider WHERE provider IN ('gpt', 'flare', 'sunburst')").rowcount
+    logger.info(f"pool_gone: chat_image_provider gpt/flare/sunburst удалено: {n}")
+    n = conn.execute("UPDATE chat_search_mode SET mode = 'auto' WHERE mode = 'gpt'").rowcount
+    logger.info(f"pool_gone: chat_search_mode gpt -> auto: {n}")
 
 
 def _mig_defaults(conn: sqlite3.Connection) -> None:
@@ -233,7 +250,7 @@ def init_db():
 
         CREATE TABLE IF NOT EXISTS chat_models (
             chat_id INTEGER PRIMARY KEY,
-            model TEXT NOT NULL DEFAULT 'gpt-6-luna'
+            model TEXT NOT NULL DEFAULT 'google-direct/gemini-3.1-flash-lite'
         );
 
         CREATE TABLE IF NOT EXISTS chat_search_mode (
@@ -461,6 +478,7 @@ def init_db():
     _run_once(conn, "no_anthropic_models", _mig_no_anthropic)
     _run_once(conn, "lite_gone", _mig_lite_gone)   # строго ПОСЛЕ no_anthropic: тот пишет id Flash-Lite для бывших Haiku
     _run_once(conn, "flash_argon_gone", _mig_flash_argon_gone)   # строго ПОСЛЕ no_anthropic: тот пишет id Flash и Argon для бывших Sonnet/Opus
+    _run_once(conn, "pool_gone", _mig_pool_gone)   # строго ПОСЛЕ flash_argon_gone: тот пишет gemini-4-carbon бывшим Flash
     # куда переехали нерешённые предложения старого дайджеста (для ответа /profile_ok со старым номером)
     conn.execute("CREATE TABLE IF NOT EXISTS profile_digest_moves (old_id INTEGER PRIMARY KEY, new_id INTEGER NOT NULL)")
     # daily_usage нужна только за сегодня; строки старше недели — мусор.
