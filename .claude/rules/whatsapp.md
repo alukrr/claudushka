@@ -8,6 +8,11 @@ paths: ["whatsapp.py"]
 8080). Общий с bot.py модуль — только `api_errors.py` и `db.py`. Свой реестр моделей
 отсутствует, см. `docs/claude/models-and-costs.md` (раздел про whatsapp.py).
 
+## ВНИМАНИЕ (2026-12-11, ТЗ pool-gone): при подъёме сервиса он СЛОМАН
+`whatsapp.py` ходит в пул router.apitoken.sale (`ANTHROPIC_API_KEY`/`ANTHROPIC_BASE_URL`, модель `gpt-6-luna`), а пул закрыт 2026-12-11. Код не трогали (сервис на паузе); перед
+подъёмом (`docker compose --profile whatsapp up -d`) его надо перевести на Claude API (`CLAUDE_API_KEY`, `claude-haiku-5-5`) или общие обёртки бота — отдельной задачей. Общие с ним
+`api_errors.py` и `db.py` изменились: `api_errors.should_fallback`/`fallback_reason` больше не знают пул, у исключений полосы Claude метка `lane`.
+
 ## Статус: сервис на паузе (с 2026-09-19)
 Решение Алексея: токен Meta протух (на стенде — 401, `code 190`), каналом никто не
 пользуется. Держать открытым порт 8080 ради мёртвого сервиса незачем. `claudushka-wa`

@@ -1,5 +1,26 @@
 # Модели per-chat (реестр MODELS: Gemini Carbon/Neon и GPT-6 Luna + нативные Google; с 2026-12-02 Carbon — дефолт paid, Flash/Argon пула убраны, v2.30.0)
 
+## ЧАСТЬ 2 (v3.0.0, 2026-12-11, ТЗ `docs/claude/tz-pool-gone.md`): полоса Claude API, Haiku 5.5, наценка +10%
+Этот блок важнее блока «ПУЛ ЗАКРЫТ» ниже там, где они расходятся.
+- **Две полосы вызова** (`MODELS[...]["lane"]`, `model_lane`, `_LANE_CREATE`; `_messages_create` — единственное место вызова): `google` (`google_native_create`, `GEMINI_API_KEY`) и `anthropic` (`claude_api_create`, `CLAUDE_API_KEY`,
+  `claude_client`/`claude_client_noretry` с явным `base_url=https://api.anthropic.com`). Новая полоса — запись в `_LANE_CREATE` + поле `lane`; обёртки и фолбэк не правятся. Модель без полосы → `MODEL LANE MISSING` + `RuntimeError`.
+- **`MODELS["haiku"]`** = `claude-haiku-5-5` («Haiku 5.5»): `DEFAULT_MODEL_KEY` (free и ВСЕ служебные вызовы), `FREE_MODEL_KEYS = ("haiku",)`; **в чате не выбирается** (`chat_selectable=False`: нет в `/models`, `SETTINGS["model"]`, `_CHAT_MODEL_IDS`;
+  `/haiku` — заглушка `cmd_claude_gone`). Платный дефолт — по-прежнему `argon_g`. Решение «дать ли Haiku в платный чат» — за Алексеем (не решено). `lite` — снова обычная платная модель (проба перед записью, в free «доступно в платном режиме»).
+- **Параметры вызова Haiku** (сверено с документацией 2026-12-11: platform.claude.com/docs/en/build-with-claude/effort, раздел Claude Haiku 5.5; `shared/model-migration.md` скилла claude-api): thinking по умолчанию включён (adaptive) и тратит `max_tokens`;
+  `budget_tokens` → 400; `thinking: {"type": "disabled"}` допустим на effort low/medium/high; effort low…max, дефолт `medium`; не дефолтный `temperature`/`top_p`/`top_k` → 400; prefill → 400. Бот: `aux_params()` — `thinking disabled` + `effort low`
+  (служебка); `dialog_params()` — `adaptive` + `effort = HAIKU_DIALOG_EFFORT` (env, дефолт `low`; при утечке рассуждений в текст — `medium` в `.env` + `--force-recreate`); `thinking_headroom` 4000. Ставит параметры ОДНО место —
+  `kwargs_for_model`: Claude → Claude оставляет параметры вызывающего; Google → Claude — диалоговые; Claude → Google — снимает; sampling для Claude снимает; `cache_control` для Claude СОХРАНЯЕТ (минимум 512 токенов префикса, docs prompt-caching), для Google снимает.
+- **Ступень > 100k:** `calc_llm_cost` — при `input + cache write + cache read > 100 000` ВСЕ ставки ×5 (`tier_threshold`, `tier_mult`; множители кэша те же). Защита: `fit_prompt_to_tier` в `kwargs_for_model` урезает историю с начала до
+  `CLAUDE_TIER_GUARD_TOKENS` (95 000, оценка ≈ 2.2 симв./токен, картинка ≈ 1600), факт — `warning claude_tier_guard`. Лимит по РАЗМЕРУ — инвариант.
+- **Цепочки (`FALLBACK_CHAINS`):** `haiku → lite → flash_g`; `argon_g → neon_g → haiku`; `neon_g → argon_g → haiku`; `flash_g → lite → haiku`; `lite → haiku`. Звено без ключа своей полосы пропускается (`lane_ready`). Отказ Haiku (`stop_reason="refusal"`, повтор даёт то же) —
+  ОДИН переход на следующее звено (`_FallbackRun.advance_refusal`), без липкого окна и алерта; сам отказ — строка `usage_log` `<метка>_refused`. Подробности — `docs/claude/model-fallback.md`.
+- **Наценка +10%:** `PRICE_MARKUP = 1.10` умножает КАЖДУЮ запись `usage_log` при вставке (`_record_usage`: LLM, картинки, поиск, голос); цены Google в `MODELS` — теперь ЛИСТ (`_gprice`/`GOOGLE_NATIVE_MARKUP` удалены, иначе ×1.21); пользователь видит
+  лист × наценка один раз (`display_price`, `image_price_text`). Старые строки не пересчитываются; оценка подписки берёт деньги из `usage_log` и наценку второй раз не умножает. `dedup_memory.PRICING` — лист без наценки.
+- **Чистка пула:** удалены `client`/`client_noretry`, `pool_session_id`/`pool_lane`/`x-session-id`, `thinking_budget`/`THINKING_*`, `ANTHROPIC_API_KEY`; `api_errors` без текстов про apitoken (кошельки — Claude Console / Google AI Studio); `scripts/bench_pool*.py`, `probe_terra.py`, `bench_leak.py`,
+  `bench_replace*.py`, `bench_thinking.py`, `stand_fallback_chain.py`, сценарии `pool-session-ab-*`/`carbon-default*` — удалены. Остались только заметки «история до 2026-12-11» в документах и `whatsapp.py` (на паузе, сломан при подъёме).
+- **Баланс Claude:** 402 `billing_error` (документация API errors) ИЛИ 400 `invalid_request_error` с текстом про баланс/лимит трат (`api_errors.CLAUDE_BALANCE_MARKERS`: «credit balance», «plans & billing», «spend limit», «specified api usage limits») — текст пустого предоплаченного баланса в официальной
+  документации не описан (есть только лимит трат → 400), маркеры взяты из обращений пользователей: проверить на стенде и поправить список.
+
 ## ПУЛ ЗАКРЫТ 2026-12-11 — актуальный реестр (v2.32.0, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1)
 Пул router.apitoken.sale прекратил работу (деньги вернули); Gemini пула мёртв (429), GPT пула отключится в любой момент. Всё ниже про Carbon/Neon/Luna/Hydrogen, GPT и пул — **история до 2026-12-11**; действует это:
 - **`MODELS` (выбираются в чате) — только нативная полоса Google:** `argon_g` (`google-direct/gemini-4-argon`, **дефолт paid**, `PAID_DEFAULT_MODEL_KEY`), `neon_g`, `flash_g`, `lite` (`google-direct/gemini-3.1-flash-lite`: **дефолт free и ВСЕХ служебных вызовов**,

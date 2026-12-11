@@ -1,0 +1,39 @@
+# Часть 2 ТЗ pool-gone — бесплатный режим на Claude Haiku 5.5 (личка b с балансом ≈ 0; обнуляет и возвращает a как админ бота).
+# Нужно: CLAUDE_API_KEY и GEMINI_API_KEY на стенде; /data/voice-32.ogg. После прогона сверить в БД (staging-checklist-claude-direct.md):
+#   usage_log для b — model='claude-haiku-5-5', метки dialog/should_search/…, cache_read > 0 у ВТОРОГО dialog; /cost с наценкой.
+to bot
+timeout 120
+a: /topup ${TESTER_B_ID} -7.9 claude-direct-free force
+expect: .
+b: /models
+expect: бесплатн
+expect: Haiku 5.5
+expect_not: ▸ /lite|/carbon|/luna|GPT
+b: Привет! Ответь одним коротким предложением: что ты умеешь?
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает|\[\[DRAW
+b: А теперь одним предложением: как тебя зовут и какой ты модели не говори, просто скажи, как дела.
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает
+b: /cost
+expect: бесплатн
+expect_not: картинок сегодня|Traceback
+b: /imagine кот в шляпе
+expect: Рисую только в платном режиме
+b: нарисуй "кот в шляпе"
+expect: Рисую только в платном режиме
+b: /argon_g
+expect: платном режиме
+b: /haiku
+expect: выбрать нельзя
+b: какая сегодня погода в Берлине? Коротко.
+expect: .{10,}
+expect_not: Traceback|Exception
+b file: files/two-color.png | какие два цвета на картинке? Одной фразой.
+expect: красн|син|red|blue
+expect_not: Traceback|Exception
+b voice: /data/voice-32.ogg
+expect: .{5,}
+expect_not: Не смогла разобрать|Traceback
+a: /topup ${TESTER_B_ID} 7.9 claude-direct-restore force
+expect: .

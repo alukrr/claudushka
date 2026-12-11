@@ -1,5 +1,5 @@
 # ТЗ pool-gone, Часть 1 — бесплатный режим: личка b с балансом ≈ 0 (обнуляет и возвращает a как админ бота).
-# Проверяется: модель Flash-Lite, картинок нет (явный запрос — отказ вслух, свободная просьба — отказ до модели), команды-заглушки, голос, /cost.
+# Проверяется: модель Claude Haiku 5.5 (с Части 2; в Части 1 была Flash-Lite), картинок нет (явный запрос — отказ вслух, свободная просьба — отказ до модели), команды-заглушки, голос, /cost.
 # Баланс b до прогона ≈ 8.0 (tester: q "SELECT SUM(amount) FROM chat_credits WHERE chat_id=${TESTER_B_ID}" минус расход); обнуление — /topup -7.9 force.
 to bot
 timeout 120
@@ -7,9 +7,9 @@ a: /topup ${TESTER_B_ID} -7.9 pool-gone-free force
 expect: .
 b: /models
 expect: бесплатн
-expect: ▸ /lite
+expect: Haiku 5.5
 expect: картинок нет
-expect_not: /carbon|/luna|GPT
+expect_not: ▸ /lite|/carbon|/luna|GPT
 b: Привет! Ответь одним коротким предложением: что ты умеешь?
 expect: .{10,}
 expect_not: Traceback|Exception|не отвечает|\[\[DRAW

@@ -1,5 +1,8 @@
 > **НЕ ДЕЙСТВУЕТ с 2026-10-28 (v2.0.0).** Нативный `web_search` Anthropic удалён вместе с моделями Claude: `call_dialog_native`,
 
+## Часть 2 (2026-12-11)
+Поиск Haiku (`_claude_web_search`) делит ключ/`base_url` с полосой диалога (`CLAUDE_API_KEY`, `CLAUDE_API_BASE_URL`), клиент `claude_search_client` остаётся отдельным (таймаут 40 с). Цена поиска и токенов идёт в `usage_log` с наценкой +10% (`PRICE_MARKUP`). Цена Haiku в расчёте — `MODELS["haiku"]`.
+
 ## С 2026-12-11 (пул закрыт, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1)
 Поиск GPT через пул (`_gpt_web_search`, `SEARCH_GPT_*` кроме лимитов выжимки, `GPT_SEARCH_PRICE`, `SEARCH_PROVIDER_FREE=gpt`) **удалён**. `SEARCH_MODES = ("auto", "haiku", "tavily")`; `SEARCH_CHAIN = {"haiku": ("haiku",)}` → при пустом результате Tavily (вызывающий);
 `search_provider_for`: free → Tavily (`SEARCH_PROVIDER_FREE` не настраивается); paid: `tavily` → Tavily, `auto`/`haiku` → Haiku, а без `CLAUDE_API_KEY` → Tavily. Миграция `pool_gone`: `chat_search_mode` `gpt` → `auto`. `/searchmode gpt` — «неизвестный режим».

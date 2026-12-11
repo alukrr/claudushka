@@ -1,5 +1,8 @@
 # Голос, кружочки и видео (v0.11.0)
 
+## Часть 2 (2026-12-11)
+Описание фото/кадров (`media_describe`) — теперь Claude Haiku 5.5 (картинки base64 — тот же формат, Claude принимает), голос — по-прежнему только Flash-Lite у Google. Токенизатор Haiku 5.5 даёт ~+30% токенов на тот же текст, картинки — до ~1600 токенов.
+
 ## Голос с 2026-12-11 (пул закрыт, ТЗ `docs/claude/tz-pool-gone.md`, Часть 1)
 Расшифровка речи — ТОЛЬКО Gemini 3.1 Flash-Lite напрямую у Google (`GEMINI_AUDIO_DIRECT_MODEL`, метка `voice`, `_record_gemini_direct_audio_usage`). Запасной путь через пул (Hydrogen, `voice_fallback`, `GEMINI_AUDIO_MODEL_NAME`, липкое окно `_audio_direct_down_until`, `POOL_BASE_URL`) удалён:
 ошибка Google или отсутствие `GEMINI_API_KEY` → `_transcribe_audio_gemini` возвращает `None` (вызывающий отвечает отказом/плейсхолдером, как при длинном файле), деньги не списываются. **Риск:** Flash-Lite на чистой тишине может галлюцинировать текст (замер #31) — запасной `flash_g` НЕ добавлен.

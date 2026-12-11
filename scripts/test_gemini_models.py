@@ -22,6 +22,7 @@ import bot  # noqa: E402
 import db  # noqa: E402
 
 ARGON_G, NEON_G, FLASH_G, LITE = (bot.MODELS[k]["id"] for k in ("argon_g", "neon_g", "flash_g", "lite"))
+HAIKU = bot.MODELS["haiku"]["id"]
 # id убранных моделей — только строки старых данных (миграции, usage_log)
 CARBON, NEON, LUNA, HYDROGEN = "gemini-4-carbon", "gemini-4-neon", "gpt-6-luna", "gemini-4-hydrogen"
 FLASH, ARGON = "gemini-3.8-flash", "gemini-4-argon"
@@ -32,18 +33,23 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def test_registry_is_google_native_only():
-    assert set(bot.MODELS) == {"argon_g", "neon_g", "flash_g", "lite"}
+def test_registry_google_native_and_claude_haiku():
+    assert set(bot.MODELS) == {"haiku", "argon_g", "neon_g", "flash_g", "lite"}
     assert bot.SERVICE_MODELS == {}                                       # служебная Hydrogen пула убрана
-    for key in bot.MODELS:
+    for key in ("argon_g", "neon_g", "flash_g", "lite"):
         m = bot.MODELS[key]
-        assert m["native"] and m["provider"] == "gemini" and m["id"].startswith("google-direct/")
+        assert m["native"] and m["lane"] == "google" and m["provider"] == "gemini" and m["id"].startswith("google-direct/")
         assert bot.dialog_params(m["id"]) == {} and bot.aux_params(m["id"]) == {}
         assert bot.out_tokens(m["id"], 4096) == 4096 + m["thinking_headroom"]
         assert "thinking_budget" not in m
-    assert bot.DEFAULT_MODEL_KEY == "lite" and bot.DEFAULT_MODEL_ID == LITE
+    h = bot.MODELS["haiku"]
+    assert h["id"] == "claude-haiku-5-5" and h["lane"] == "anthropic" and h["provider"] == "anthropic" and h["chat_selectable"] is False
+    assert (h["in"], h["out"]) == (0.10, 0.50) and h["tier_threshold"] == 100_000 and h["tier_mult"] == 5.0 and h["thinking_headroom"] == 4000
+    assert bot.aux_params(HAIKU) == {"thinking": {"type": "disabled"}, "output_config": {"effort": "low"}}
+    assert bot.dialog_params(HAIKU) == {"thinking": {"type": "adaptive"}, "output_config": {"effort": bot.HAIKU_DIALOG_EFFORT}}
+    assert bot.DEFAULT_MODEL_KEY == "haiku" and bot.DEFAULT_MODEL_ID == HAIKU
     assert bot.PAID_DEFAULT_MODEL_KEY == "argon_g" and bot.MODELS[bot.PAID_DEFAULT_MODEL_KEY]["id"] == ARGON_G
-    assert bot.FREE_MODEL_KEYS == ("lite",)
+    assert bot.FREE_MODEL_KEYS == ("haiku",) and HAIKU not in bot._CHAT_MODEL_IDS      # Haiku — модель free; в чате не выбирается
     assert bot.DAILY_REVIEW_MODEL_ID == ARGON_G
     assert bot.FALLBACK_CHAINS[bot.DAILY_REVIEW_MODEL_ID][0] == NEON_G
     assert bot.DEDUP_AUTO_MODEL_ID == FLASH_G and bot.FORGET_PICK_MODEL_ID == ARGON_G
@@ -75,10 +81,10 @@ def test_calc_cost_gpt_cache_read():
 def test_get_chat_model(monkeypatch):
     monkeypatch.setattr(bot, "chat_tier", lambda c: "free")
     monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None: NEON_G)    # платный выбор в free не влияет
-    assert bot.get_chat_model(1) == LITE
+    assert bot.get_chat_model(1) == HAIKU
     monkeypatch.setattr(bot, "chat_tier", lambda c: "paid")
     assert bot.get_chat_model(1) == NEON_G
-    for dead in ("claude-sonnet-5-5", FLASH, ARGON, CARBON, NEON, LUNA, HYDROGEN):   # не из реестра / убраны — дефолт платного (Argon у Google)
+    for dead in ("claude-sonnet-5-5", HAIKU, FLASH, ARGON, CARBON, NEON, LUNA, HYDROGEN):   # не из реестра / убраны — дефолт платного (Argon у Google)
         monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None, dead=dead: dead)
         assert bot.get_chat_model(1) == ARGON_G, dead
     monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None: d)
@@ -100,7 +106,7 @@ def make_update(user_id=5):
 
 
 def test_set_model_free_flow(monkeypatch):
-    """free (не админ): Lite — «и так на ней», остальные — отказ; в chat_models ничего не пишем."""
+    """free (не админ): любая модель — отказ «в платном режиме» (в free только Haiku, выбора нет); в chat_models ничего не пишем."""
     writes = []
     monkeypatch.setattr(bot, "chat_tier", lambda c: "free")
     monkeypatch.setattr(bot, "is_admin", lambda c: False)
@@ -108,7 +114,7 @@ def test_set_model_free_flow(monkeypatch):
     ctx = SimpleNamespace(args=[], bot=None)
     upd, m = make_update()
     run(bot._set_chat_model(upd, ctx, "lite"))
-    assert "и так" in m.sent[-1] and "Flash-Lite" in m.sent[-1]
+    assert "платном режиме" in m.sent[-1] and "Flash-Lite" in m.sent[-1] and writes == []
     run(bot._set_chat_model(upd, ctx, "argon_g"))
     assert "платном режиме" in m.sent[-1] and writes == []
 
@@ -146,7 +152,7 @@ def test_set_model_paid_writes(monkeypatch):
 def test_claude_commands_are_stubs():
     upd, m = make_update()
     run(bot.cmd_claude_gone(upd, None))
-    assert "Claude" in m.sent[0] and "/argon" in m.sent[0] and "/lite" in m.sent[0] and "/carbon" not in m.sent[0]
+    assert "Claude" in m.sent[0] and "выбрать нельзя" in m.sent[0] and "/argon" in m.sent[0] and "/lite" in m.sent[0] and "/carbon" not in m.sent[0]
 
 
 def test_pool_gone_commands_stubs_and_neon_switches(monkeypatch):
@@ -194,13 +200,14 @@ def test_gone_pool_commands_select_google_model_with_note(monkeypatch, cmd, key,
 
 def test_removed_models_are_not_selectable_in_chat():
     choices = dict(bot.SETTINGS["model"].choices(0))
-    assert set(choices) == {"argon_g", "neon_g", "flash_g", "lite"}
+    assert set(choices) == {"argon_g", "neon_g", "flash_g", "lite"}            # Haiku в выбор не входит
+    assert bot.SETTINGS["model"].validate("haiku") is not None
     for dead in ("carbon", "neon", "luna", "hydrogen"):
         assert bot.SETTINGS["model"].validate(dead) is not None
 
 
-def test_lite_needs_no_probe_in_paid_chat(monkeypatch):
-    """Lite — дефолт free: пробного запроса перед записью нет (условие по DEFAULT_MODEL_ID, а не по строке ключа)."""
+def test_every_selectable_model_is_probed_in_paid_chat(monkeypatch):
+    """Пробного запроса нет только у DEFAULT_MODEL_ID (Haiku, он в чате не выбирается): Lite, как и остальные, проверяется перед записью."""
     writes, probes = [], []
 
     async def probe(*a, **k):
@@ -208,9 +215,9 @@ def test_lite_needs_no_probe_in_paid_chat(monkeypatch):
     _paid_setup(monkeypatch, writes, probe)
     upd, m = make_update()
     run(bot._set_chat_model(upd, SimpleNamespace(args=[], bot=None), "lite"))
-    assert writes == [LITE] and probes == []
+    assert writes == [LITE] and len(probes) == 1
     run(bot._set_chat_model(upd, SimpleNamespace(args=[], bot=None), "neon_g"))
-    assert writes == [LITE, NEON_G] and len(probes) == 1
+    assert writes == [LITE, NEON_G] and len(probes) == 2
 
 
 def test_models_listing_google_only(monkeypatch):
@@ -222,20 +229,20 @@ def test_models_listing_google_only(monkeypatch):
     run(bot.cmd_models(upd, SimpleNamespace(args=[], bot=None)))
     text = m.sent[0]
     assert text.index("Gemini напрямую у Google") < text.index("/argon_g") < text.index("/neon_g") < text.index("/flash_g") < text.index("/lite")
-    assert "▸ /lite" in text and "$0.275/$1.65" in text
+    assert "▸ /lite" not in text and "Haiku 5.5" in text.splitlines()[0] and "/haiku" not in text and "$0.275/$1.65" in text
     for gone in ("/carbon", "/luna", "/gptimage", "/flare", "/sunburst", "hydrogen", "gpt (", "через пул"):
         assert gone not in text.lower(), gone
-    assert "только Flash-Lite" in text and "картинок нет" in text
+    assert "только Claude Haiku 5.5" in text and "картинок нет" in text
 
 
 def test_help_texts_have_no_dead_models():
     for text in (bot.USER_HELP, bot.ADMIN_HELP):
         assert "/argon_g" in text and "/flash_g" in text and "/lite" in text and "/neon_g" in text
-    assert "argon_g → neon_g → flash_g" in bot.ADMIN_HELP
+    assert "haiku → lite → flash_g" in bot.ADMIN_HELP and "argon_g → neon_g → haiku" in bot.ADMIN_HELP
     for text in (bot.USER_HELP, bot.ADMIN_HELP):
         assert "GPT-6 Luna (единственная" not in text and "Gemini 4 Carbon —" not in text
         assert "рисовать через GPT Image" not in text
-    assert "Flash-Lite" in bot.TIER_FREE_MSG and "без картинок" in bot.TIER_FREE_MSG and "GPT" not in bot.TIER_FREE_MSG
+    assert "Claude Haiku" in bot.TIER_FREE_MSG and "без картинок" in bot.TIER_FREE_MSG and "GPT" not in bot.TIER_FREE_MSG
 
 
 def test_migration_chat_models_and_search_mode():

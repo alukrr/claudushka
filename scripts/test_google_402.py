@@ -20,53 +20,72 @@ import api_errors  # noqa: E402
 import bot  # noqa: E402
 Path.mkdir = _orig_mkdir
 
-# 2026-12-11: пула нет — цепочки только из нативных моделей Google. ARGON/SOL/ARGON_G — лишь значения next_model для таблиц api_errors
-# (402 ПУЛА переключает, только если следующее звено нативное; пул в боте закрыт, но таблица api_errors прежняя).
-ARGON, SOL = "gemini-4-neon", "gpt-6.1-sol"
+# Часть 2: полосы — Google (нативная) и Claude API; кошельки раздельные (Google AI Studio / Claude Console).
 ARGON_G, NEON_G, FLASH_G = (bot.MODELS[k]["id"] for k in ("argon_g", "neon_g", "flash_g"))
+LITE, HAIKU = bot.MODELS["lite"]["id"], bot.MODELS["haiku"]["id"]
 DEPLETED = "Your prepayment credits are depleted. Please go to https://ai.studio/projects to manage your project and billing."
 
 
 @pytest.fixture(autouse=True)
-def google_key(monkeypatch):
-    monkeypatch.setattr(bot, "GEMINI_API_KEY", "test-key")   # без ключа нативные звенья из цепочки выкидываются
+def keys(monkeypatch):
+    monkeypatch.setattr(bot, "GEMINI_API_KEY", "test-key")   # без ключа звенья своей полосы из цепочки выкидываются
+    monkeypatch.setattr(bot, "CLAUDE_API_KEY", "test-key")
 
 
 def google_402():
     return bot._google_status_error(402, DEPLETED, "https://example.invalid")
 
 
-def pool_402():
-    body = {"error": {"message": "insufficient balance", "type": "billing_error"}}
+def claude_balance(status: int = 402):
+    """Пустой баланс Claude Console: 402 billing_error (официально) или 400 с текстом про баланс (так его видят пользователи) — с меткой полосы."""
+    body = {"type": "error", "error": {"message": "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing",
+                                       "type": "billing_error" if status == 402 else "invalid_request_error"}}
     import httpx2
-    resp = httpx2.Response(402, request=httpx2.Request("POST", "https://example.invalid"), json=body)
-    return bot.client._make_status_error(f"Error code: 402 - {body}", body=body, response=resp)
+    resp = httpx2.Response(status, request=httpx2.Request("POST", "https://example.invalid"), json=body)
+    e = bot.claude_client._make_status_error(f"Error code: {status} - {body}", body=body, response=resp)
+    e.lane = api_errors.CLAUDE_LANE
+    return e
 
 
-@pytest.mark.parametrize("next_model", [SOL, ARGON, ARGON_G, None])
+@pytest.mark.parametrize("next_model", [HAIKU, ARGON_G, NEON_G, None])
 def test_google_402_always_switches(next_model):
     assert api_errors.should_fallback(google_402(), next_model=next_model) is True
 
 
-@pytest.mark.parametrize("next_model,expected", [(SOL, False), (ARGON, False), (None, False), (ARGON_G, True)])
-def test_pool_402_unchanged(next_model, expected):
-    assert api_errors.should_fallback(pool_402(), next_model=next_model) is expected
+@pytest.mark.parametrize("status", [402, 400])
+@pytest.mark.parametrize("next_model", [LITE, HAIKU, None])
+def test_claude_balance_always_switches(status, next_model):
+    assert api_errors.should_fallback(claude_balance(status), next_model=next_model) is True
+    assert api_errors.is_insufficient_balance(claude_balance(status)) is True
+
+
+def test_claude_plain_400_is_not_a_balance_problem():
+    body = {"error": {"message": "max_tokens: Field required", "type": "invalid_request_error"}}
+    import httpx2
+    resp = httpx2.Response(400, request=httpx2.Request("POST", "https://example.invalid"), json=body)
+    e = bot.claude_client._make_status_error("Error code: 400 - " + str(body), body=body, response=resp)
+    e.lane = api_errors.CLAUDE_LANE
+    assert api_errors.should_fallback(e) is False and api_errors.is_insufficient_balance(e) is False
+    untagged = bot.claude_client._make_status_error("Your credit balance is too low", body=None, response=resp)    # без метки полосы — не баланс Claude
+    assert api_errors.is_insufficient_balance(untagged) is False
 
 
 @pytest.mark.parametrize("google_flag", [None, True])
 def test_reason_by_wallet(google_flag):
     assert api_errors.fallback_reason(google_402(), google_flag) == (
         "google_balance", "Google: кончилась предоплата AI Studio (HTTP 402)")
-    assert api_errors.fallback_reason(pool_402()) == ("pool_balance", "пул: кончился баланс (402)")
+    key, why = api_errors.fallback_reason(claude_balance(402))
+    assert key == "claude_balance" and "Claude Console" in why
+    assert api_errors.fallback_reason(claude_balance(400))[0] == "claude_balance"
 
 
 def test_log_names_wallet(caplog):
     with caplog.at_level(logging.ERROR, logger="api_errors"):
         api_errors.log_api_error(google_402(), context_label="t")
-        api_errors.log_api_error(pool_402(), context_label="t")
-    google, pool = (r.getMessage() for r in caplog.records)
-    assert "ПОПОЛНИ ПРЕДОПЛАТУ Google AI Studio" in google and "прокси" not in google
-    assert "ПОПОЛНИ БАЛАНС на прокси" in pool
+        api_errors.log_api_error(claude_balance(), context_label="t")
+    google, claude = (r.getMessage() for r in caplog.records)
+    assert "ПОПОЛНИ ПРЕДОПЛАТУ Google AI Studio" in google and "Claude" not in google
+    assert "ПОПОЛНИ БАЛАНС Claude Console" in claude and "прокси" not in claude and "Google" not in claude
 
 
 def test_admin_alert_text_and_separate_cooldown(monkeypatch):
@@ -82,18 +101,18 @@ def test_admin_alert_text_and_separate_cooldown(monkeypatch):
     monkeypatch.setattr(api_errors, "_last_balance_alert", {})
 
     async def run():
-        for exc in (google_402(), pool_402(), google_402(), pool_402()):
+        for exc in (google_402(), claude_balance(), google_402(), claude_balance(400)):
             await api_errors.reply_api_error(user, exc, context_label="t")
 
     asyncio.run(run())
     assert len(sent) == 2                      # по одному на кошелёк, повторы в кулдауне
-    assert "Google AI Studio" in sent[0] and "ai.studio/projects" in sent[0] and "apitoken" not in sent[0]
-    assert "apitoken.sale" in sent[1] and "Google" not in sent[1]
+    assert "Google AI Studio" in sent[0] and "ai.studio/projects" in sent[0] and "Claude" not in sent[0]
+    assert "Claude Console" in sent[1] and "platform.claude.com" in sent[1] and "Google" not in sent[1] and "apitoken" not in sent[1]
 
 
-@pytest.mark.parametrize("start,links", [(ARGON_G, [ARGON_G, NEON_G, FLASH_G]), (FLASH_G, [FLASH_G, NEON_G, bot.MODELS["lite"]["id"]])])
+@pytest.mark.parametrize("start,links", [(ARGON_G, [ARGON_G, NEON_G, HAIKU]), (FLASH_G, [FLASH_G, LITE, HAIKU])])
 def test_walk_chain(monkeypatch, start, links):
-    """Предоплата Google кончилась (402): цепочка идёт по звеньям Google до двух переходов (все звенья — один кошелёк, ограничение Части 1)."""
+    """Предоплата Google кончилась (402): цепочка идёт по звеньям до двух переходов и уходит в Claude — другой кошелёк."""
     monkeypatch.setattr(bot, "_fallback_until", {})
     monkeypatch.setattr(bot, "_last_fallback_alert", {})
     monkeypatch.setattr(bot, "_fire", lambda coro: coro.close())
@@ -103,11 +122,21 @@ def test_walk_chain(monkeypatch, start, links):
     assert not run.advance(google_402(), "dialog")          # дальше звеньев нет — ошибка пробрасывается
 
 
-def test_max_hops_one_stops_after_first_google_link(monkeypatch):
-    """Автодедуп и обзор (max_hops=1): Google → следующая модель Google, на втором 402 идти некуда — ошибка пробрасывается."""
+def test_haiku_balance_walks_to_google(monkeypatch):
+    monkeypatch.setattr(bot, "_fallback_until", {})
+    monkeypatch.setattr(bot, "_last_fallback_alert", {})
+    monkeypatch.setattr(bot, "_fire", lambda coro: coro.close())
+    run = bot._FallbackRun(HAIKU)
+    assert run.advance(claude_balance(), "dialog") and run.model == LITE
+    assert run.advance(google_402(), "dialog") and run.model == FLASH_G
+    assert not run.advance(google_402(), "dialog")
+
+
+def test_max_hops_one_stops_after_first_link(monkeypatch):
+    """Автодедуп и обзор (max_hops=1): основная → одно звено, на втором 402 идти некуда — ошибка пробрасывается."""
     monkeypatch.setattr(bot, "_fallback_until", {})
     monkeypatch.setattr(bot, "_last_fallback_alert", {})
     monkeypatch.setattr(bot, "_fire", lambda coro: coro.close())
     run = bot._FallbackRun(FLASH_G, True, 1)
     assert run.advance(google_402(), "memory_dedup")
-    assert run.model == NEON_G and not run.advance(google_402(), "memory_dedup")
+    assert run.model == LITE and not run.advance(google_402(), "memory_dedup")

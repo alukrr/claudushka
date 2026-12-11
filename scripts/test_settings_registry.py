@@ -60,7 +60,8 @@ def _variants():
     f, u = str(FOREIGN), str(UNKNOWN)
     return [
         # 2026-12-11 (ТЗ pool-gone): модели пула убраны — эталон перезаписан для model/image/searchmode осознанно (решение Алексея),
-        # остальные случаи не менялись. carbon→argon_g, neon→neon_g, luna→lite (free-модель).
+        # остальные случаи не менялись. carbon→argon_g, neon→neon_g, luna→lite. Часть 2: free-модель — Haiku (не выбирается), lite стала
+        # обычной платной моделью (проба перед записью; в free «доступно в платном режиме»).
         ("model:argon_g", "model", "argon_g", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
         ("model:neon_g", "model", "neon_g", [("plain", []), ("foreign", [f])]),
         ("model:lite", "model", "lite", [("plain", []), ("foreign", [f])]),
@@ -86,7 +87,7 @@ def _variants():
 
 
 def _probe_modes(cmd: str, variant: str):
-    return ("ok", "fail") if cmd.startswith("model:") and cmd != "model:lite" and variant == "plain" else ("ok",)
+    return ("ok", "fail") if cmd.startswith("model:") and variant == "plain" else ("ok",)
 
 
 def all_cases():
