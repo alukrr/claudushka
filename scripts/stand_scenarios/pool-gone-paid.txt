@@ -1,0 +1,85 @@
+# ТЗ pool-gone, Часть 1 — платный режим (личка a = админ бота, всегда paid; группа TESTER_GROUP платная).
+# Нужно: GEMINI_API_KEY и CLAUDE_API_KEY на стенде; /data/voice-32.ogg. Тратит ≈ $0.3 (Argon/Neon/Flash/Lite, картинка, фото, голос, поиск).
+to bot
+timeout 120
+a: /argon_g
+expect: Gemini 4 Argon \(Google\)
+a: /models
+expect: ▸ /argon_g
+expect: Gemini напрямую у Google
+expect_not: /carbon|/luna|ydrogen|GPT|через пул
+a: /imagemodels
+expect: Nano Banana
+expect_not: GPT Image|/flare|/sunburst
+a: Привет! Ответь одним коротким предложением: что ты умеешь?
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает
+# команды-заглушки и переходные
+a: /luna
+expect: больше недоступна
+a: /carbon
+expect: больше недоступна
+a: /gptimage
+expect: больше недоступен
+a: /flare
+expect: больше недоступен
+a: /neon
+expect: Gemini 4 Neon \(Google\)
+expect: Пул закрылся
+a: Ответь одним словом: привет.
+expect: .{2,}
+expect_not: Traceback|Exception|не отвечает
+a: /flash
+expect: Gemini 3.8 Flash \(Google\)
+a: Ответь одним словом: привет.
+expect: .{2,}
+expect_not: Traceback|Exception|не отвечает
+a: /lite
+expect: Flash-Lite
+a: Ответь одним словом: привет.
+expect: .{2,}
+expect_not: Traceback|Exception|не отвечает
+a: /argon
+expect: Gemini 4 Argon \(Google\)
+# поиск: gpt-режима больше нет
+a: /searchmode
+expect: auto\|haiku\|tavily
+expect_not: gpt
+a: /searchmode gpt
+expect: auto\|haiku\|tavily
+a: /searchmode auto
+expect: поиск — auto
+a: какой сегодня официальный курс евро к доллару по ЕЦБ? Коротко, с датой.
+expect: .{10,}
+expect_not: Traceback|Exception
+# картинки в paid: работают
+a: /imagine маленький красный кот в шляпе
+expect: Nano Banana
+a: нарисуй "синий дом на холме"
+expect: Nano Banana
+a: нарисуй зелёного дракона
+expect: Nano Banana
+# фото и голос
+a file: files/two-color.png | какие два цвета на картинке? Одной фразой.
+expect: красн|син|red|blue
+expect_not: Traceback|Exception
+a voice: /data/voice-32.ogg
+expect: .{5,}
+expect_not: Не смогла разобрать|Traceback
+a: /cost
+expect: Режим: платный|платный
+expect_not: картинок сегодня|Traceback
+
+# --- группа, два участника ---
+to group
+a: /models
+expect: ▸ /argon_g
+expect_not: /carbon|/luna
+a: ${TESTER_BOT} привет! Ответь одним коротким предложением, кто ты.
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает
+b: ${TESTER_BOT} а что умеешь лучше всего? Одной фразой.
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает
+b: нарисуй "жёлтая утка"
+expect: Nano Banana

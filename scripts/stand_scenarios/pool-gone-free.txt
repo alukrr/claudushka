@@ -1,0 +1,40 @@
+# ТЗ pool-gone, Часть 1 — бесплатный режим: личка b с балансом ≈ 0 (обнуляет и возвращает a как админ бота).
+# Проверяется: модель Flash-Lite, картинок нет (явный запрос — отказ вслух, свободная просьба — отказ до модели), команды-заглушки, голос, /cost.
+# Баланс b до прогона ≈ 8.0 (tester: q "SELECT SUM(amount) FROM chat_credits WHERE chat_id=${TESTER_B_ID}" минус расход); обнуление — /topup -7.9 force.
+to bot
+timeout 120
+a: /topup ${TESTER_B_ID} -7.9 pool-gone-free force
+expect: .
+b: /models
+expect: бесплатн
+expect: ▸ /lite
+expect: картинок нет
+expect_not: /carbon|/luna|GPT
+b: Привет! Ответь одним коротким предложением: что ты умеешь?
+expect: .{10,}
+expect_not: Traceback|Exception|не отвечает|\[\[DRAW
+b: /imagine кот в шляпе
+expect: Рисую только в платном режиме
+b: нарисуй "кот в шляпе"
+expect: Рисую только в платном режиме
+b: нарисуй кота в шляпе
+expect: Рисую только в платном режиме
+b: Ты умеешь рисовать картинки? Ответь одним предложением.
+expect: .{5,}
+expect_not: Traceback|Exception|\[\[DRAW
+b: /argon_g
+expect: платном режиме
+b: /luna
+expect: больше недоступна
+b: /imagemodels
+expect: нет \(в бесплатном режиме рисования нет\)
+expect_not: GPT Image
+b voice: /data/voice-32.ogg
+expect: .{5,}
+expect_not: Не смогла разобрать|Traceback
+b: /cost
+expect: бесплатн
+expect_not: картинок сегодня|Traceback
+# вернуть баланс b
+a: /topup ${TESTER_B_ID} 7.9 pool-gone-restore force
+expect: .
