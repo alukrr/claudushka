@@ -1,0 +1,71 @@
+# Меню /settings (feat/settings-menu, v3.2.0, ТЗ docs/claude/tz-settings-menu.md, чек-лист — docs/claude/staging-checklist-settings-menu.md).
+# Нужно: личка a платная (баланс > 0, не админ бота), TESTER_GROUP_1 платная, a — админ группы в Telegram, b — обычный участник (оба НЕ админы бота), на стенде GEMINI_API_KEY.
+# Кнопки нажимает тестер (по подстроке текста на ПОСЛЕДНЕМ сообщении бота с кнопками); правка сообщения читается как «изменённое».
+# Тратит ≈ $0.01 (проба модели). Всплывашки (alert) тестер пишет в лог строкой «[всплывашка]» и кладёт в начало текста для expect.
+# Отдельно руками: «Приложение» (web_app), рестарт бота с открытым меню, два участника жмут одновременно.
+to bot
+timeout 60
+a: /help
+expect: /settings
+expect: /help all
+expect_not: /memory|/review_on
+a: /help all
+expect: /memory
+expect: удобнее в /settings
+a: /settings
+expect: ⚙️ Настройки · личный чат
+expect: Режим: платный
+expect: 🧠 Модель
+expect_not: Автоигнор|📰 Обзор|💬 Активность
+a click: Модель
+expect: Командой:
+expect: Сейчас:
+expect: за MTok
+a click: Neon
+expect: ✓ Модель чата
+a click: Назад
+expect: ⚙️ Настройки · личный чат
+expect: Gemini 4 Neon
+a click: Поиск
+a click: tavily
+expect: ✓ Режим поиска — tavily
+a click: Назад
+a click: Закрыть
+a: /models
+expect: ▸ /neon_g
+a: /neon_g
+a: /searchmode auto
+
+# --- группа TESTER_GROUP_1: админ (a) и обычный участник (b) ---
+to ${TESTER_GROUP_1}
+timeout 90
+a: /settings
+expect: ⚙️ Настройки ·
+expect: 📰 Обзор
+expect: 💬 Активность
+expect: 🛡 Автоигнор: только админам чата
+a click: Активность
+expect: Командой: /activity
+a click: 20%
+expect: ✓ Активность бота — 20%
+a click: Назад
+expect: 💬 Активность: 20%
+expect: Изменил\(а\):
+b click: Характер
+b click: Деловая
+expect: всплывашка
+expect: админ
+b click: Назад
+b click: Автоигнор
+expect: всплывашка
+expect: админ
+a click: Автоигнор
+expect: Смотреть и менять могут админы чата
+expect_not: Сейчас:
+a click: Назад
+a click: Закрыть
+a: /activity 20
+# второй /settings удаляет прежнее меню
+a: /settings
+a: /settings
+a click: Закрыть

@@ -265,19 +265,9 @@ def test_can_view_costs_flags_in_list_and_chat_view(env):
 
 # ---- Часть B: /settings в группе и startapp ----
 
-class FakeMsg:
-    def __init__(self):
-        self.sent = []
-
-    async def reply_text(self, text, reply_markup=None):
-        self.sent.append((text, reply_markup))
-
-
-def run_settings(chat_type, chat_id):
-    msg = FakeMsg()
-    upd = SimpleNamespace(effective_message=msg, effective_chat=SimpleNamespace(type=chat_type, id=chat_id))
-    asyncio.run(bot.cmd_settings(upd, None))
-    return msg.sent[0]
+def app_button(chat_type, chat_id):
+    """Кнопка «📱 Приложение» из меню /settings (с v3.2.0 /settings — меню, приложение — его кнопка; ТЗ tz-settings-menu.md)."""
+    return bot._pay_app_button(SimpleNamespace(type=chat_type, id=chat_id), "📱 Приложение")
 
 
 @pytest.fixture()
@@ -298,23 +288,18 @@ def test_startapp_param_charset_and_encoding():
 
 def test_settings_in_group_without_main_app_is_v1(miniapp_on, monkeypatch):
     monkeypatch.setattr(bot, "MINIAPP_MAIN_APP", False)
-    text, markup = run_settings("supergroup", G1)
-    b = buttons(markup)
-    assert text == "Настройки открываются в личке." and len(b) == 1
-    assert b[0].url == f"https://t.me/testbot?start=settings_{G1}"
+    b = app_button("supergroup", G1)
+    assert b.url == f"https://t.me/testbot?start=settings_{G1}" and b.web_app is None
 
 
-def test_settings_in_group_with_main_app_has_startapp_and_fallback(miniapp_on, monkeypatch):
+def test_settings_in_group_with_main_app_has_startapp(miniapp_on, monkeypatch):
     monkeypatch.setattr(bot, "MINIAPP_MAIN_APP", True)
-    _, markup = run_settings("supergroup", G1)
-    b = buttons(markup)
-    assert [x.text for x in b] == ["Открыть настройки", "Открыть в личке"]
-    assert b[0].url == "https://t.me/testbot?startapp=chat_n1001000000001" and b[0].web_app is None
-    assert b[1].url == f"https://t.me/testbot?start=settings_{G1}"
+    b = app_button("supergroup", G1)
+    assert b.text == "📱 Приложение"
+    assert b.url == "https://t.me/testbot?startapp=chat_n1001000000001" and b.web_app is None
 
 
-def test_settings_in_private_unchanged_with_main_app(miniapp_on, monkeypatch):
+def test_settings_in_private_with_main_app_is_web_app(miniapp_on, monkeypatch):
     monkeypatch.setattr(bot, "MINIAPP_MAIN_APP", True)
-    _, markup = run_settings("private", 7)
-    b = buttons(markup)
-    assert len(b) == 1 and b[0].web_app.url == "https://example.test/"
+    b = app_button("private", 7)
+    assert b.web_app.url == "https://example.test/?chat=7"
