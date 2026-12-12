@@ -22,6 +22,7 @@ Anthropic. Классификация 5xx теперь идёт по `exc.status
 
 import asyncio
 import json
+import re
 import logging
 import time
 
@@ -432,40 +433,68 @@ def parse_json_lenient(text: str, opener: str = "{", *, label: str = "json"):
 
 SEARCH_DECISION_MAX_LINE_CHARS = 80
 SEARCH_DECISION_SENTENCE_MIN_WORDS = 6
+# Служебный префикс запроса («Поисковый запрос: …», «Ищу — …»): срезается (Haiku 5.5 пишет его вопреки промпту, инцидент 2026-12-12).
+SEARCH_DECISION_PREFIXES = ("поисковый запрос", "запрос", "ищу", "search query", "query", "нужен_поиск", "нужен поиск")
+# Ответ начинается с объявления решения («Поиск нужен. Пояснение… <пустая строка> запрос»): запрос — последняя непустая строка.
+SEARCH_DECISION_NEED_MARKERS = ("поиск нужен", "search needed", "нужен поиск")
+SEARCH_DECISION_NO_MARKERS = ("поиск не нужен", "search not needed", "не нужен поиск")
+_SD_NO_RE = re.compile(r"NO(?![^\W\d_])", re.IGNORECASE)   # «NO», «NO.», «NO, …», но не «Nobel prize 2026» / «NOAA»
+_SD_PREFIX_RE = re.compile(r"^(?:" + "|".join(SEARCH_DECISION_PREFIXES) + r")\s*[:\-—–]\s*", re.IGNORECASE)
+_SD_QUOTES = " \t'\"«»`"
+
+
+def _sd_clean(line: str) -> str:
+    """Строка ответа → без кавычек/пробелов, без служебного префикса, снова без кавычек."""
+    line = line.strip(_SD_QUOTES)
+    return _SD_PREFIX_RE.sub("", line, count=1).strip(_SD_QUOTES)
+
+
+def _sd_marker(line: str, markers: tuple) -> bool:
+    """Строка начинается с одного из markers как с целого слова (без учёта регистра)."""
+    low = line.lower().lstrip(_SD_QUOTES)
+    return any(low.startswith(m) and not (len(low) > len(m) and low[len(m)].isalpha()) for m in markers)
 
 
 def parse_search_decision(raw: str, *, label: str = "should_search") -> str | None:
-    """Строгий разбор ответа should_search на 'NO' или поисковый запрос.
+    """Разбор ответа should_search на 'NO' или поисковый запрос: терпим к ФОРМЕ, строг к СУТИ.
 
     Модель, классифицирующая нужен ли веб-поиск, иногда вместо NO/запроса отвечает
     болтовнёй вместо классификации (живые случаи со стенда 2026-09-19: "Я понимаю,
-    что вы делитесь своим опытом…" или "NO\n\nЯ не могу рисовать…") — раньше код
+    что вы делитесь своим опытом…" или "NO" + пустая строка + "Я не могу рисовать…") — раньше код
     сравнивал только `result.upper() == "NO"`, и любой такой текст целиком уходил в
     Tavily как поисковый запрос, а затем в ответ пользователю как "результаты поиска".
+    С v3.0.0 решение принимает Haiku 5.5 и нарушает формат иначе (инцидент 2026-12-12): пишет «Поиск нужен: …пояснение…»
+    и запрос последней строкой либо приписывает префикс «Поисковый запрос:» / «Ищу:».
 
-    Берём ПЕРВУЮ непустую строку, срезаем кавычки/пробелы. Если она начинается с NO
-    (без учёта регистра) — поиска нет, готово (даже если после NO модель дописала
-    ещё что-то — вроде "NO\n\nЯ не могу..." — решение уже принято верно, варнинг тут
-    не нужен). Иначе строка обязана быть ПОХОЖА на поисковый запрос: не длиннее
-    SEARCH_DECISION_MAX_LINE_CHARS, единственная непустая строка в ответе, не похожа
-    на законченное предложение (не длиннее SEARCH_DECISION_SENTENCE_MIN_WORDS слов,
-    если заканчивается на . ! ? …). Не прошло — невалидный ответ, поиска нет,
-    warning в лог с первыми 100 символами сырого ответа (иначе непонятно, что
-    отфильтровалось и почему).
+    1. Первая непустая строка (без кавычек) начинается с NO (отдельное слово, без учёта регистра) или «Поиск не нужен» → поиска нет
+       (даже если дальше что-то дописано — решение уже принято верно, варнинг не нужен).
+    2. Начинается с «Поиск нужен» / «Search needed» / «Нужен поиск»: запрос — ПОСЛЕДНЯЯ непустая строка, если строк больше одной;
+       одна строка — это пояснение без запроса, невалидно.
+    3. Иначе кандидат — первая строка; ответ из нескольких строк — невалиден (болтовня).
+    4. Кандидат (после среза префикса SEARCH_DECISION_PREFIXES) обязан быть ПОХОЖ на поисковый запрос: не пустой, не длиннее
+       SEARCH_DECISION_MAX_LINE_CHARS, не похож на законченное предложение (длиннее SEARCH_DECISION_SENTENCE_MIN_WORDS
+       слов и заканчивается на . ! ? …). Не прошло — невалидный ответ, поиска нет, warning с первыми 100 символами сырого ответа.
     """
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
     if not lines:
         return None
-    first = lines[0].strip(" \t'\"«»")
-    if first.upper().startswith("NO"):
+    first = lines[0].strip(_SD_QUOTES)
+    if _SD_NO_RE.match(first) or _sd_marker(first, SEARCH_DECISION_NO_MARKERS):
         return None
+    if _sd_marker(first, SEARCH_DECISION_NEED_MARKERS):
+        candidate = _sd_clean(lines[-1]) if len(lines) > 1 else ""
+        multi = False
+    else:
+        candidate = _sd_clean(first)
+        multi = len(lines) > 1
     looks_like_sentence = (
-        bool(first) and first[-1] in ".!?…" and len(first.split()) > SEARCH_DECISION_SENTENCE_MIN_WORDS
+        bool(candidate) and candidate[-1] in ".!?…" and len(candidate.split()) > SEARCH_DECISION_SENTENCE_MIN_WORDS
     )
-    if len(first) > SEARCH_DECISION_MAX_LINE_CHARS or len(lines) > 1 or looks_like_sentence:
+    if (not candidate or len(candidate) > SEARCH_DECISION_MAX_LINE_CHARS or multi or looks_like_sentence
+            or _sd_marker(candidate, SEARCH_DECISION_NEED_MARKERS)):
         logger.warning(f"[{label}] невалидный ответ модели, поиск отменён: {raw[:100]!r}")
         return None
-    return first
+    return candidate
 
 
 def history_stats(messages: list) -> tuple[int, int]:

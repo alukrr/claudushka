@@ -183,7 +183,7 @@ SEARCH_GPT_MAX_SOURCES = 5
 SEARCH_HAIKU_MODEL = "claude-haiku-5-5"              # цена — MODELS["haiku"] (лист $0.10/$0.50)
 SEARCH_HAIKU_TOOL = {"type": "web_search_20250305", "name": "web_search", "max_uses": 3}   # тот, что в замере
 SEARCH_HAIKU_TIMEOUT = 40.0          # в замере медиана 6.8 с, максимум 13 с
-SEARCH_HAIKU_MAX_TOKENS = 1500
+SEARCH_HAIKU_MAX_TOKENS = 1500       # бюджет на ВИДИМУЮ выжимку; запас на рассуждения добавляет out_tokens (Haiku 5.5: thinking включён по умолчанию)
 SEARCH_HAIKU_MAX_TURNS = 3           # pause_turn → продолжаем не больше стольких раз
 CLAUDE_SEARCH_PRICE = 0.010          # $ за один поиск Claude API ($10 / 1000, сверено 2026-11-29)
 claude_search_client = (anthropic.Anthropic(api_key=CLAUDE_API_KEY, base_url=CLAUDE_API_BASE_URL, max_retries=1,
@@ -1729,6 +1729,16 @@ def parse_claude_search(blocks: list) -> tuple[str, list[str], list[str]]:
     return "".join(texts).strip(), cited + found, errors
 
 
+def claude_search_diag(blocks: list, stop_reason) -> str:
+    """Для лога пустого поиска Claude: stop_reason и число блоков по типам — без текста запроса и тел блоков
+    (инцидент 2026-12-12: «текст 0 знаков», а почему — рассуждения съели лимит или иное — подтвердить было нечем)."""
+    counts: dict[str, int] = {}
+    for b in blocks:
+        kind = str(b.get("type") or "?")
+        counts[kind] = counts.get(kind, 0) + 1
+    return f"stop_reason={stop_reason} блоки: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "нет")
+
+
 def _claude_search_call(query: str) -> tuple[str, list[str], list[str]] | None:
     """Синхронный вызов (зовётся через asyncio.to_thread): Haiku 5.5 + web_search, pause_turn → продолжение
     (≤ SEARCH_HAIKU_MAX_TURNS). Каждая итерация — в usage_log (LLM-строка claude_search и по строке kind=search/claude
@@ -1736,9 +1746,11 @@ def _claude_search_call(query: str) -> tuple[str, list[str], list[str]] | None:
     today = datetime.now(BERLIN_TZ).strftime("%Y-%m-%d")
     messages = [{"role": "user", "content": SEARCH_HAIKU_PROMPT.format(query=query, today=today)}]
     blocks: list = []
+    stop_reason = None
     for _ in range(SEARCH_HAIKU_MAX_TURNS):
         try:
-            resp = claude_search_client.messages.create(model=SEARCH_HAIKU_MODEL, max_tokens=SEARCH_HAIKU_MAX_TOKENS,
+            resp = claude_search_client.messages.create(model=SEARCH_HAIKU_MODEL,
+                                                        max_tokens=out_tokens(SEARCH_HAIKU_MODEL, SEARCH_HAIKU_MAX_TOKENS),
                                                         tools=[SEARCH_HAIKU_TOOL], messages=messages)
         except Exception as e:
             # Статус и тип, не тело: в теле ошибки может быть эхо запроса.
@@ -1761,10 +1773,14 @@ def _claude_search_call(query: str) -> tuple[str, list[str], list[str]] | None:
             logger.warning(f"claude_search: неожиданная форма ответа: {type(e).__name__}: {e}")
             return None
         blocks += turn
-        if resp.stop_reason != "pause_turn":
+        stop_reason = resp.stop_reason
+        if stop_reason != "pause_turn":
             break
         messages = messages + [{"role": "assistant", "content": turn}]
-    return parse_claude_search(blocks)
+    parsed = parse_claude_search(blocks)
+    if not parsed[0]:
+        logger.warning(f"claude_search: текста нет ({claude_search_diag(blocks, stop_reason)})")
+    return parsed
 
 
 async def _claude_web_search(query: str) -> tuple[str, list[tuple[str, str]]] | None:
@@ -1932,6 +1948,7 @@ def should_search(text: str, reply_context: str = "") -> str | None:
                 "Ответ — РОВНО ОДНА строка, без пояснений. "
                 "Если поиск нужен — верни ТОЛЬКО поисковый запрос на английском или языке оригинала (2-5 слов, конкретный, с годом если уместно). "
                 "Если поиск НЕ нужен — верни ТОЛЬКО слово NO. "
+                "Не пиши «Поиск нужен», не объясняй решение, без префиксов вроде «Поисковый запрос:» или «Ищу:» — только сам запрос или NO. "
                 "Примеры: <message>цена бензина в Германии</message> → 'бензин цена Германия 2026', "
                 "<message>Трамп развязал войну в персидском заливе</message> → 'Trump war Persian Gulf 2026', "
                 "<message>как дела?</message> → NO, <message>курс евро</message> → 'курс евро сегодня'."
@@ -2651,6 +2668,8 @@ def _core_rules() -> str:
         "Свои прошлые реплики сама по свежей выдаче поиска не пересматривай: если тебя не поправляли и спрашивают о другом — "
         "отвечай на вопрос, к старому не возвращайся. Уже признанную ошибку не отменяй и не признавай заново без нового "
         "источника с датой. Не пиши «перепроверила», если в служебном блоке нет результатов именно по этому пункту. "
+        f"Пометка «({SEARCH_NOTE_LABEL}: …)» в конце твоей прошлой реплики значит, что ответ был по реальной выдаче поиска: не называй его выдумкой "
+        "без нового источника. Сама такую пометку в ответ не пиши — её ставит код. "
         "Недовольство тоном, шутками, резкостью или мнением — не ошибка: не отступай и не извиняйся только потому, что на тебя надавили; "
         "форму ответа на такое задаёт режим. "
         "Исковерканные имена и прозвища в режиме, где это приём, — не ошибка. "
@@ -4953,6 +4972,40 @@ def neutralize_meta_refusal(text: str, chat_id=None) -> str:
     return text
 
 
+# След поиска в истории (ТЗ docs/claude/tz-search-decision.md, п.4): источники уходят только в сообщение Telegram, и модель на следующей
+# реплике «каялась», что выдумала ответ. В строку истории (conversations / group_messages) дописываем короткую пометку; пользователь её не видит.
+SEARCH_NOTE_LABEL = "по поиску"
+SEARCH_NOTE_MAX_CHARS = 80
+SEARCH_NOTE_MAX_DOMAINS = 3
+_SEARCH_NOTE_TAIL = r"\(" + SEARCH_NOTE_LABEL + r"(?:: [^)\n]{1,%d})?\)" % (SEARCH_NOTE_MAX_CHARS * 2)
+_SEARCH_NOTE_END_RE = re.compile(r"(?:\n|^)[ \t]*" + _SEARCH_NOTE_TAIL + r"[ \t]*\Z|[ \t]*" + _SEARCH_NOTE_TAIL + r"[ \t]*\Z")
+_SEARCH_NOTE_START_RE = re.compile(r"\A\s*" + _SEARCH_NOTE_TAIL + r"[ \t]*\n?")
+
+
+def search_history_note(search_results: str, sources: list | None = None) -> str:
+    """«(по поиску: bfm.ru, rg.ru)» — до трёх разных доменов, всего ≤ SEARCH_NOTE_MAX_CHARS знаков; без источников (Tavily) — «(по поиску)».
+    Пусто, если ответ строился без результатов поиска."""
+    if not search_results:
+        return ""
+    hosts: list[str] = []
+    for entry in sources or []:
+        label, u = entry if isinstance(entry, tuple) else ("", entry)
+        host = (label or urlparse(u).netloc or "").lower().removeprefix("www.")
+        if host and host not in hosts:
+            hosts.append(host)
+    while hosts:
+        note = f"({SEARCH_NOTE_LABEL}: {', '.join(hosts[:SEARCH_NOTE_MAX_DOMAINS])})"
+        if len(note) <= SEARCH_NOTE_MAX_CHARS:
+            return note
+        hosts = hosts[:min(len(hosts), SEARCH_NOTE_MAX_DOMAINS) - 1]
+    return f"({SEARCH_NOTE_LABEL})"
+
+
+def with_search_note(text: str, note: str) -> str:
+    """Текст для ИСТОРИИ: ответ + пометка отдельной строкой в конце. Пустой текст или пустая пометка — без изменений."""
+    return f"{text}\n{note}" if text and note else text
+
+
 def strip_leaked_service_note(text: str) -> tuple[str, bool]:
     """Ответ модели → (текст, была ли утечка служебной пометки из истории). Модель копирует форматы СВОИХ записей в group_messages
     (инциденты 2026-09-08, 2026-09-28; 2026-11-02 — «обзор дня» в ответ на «ты че…» в Москвичах).
@@ -4964,6 +5017,14 @@ def strip_leaked_service_note(text: str) -> tuple[str, bool]:
       план нельзя, финальная фраза бывает приклеена к нему без перевода строки.
     Если пометка не в начале ответа — не трогаем (это может быть обычный текст со скобками)."""
     stripped = text.lstrip()
+    # пометка «(по поиску: …)» из истории: в начале или конце ответа — вырезаем, остальное оставляем
+    cut = _SEARCH_NOTE_START_RE.sub("", stripped, count=1)
+    cut = _SEARCH_NOTE_END_RE.sub("", cut.rstrip(), count=1).strip()
+    if cut != stripped.strip():
+        logger.warning(f"Утечка пометки поиска «({SEARCH_NOTE_LABEL}…)» в ответ диалога, вырезана")
+        text, stripped, note_cut = cut, cut, True
+    else:
+        note_cut = False
     if looks_like_leaked_reasoning(stripped):
         logger.warning(f"Рассуждения модели текстом в ответе, ответ отброшен: {stripped[:120]!r}")
         return "", True
@@ -4983,7 +5044,7 @@ def strip_leaked_service_note(text: str) -> tuple[str, bool]:
             return "", True
         logger.warning(f"Утечка формата транскрипта «[время] Имя:» в начале ответа, префикс вырезан: {stripped[:60]!r}")
         return rest.strip(), True
-    return text, False
+    return text, note_cut
 
 
 def strip_nick_suffixes(text: str, suffixed: list | None) -> str:
@@ -10824,6 +10885,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         if out_files:
             saved_text = "\n".join(filter(None, [assistant_text, *(_file_sent_note(n, c) for n, c, _ in out_files)]))
+        # След поиска — только в историю (не в Telegram): иначе на следующей реплике модель «кается», что выдумала ответ (инцидент 2026-12-12)
+        saved_text = with_search_note(saved_text, search_history_note(search_results, search_sources))
         _reply_row = None
         if is_group:
             # Ответ Клодушки — в групповой транскрипт, чтобы видела свои реплики.
@@ -10831,7 +10894,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if out_files:
                 _reply_row = db.save_group_message(chat_id, context_bot_id, "Клодушка", saved_text, is_bot=True)
             elif assistant_text:
-                _reply_row = db.save_group_message(chat_id, context_bot_id, "Клодушка", assistant_text, is_bot=True)
+                _reply_row = db.save_group_message(chat_id, context_bot_id, "Клодушка", saved_text, is_bot=True)
         else:
             db.save_message(user_id, "user", _fp + user_text, tg_message_id=update.message.message_id)
             db.save_message(user_id, "assistant", saved_text)
