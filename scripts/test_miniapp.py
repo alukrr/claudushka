@@ -363,21 +363,16 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def test_cmd_settings_private_group_and_unconfigured(monkeypatch):
+def test_settings_app_button_private_group_and_unconfigured(monkeypatch):
+    """Кнопка «📱 Приложение» меню /settings (с v3.2.0 /settings — меню; сами кнопки приложения те же, что были у /settings)."""
     monkeypatch.setattr(bot, "MINIAPP_PUBLIC_URL", "https://x.example")
     monkeypatch.setattr(bot, "bot_username", "claudushka_bot")
-    upd, ctx, sent = _cmd_update("private")
-    run(bot.cmd_settings(upd, ctx))
-    btn = sent[-1][1]["reply_markup"].inline_keyboard[0][0]
-    assert btn.web_app.url == "https://x.example/"
-    upd, ctx, sent = _cmd_update("supergroup", chat_id=-100500)
-    run(bot.cmd_settings(upd, ctx))
-    btn = sent[-1][1]["reply_markup"].inline_keyboard[0][0]
+    btn = bot._pay_app_button(SimpleNamespace(type="private", id=7), "📱 Приложение")
+    assert btn.web_app.url == "https://x.example/?chat=7"
+    btn = bot._pay_app_button(SimpleNamespace(type="supergroup", id=-100500), "📱 Приложение")
     assert btn.web_app is None and btn.url == "https://t.me/claudushka_bot?start=settings_-100500"
     monkeypatch.setattr(bot, "MINIAPP_PUBLIC_URL", "")
-    upd, ctx, sent = _cmd_update("private")
-    run(bot.cmd_settings(upd, ctx))
-    assert "не настроено" in sent[-1][0]
+    assert bot._pay_app_button(SimpleNamespace(type="private", id=7), "📱 Приложение") is None
 
 
 def test_start_deeplink(monkeypatch):

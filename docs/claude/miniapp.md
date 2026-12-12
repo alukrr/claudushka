@@ -19,7 +19,7 @@ Telegram (Mini App, HTTPS) → edge-caddy (стек edge, :443) → claudushka:8
 
 ## Включение и переменные (`.env` / `.env.test`)
 - `MINIAPP_PUBLIC_URL` — публичный URL (`https://claudushka.alukr.de`, стенд — `https://claudushka-test.alukr.de`). Не секрет. **Нет переменной →
-  веб-сервер не стартует, кнопка меню не ставится, `/settings` отвечает «мини-приложение не настроено»** (бот работает как раньше, без прокси).
+  веб-сервер не стартует, кнопка меню не ставится, в меню `/settings` нет кнопки «📱 Приложение»** (само меню работает) (бот работает как раньше, без прокси).
 - `MINIAPP_PORT` (по умолчанию 8090; Caddyfile прокси смотрит на `claudushka:8090` / `claudushka-test:8090`), `MINIAPP_INITDATA_MAX_AGE` (по умолчанию 3600 с).
 - `MINIAPP_MAIN_APP` (`1`/`true`/`yes`/`on`; по умолчанию выключено) — в BotFather настроен Main Mini App с URL `MINIAPP_PUBLIC_URL`, `/settings` в группе открывает приложение прямо в группе (см. «Открытие приложения»). Пока выключено — `/settings` в группе ведёт в личку, как в v1. Меняется `.env` → `docker compose up -d --force-recreate` (не `restart`).
 - Порт наружу НЕ публикуется — доступ только через `edge-caddy` по внешней сети `edge`.
@@ -113,7 +113,8 @@ the Mini App» (https://core.telegram.org/bots/webapps#validating-data-received-
 - Фронтенд: кнопка «Расходы» на экране 1 и на экране чата (`can_view_costs`; в `GET …/settings` он тоже есть, т.к. при открытии по `startapp` списка чатов нет), отдельный экран с `BackButton` (назад → экран чата). Полоски по месяцам — CSS, без библиотек; CSP и внешние скрипты не менялись.
 
 ## Открытие приложения
-- Личка: кнопка меню «Настройки» (`set_chat_menu_button`, `MenuButtonWebApp`, ставится в `post_init`) и `/settings` (кнопка `web_app`).
+- С v3.2.0 `/settings` — НЕ кнопка приложения, а меню настроек одним изменяемым сообщением (`docs/claude/settings.md` → «Меню /settings»); приложение открывается кнопкой «📱 Приложение» в нижнем ряду меню — это те же кнопки, что были у `/settings` (`_pay_app_button(chat, "📱 Приложение")`: личка — `web_app`, группа — `startapp` при `MINIAPP_MAIN_APP`, иначе диплинк в личку; без `miniapp_enabled()` кнопки нет, меню работает). Описание ниже про «`/settings` отвечает …» — это что сейчас делает кнопка «📱 Приложение».
+- Личка: кнопка меню «Настройки» (`set_chat_menu_button`, `MenuButtonWebApp`, ставится в `post_init`) и кнопка «📱 Приложение» в меню `/settings` (`web_app`).
 - Группа, `MINIAPP_MAIN_APP=1` (v2): `/settings` отвечает «Настройки Клодушки:» + две URL-кнопки: «Открыть настройки» `https://t.me/<bot>?startapp=chat_n<abs(chat_id)>` (Main Mini App, открывается в текущем чате) и «Открыть в личке» (запасной путь, ниже). `n` — минус группы (`_settings_startapp_param`; в `startapp` только `A-Za-z0-9_`). Фронтенд берёт чат из `Telegram.WebApp.initDataUnsafe.start_param` (`chat_n<id>` / `chat_p<id>`), затем из `?chat=`, иначе экран 1. `start_param`, как `?chat=`, ничего не разрешает: права — только `_ma_access`/`can_change`. Из группы к приложению приходят `chat_type`/`chat_instance` (не `chat_id`) — на них не опираемся.
 - **Ручной шаг:** в @BotFather включить Main Mini App для бота с URL `MINIAPP_PUBLIC_URL` (прод и отдельно тестовый бот стенда), затем `MINIAPP_MAIN_APP=1` в `.env` и `--force-recreate`. Точный путь в меню BotFather в документации Telegram не описан — сверить при настройке.
 - Группа, без `MINIAPP_MAIN_APP` (v1): `/settings` отвечает «настройки открываются в личке» + URL-кнопка `https://t.me/<bot>?start=settings_<chat_id>`; `/start settings_<chat_id>` в личке

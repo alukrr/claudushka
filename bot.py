@@ -6111,11 +6111,11 @@ async def _pay_invoice_link(bot, chat_id: int, stars: int) -> str | None:
     return link
 
 
-def _pay_app_button(chat) -> InlineKeyboardButton | None:
-    """«Открыть в приложении» под пакетами: личка — web_app; группа — startapp на Main Mini App (MINIAPP_MAIN_APP) или диплинк в личку — как в cmd_settings."""
+def _pay_app_button(chat, label: str = "Открыть в приложении") -> InlineKeyboardButton | None:
+    """«Открыть в приложении» под пакетами и «📱 Приложение» в /settings: личка — web_app; группа — startapp на Main Mini App
+    (MINIAPP_MAIN_APP) или диплинк в личку."""
     if not miniapp_enabled():
         return None
-    label = "Открыть в приложении"
     if chat.type == "private":
         return InlineKeyboardButton(label, web_app=WebAppInfo(url=f"{MINIAPP_PUBLIC_URL}/?chat={chat.id}"))
     if chat.type in ("group", "supergroup") and bot_username:
@@ -6125,25 +6125,19 @@ def _pay_app_button(chat) -> InlineKeyboardButton | None:
     return None
 
 
-async def cmd_pay(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """`/pay` (и `/topup` не-админа): пакеты Stars для ЭТОГО чата; в группе платит любой участник. `/pay help` — как купить звёзды.
-    Кнопки пакетов — URL-кнопки со ссылкой на счёт (createInvoiceLink): нажатие открывает оплату у нажавшего, в чат ничего не уходит.
-    Одно меню на чат: новый /pay удаляет прежнее сообщение-меню бота."""
-    msg = update.effective_message
-    if context.args and context.args[0].lower() == "help":
-        await msg.reply_text(_stars_help_plain())
-        return
-    chat = update.effective_chat
+async def _send_pay_menu(context, chat, reply) -> None:
+    """Меню пакетов Stars для чата `chat`; `reply(text, reply_markup=…)` — как отправить (ответ на команду или send_message из кнопки).
+    Одно меню на чат: новое удаляет прежнее сообщение-меню бота. Общий код `/pay` и кнопки «⭐ Пополнить» в /settings."""
     chat_id = chat.id
     links = await asyncio.gather(*[_pay_invoice_link(context.bot, chat_id, n) for n in STARS_PACKS])
     rows = [[InlineKeyboardButton(f"{n} ⭐ — ≈ ${_stars_usd(n):.2f} на баланс", url=link)] for n, link in zip(STARS_PACKS, links) if link]
     if not rows:
-        await msg.reply_text("Не удалось подготовить счета. Попробуйте позже или напишите в /paysupport.")
+        await reply("Не удалось подготовить счета. Попробуйте позже или напишите в /paysupport.")
         return
     app_btn = _pay_app_button(chat)
     if app_btn:
         rows.append([app_btn])
-    sent = await msg.reply_text(
+    sent = await reply(
         f"Пополнение баланса «{_chat_title(chat_id)}» звёздами Telegram (1 ⭐ = ${STARS_USD_RATE:.3f}). "
         f"Выберите пакет — откроется окно оплаты, зачисление сразу после оплаты.\n"
         "Как купить звёзды — /pay help · условия — /terms · проблемы — /paysupport",
@@ -6158,6 +6152,17 @@ async def cmd_pay(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await context.bot.delete_message(chat_id=chat_id, message_id=prev)
         except Exception:
             pass    # сообщение уже удалено/старше 48 ч/нет прав на удаление — не мешает
+
+
+async def cmd_pay(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """`/pay` (и `/topup` не-админа): пакеты Stars для ЭТОГО чата; в группе платит любой участник. `/pay help` — как купить звёзды.
+    Кнопки пакетов — URL-кнопки со ссылкой на счёт (createInvoiceLink): нажатие открывает оплату у нажавшего, в чат ничего не уходит.
+    Одно меню на чат: новый /pay удаляет прежнее сообщение-меню бота (`_send_pay_menu`)."""
+    msg = update.effective_message
+    if context.args and context.args[0].lower() == "help":
+        await msg.reply_text(_stars_help_plain())
+        return
+    await _send_pay_menu(context, update.effective_chat, msg.reply_text)
 
 
 async def on_pay_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -7267,6 +7272,14 @@ class ChatSetting:
     validate: Callable[[Any], str | None] | None = None   # None — значение годится, иначе текст ошибки
     validate_late: bool = False                     # проверять значение ПОСЛЕ прав (как /autoignore)
     view_who: Literal["anyone", "chat_admin"] = "anyone"   # кто СМОТРИТ (команда без значения)
+    # --- Поля для меню /settings и мини-приложения (ТЗ tz-settings-menu.md): только показ, на права и запись не влияют ---
+    help: str = ""                                  # 1–2 строки простым языком: что это и на что влияет
+    cmd: str = ""                                   # как то же самое сделать командой (показывается на экране настройки)
+    presets: tuple | None = None                    # kind="int": значения-кнопки меню; точное — командой (см. cmd)
+    unit: str = ""                                  # kind="int": единица в подписи значения («%»)
+    menu_name: str = ""                             # короткое имя в строке меню, если в разделе несколько настроек
+    probe: bool = False                             # apply делает долгую пробу (меню сначала отвечает «Проверяю…»)
+    hint: Callable[[Any], str] | None = None        # пояснение к варианту на экране раздела (модели — цена за MTok)
 
 
 def _model_key(model_id: str) -> str:
@@ -7431,6 +7444,19 @@ def _s(text):
     return lambda value, chat_id: text
 
 
+def _hint_model_price(value) -> str:
+    """Пояснение к варианту модели на экране /settings: цена за миллион токенов (та же, что в /models)."""
+    meta = MODELS.get(value)
+    if not meta:
+        return ""
+    p_in, p_out = display_price(meta)
+    return f"${p_in:g}/${p_out:g} за MTok"
+
+
+def _hint_image_price(value) -> str:
+    return f"~{image_price_text(value)} за картинку" if value in IMAGE_PROVIDERS else ""
+
+
 SETTINGS: dict[str, ChatSetting] = {
     "model": ChatSetting(
         key="model", label="Модель чата", scope="both", kind="choice", get=_get_model, who="anyone",
@@ -7438,21 +7464,27 @@ SETTINGS: dict[str, ChatSetting] = {
         choices=lambda chat_id=0: [(k, m["label"]) for k, m in MODELS.items()],
         restricted_values=lambda: {k for k, m in MODELS.items() if m.get("restricted")},
         validate=lambda v: None if v in MODELS else "Неизвестная модель.",
-        texts={"foreign": _s(_FOREIGN_LONG), "free": _t_model_free, "restricted": _t_model_restricted}),
+        texts={"foreign": _s(_FOREIGN_LONG), "free": _t_model_free, "restricted": _t_model_restricted},
+        help="Какая модель отвечает в чате. От неё зависят скорость, качество ответов и цена.",
+        cmd="/models — список с ценами; выбрать: /argon_g, /neon_g, /flash_g, /lite, /haiku", probe=True, hint=_hint_model_price),
     "image_provider": ChatSetting(
         key="image_provider", label="Провайдер картинок", scope="both", kind="choice", get=_get_image, who="anyone",
         free_policy="admin_saves", apply=_apply_image,
         choices=lambda chat_id=0: [(k, m["label"]) for k, m in IMAGE_PROVIDERS.items()],
         restricted_values=lambda: {k for k, m in IMAGE_PROVIDERS.items() if m.get("restricted")},
         validate=lambda v: None if v in IMAGE_PROVIDERS else "Неизвестный провайдер.",
-        texts={"foreign": _s(_FOREIGN_LONG), "free": _t_image_free, "restricted": _t_image_restricted}),
+        texts={"foreign": _s(_FOREIGN_LONG), "free": _t_image_free, "restricted": _t_image_restricted},
+        help="Чем бот рисует по /imagine и просьбам «нарисуй». Дорогой вариант в группе меняют только админы.",
+        cmd="/imagemodels — текущий; выбрать: /banana, /bananapro", hint=_hint_image_price),
     "persona": ChatSetting(
         key="persona", label="Характер чата", scope="both", kind="choice", get=_get_persona, who="chat_admin",
         free_policy="admin_saves", apply=_apply_persona,
         choices=lambda chat_id=0: [(k, m["label"]) for k, m in PERSONAS.items()],
         validate=lambda v: None if v in PERSONAS else "Неизвестный режим.",
         texts={"foreign": _s(_FOREIGN_LONG), "free": _t_persona_free,
-               "chat_admin": _s(f"Менять характер в группе могут {_ADMINS_ONLY}.")}),
+               "chat_admin": _s(f"Менять характер в группе могут {_ADMINS_ONLY}.")},
+        help="Тон и манера ответов бота в этом чате.",
+        cmd="/personas — список; выбрать: /classic, /business, /toxic, /flirt, /granny"),
     "review_persona": ChatSetting(
         key="review_persona", label="Характер обзора", scope="group", kind="choice", get=_get_review_persona,
         who="chat_admin", free_policy="admin_saves", apply=_apply_review_persona,
@@ -7460,29 +7492,39 @@ SETTINGS: dict[str, ChatSetting] = {
         validate=lambda v: None if v == "off" or v in PERSONAS else REVIEW_PERSONA_USAGE,
         texts={"foreign": _s(_FOREIGN_SHORT), "group_only": _s("Обзор бывает только в групповых чатах."),
                "free": _s("Обзор — платная функция, баланс — /cost"),
-               "chat_admin": _s(f"Менять характер обзора могут {_ADMINS_ONLY}.")}),
+               "chat_admin": _s(f"Менять характер обзора могут {_ADMINS_ONLY}.")},
+        help="Тон ежедневного обзора чата — отдельно от характера самого чата.",
+        cmd="/review_persona <режим> (off — как у чата)", menu_name="характер"),
     "review_enabled": ChatSetting(
         key="review_enabled", label="Ежедневный обзор", scope="group", kind="bool", get=_get_review_enabled,
         who="chat_admin", free_policy="allow", apply=_apply_review_enabled,
         texts={"group_only": _s("Ежедневный обзор — только для групповых чатов."),
-               "chat_admin": _s("Включать/выключать ежедневный обзор может только админ этого чата.")}),
+               "chat_admin": _s("Включать/выключать ежедневный обзор может только админ этого чата.")},
+        help="Раз в день бот присылает в чат краткий обзор того, что обсуждали.",
+        cmd="/review_on, /review_off"),
     "search_mode": ChatSetting(
         key="search_mode", label="Режим поиска", scope="both", kind="choice", get=_get_search_mode, who="anyone",
         free_policy="admin_saves", apply=_apply_search_mode,
         choices=lambda chat_id=0: [(m, m) for m in SEARCH_MODES],
         validate=lambda v: None if v in SEARCH_MODES else SEARCHMODE_USAGE,
-        texts={"foreign": _s(_FOREIGN_SHORT), "free": _t_search_free}),
+        texts={"foreign": _s(_FOREIGN_SHORT), "free": _t_search_free},
+        help="Откуда бот берёт данные, когда ищет в интернете: auto — как настроено у бота, haiku — Claude Haiku, tavily — Tavily.",
+        cmd="/searchmode auto|haiku|tavily"),
     "activity": ChatSetting(
         key="activity", label="Активность бота", scope="group", kind="int", get=_get_activity, who="chat_admin",
         free_policy="allow", apply=_apply_activity, int_range=(0, 100), validate=_valid_activity,
         texts={"foreign": _s(_FOREIGN_SHORT), "group_only": _s("/activity работает только в групповых чатах."),
-               "chat_admin": _s(f"Менять активность могут {_ADMINS_ONLY}.")}),
+               "chat_admin": _s(f"Менять активность могут {_ADMINS_ONLY}.")},
+        help="Шанс, что бот сам вставит реплику, когда его не звали. 0 — молчит, пока к нему не обратятся.",
+        cmd="/activity 0–100 (точное значение)", presets=(0, 5, 10, 20, 35, 50), unit="%"),
     "autoignore": ChatSetting(
         key="autoignore", label="Автоигнор", scope="group", kind="bool", get=_get_autoignore, who="chat_admin",
         view_who="chat_admin", free_policy="allow", apply=_apply_autoignore,
         validate=lambda v: None if v in ("on", "off", True, False) else AUTOIGNORE_USAGE, validate_late=True,
         texts={"group_only": _s("/autoignore работает только в групповых чатах."),
-               "chat_admin": _s("/autoignore — только для админов чата и админов бота.")}),
+               "chat_admin": _s("/autoignore — только для админов чата и админов бота.")},
+        help="Пауза для тех, кто повторяет одно и то же или травит: сначала предупреждение, потом пауза 5/15/30/60 минут.",
+        cmd="/autoignore on|off; снять паузу — /unignore"),
 }
 
 
@@ -7533,20 +7575,26 @@ async def apply_setting(key: str, chat_id: int, value: Any, *, context=None, pro
     return await s.apply(chat_id, value, context=context, probe_chat_id=probe_chat_id)
 
 
-async def _check_change(update: Update, context: ContextTypes.DEFAULT_TYPE, key: str, *, chat_id: int,
-                        in_target: bool, value: Any = None) -> bool:
-    """Права из команды: собрать флаги, спросить can_change, при отказе ответить пользователю. True — можно."""
+async def check_setting_rights(context, chat, user_id: int, key: str, *, chat_id: int, in_target: bool,
+                               value: Any = None) -> tuple[bool, str]:
+    """Единая сборка флагов прав и вопрос к can_change — для команды (`_check_change`) и кнопки меню /settings. (разрешено, причина отказа).
+    `chat` — чат, из которого пришёл апдейт (id и тип), `chat_id` — чат, чью настройку трогаем."""
     s = SETTINGS[key]
-    user_id = update.effective_user.id
     admin = is_admin(user_id)
-    chat = update.effective_chat
     chat_admin = admin
     # Запрос к Telegram — только когда он может повлиять на решение (как раньше в командах).
     if not admin and chat.type in ("group", "supergroup") and (
             s.who == "chat_admin" or s.view_who == "chat_admin" or (value is not None and value in s.restricted_values())):
         chat_admin = await is_chat_admin(context, chat.id, user_id)
-    ok, why = can_change(key, actor_id=user_id, is_bot_admin=admin, is_chat_admin=chat_admin,
-                         target_chat_id=chat_id, in_target_chat=in_target, tier=chat_tier(chat_id), value=value)
+    return can_change(key, actor_id=user_id, is_bot_admin=admin, is_chat_admin=chat_admin,
+                      target_chat_id=chat_id, in_target_chat=in_target, tier=chat_tier(chat_id), value=value)
+
+
+async def _check_change(update: Update, context: ContextTypes.DEFAULT_TYPE, key: str, *, chat_id: int,
+                        in_target: bool, value: Any = None) -> bool:
+    """Права из команды: собрать флаги, спросить can_change, при отказе ответить пользователю. True — можно."""
+    ok, why = await check_setting_rights(context, update.effective_chat, update.effective_user.id, key,
+                                         chat_id=chat_id, in_target=in_target, value=value)
     if not ok:
         await update.effective_message.reply_text(why)
     return ok
@@ -7975,10 +8023,26 @@ async def cmd_imagemodels(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # --- User commands ---
 
+# Короткая справка (решение Алексея 2026-12-12, ТЗ tz-settings-menu.md): только базовые команды; всё остальное — /help all.
+HELP_SHORT = """\
+Команды:
+  /start         — начало работы
+  /help          — этот список; /help all — все команды
+  /settings      — настройки чата кнопками: модель, картинки, характер, поиск, обзор, активность; там же приложение с расходами
+  /pay           — пополнить баланс звёздами Telegram (⭐)
+  /cost          — баланс, режим, расход
+  /imagine <q>   — нарисовать картинку
+  /search <q>    — веб-поиск
+
+Все команды — /help all. Модели, картинки, характер, поиск, обзор и активность удобнее менять в /settings.\
+"""
+HELP_SHORT_ADMIN_LINE = "\nАдмин-команды — /help all."
+HELP_ALL_PREFIX = "Переключатели (модель, картинки, характер, поиск, обзор, активность) удобнее в /settings.\n\n"
+
 USER_HELP = """\
 Команды:
   /start         — начало работы
-  /help          — этот список
+  /help          — короткий список; /help all — этот, полный
   /clear         — очистить историю диалога
   /memory        — что бот помнит о тебе
   /profile       — твой профиль в этом чате (имя, город, профессия…; наполняется после подтверждения админами)
@@ -8006,7 +8070,7 @@ USER_HELP = """\
   /personas      — режимы характера и какой сейчас у чата
   /classic /business /toxic /flirt /granny — сменить характер (платный режим; в группе — админам чата и бота)
   /review_persona — в группах: характер дневного обзора отдельно от характера чата (/review_persona toxic; off — как у чата)
-  /settings      — мини-приложение настроек чатов (в группе — кнопка открытия; админам чата там же экран «Расходы»)
+  /settings      — меню настроек чата кнопками (модель, картинки, характер, поиск, обзор, активность, автоигнор); кнопка «📱 Приложение» — мини-приложение (там админам чата экран «Расходы»)
   /ratelimit     — в группах: ограничить частоту сообщений участника (для админов группы)
   /activity [0-100] — в группах: шанс, что Клодушка сама вставит реплику, когда её не звали (платный режим; менять — админам группы)
   /review — в группах: AI-обзор чата прямо сейчас (платный режим; админам группы, не чаще раза в час)
@@ -8125,9 +8189,14 @@ def split_lines_for_telegram(text: str, limit: int = TELEGRAM_MSG_LIMIT) -> list
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Справка. USER_HELP + ADMIN_HELP вместе давно больше лимита Telegram (4096) — шлём несколькими сообщениями."""
+    """Справка. `/help` — короткая (базовые команды, всем; админу бота — ещё строка про /help all), `/help all` — полный USER_HELP
+    (+ ADMIN_HELP админу). USER_HELP + ADMIN_HELP вместе больше лимита Telegram (4096) — шлём несколькими сообщениями."""
     user_id = update.effective_user.id
-    text = USER_HELP
+    args = getattr(context, "args", None) or []
+    if not (args and args[0].lower() == "all"):
+        await update.message.reply_text(HELP_SHORT + (HELP_SHORT_ADMIN_LINE if is_admin(user_id) else ""))
+        return
+    text = HELP_ALL_PREFIX + USER_HELP
     if is_admin(user_id):
         text += "\n\nАдмин-команды:\n" + ADMIN_HELP
     for part in split_lines_for_telegram(text):
@@ -11505,27 +11574,342 @@ def _settings_startapp_param(chat_id: int) -> str:
     return f"chat_{'n' if chat_id < 0 else 'p'}{abs(chat_id)}"
 
 
-async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/settings — мини-приложение. Личка: кнопка web_app. Группа: web_app-кнопки в группах не работают (Bot API:
-    «Available only in private chats between a user and the bot»), поэтому: при MINIAPP_MAIN_APP=1 — URL-кнопка на Main Mini App
-    (`t.me/<bot>?startapp=chat_n…`, открывается прямо в группе) + запасной диплинк в личку; иначе только диплинк в личку
-    (/start settings_<chat_id>)."""
-    msg = update.effective_message
-    if not miniapp_enabled():
-        await msg.reply_text("Мини-приложение не настроено.")
-        return
-    chat = update.effective_chat
-    if chat.type == "private":
-        await msg.reply_text("Настройки Клодушки:", reply_markup=InlineKeyboardMarkup(
-            [[InlineKeyboardButton("Открыть настройки", web_app=WebAppInfo(url=f"{MINIAPP_PUBLIC_URL}/"))]]))
-    elif chat.type in ("group", "supergroup"):
-        private_btn = InlineKeyboardButton("Открыть в личке", url=f"https://t.me/{bot_username}?start=settings_{chat.id}")
-        if MINIAPP_MAIN_APP and bot_username:
-            await msg.reply_text("Настройки Клодушки:", reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("Открыть настройки", url=f"https://t.me/{bot_username}?startapp={_settings_startapp_param(chat.id)}")],
-                [private_btn]]))
+# --- Меню настроек /settings (feat/settings-menu, ТЗ docs/claude/tz-settings-menu.md, docs/claude/settings.md → «Меню /settings») ---
+# ТРЕТИЙ интерфейс над реестром SETTINGS (после команд и мини-приложения): права — только can_change (через check_setting_rights, общий
+# с командами), запись — только apply_setting, значения — только `get` записи реестра. Новых правил и текстов отказа здесь нет.
+# Новая настройка реестра появляется в меню правкой одной строки раскладки SETTINGS_MENU (+ короткий код в MENU_KEY_CODES).
+
+# (id раздела, эмодзи, заголовок, ключи реестра). Раздел, все ключи которого не подходят чату по scope (в личке — групповые), не показывается.
+SETTINGS_MENU = (
+    ("model", "🧠", "Модель", ("model",)),
+    ("image", "🎨", "Картинки", ("image_provider",)),
+    ("persona", "🎭", "Характер", ("persona",)),
+    ("review", "📰", "Обзор", ("review_enabled", "review_persona")),
+    ("search", "🔎", "Поиск", ("search_mode",)),
+    ("activity", "💬", "Активность", ("activity",)),
+    ("autoignore", "🛡", "Автоигнор", ("autoignore",)),
+)
+# Короткие коды ключей для callback_data (лимит Telegram — 64 байта). Тест проверяет: каждый ключ реестра есть и в раскладке, и здесь.
+MENU_KEY_CODES = {"model": "m", "image_provider": "i", "persona": "p", "review_persona": "rp", "review_enabled": "re",
+                  "search_mode": "s", "activity": "a", "autoignore": "ai"}
+_MENU_CODE_KEYS = {v: k for k, v in MENU_KEY_CODES.items()}
+MENU_STALE = "Меню устарело — открой /settings."
+MENU_ADMINS_ONLY_VIEW = "Смотреть и менять могут админы чата."
+MENU_RESTRICTED_SUFFIX = " · админам"
+MENU_CALLBACK_MAX = 64
+
+_settings_menu: dict[int, int] = {}                  # chat_id -> message_id последнего меню /settings (одно меню на чат; только в памяти)
+_settings_last: dict[int, tuple[str, str, str]] = {}   # chat_id -> (кто, «Модель → Neon», «14:05») — последнее изменение через меню
+
+
+def _menu_section(sid: str):
+    return next((sec for sec in SETTINGS_MENU if sec[0] == sid), None)
+
+
+def _menu_keys(sec, chat_id: int) -> list[str]:
+    """Ключи раздела, подходящие чату по scope (в личке нет групповых)."""
+    return [k for k in sec[3] if k in SETTINGS and (SETTINGS[k].scope == "both" or chat_id < 0)]
+
+
+def _menu_sections(chat_id: int) -> list:
+    return [sec for sec in SETTINGS_MENU if _menu_keys(sec, chat_id)]
+
+
+def _menu_section_of(key: str, chat_id: int):
+    return next((sec for sec in SETTINGS_MENU if key in _menu_keys(sec, chat_id)), None)
+
+
+def _menu_hidden_view(key: str, chat_id: int) -> bool:
+    """Смотреть настройку в группе могут только админы (автоигнор): общее сообщение значения не показывает."""
+    return SETTINGS[key].view_who == "chat_admin" and chat_id < 0
+
+
+def _menu_value_label(key: str, value, chat_id: int) -> str:
+    """Подпись значения для экрана: choice — из choices реестра, bool — вкл./выкл., int — число с единицей."""
+    s = SETTINGS[key]
+    if s.kind == "bool":
+        return "вкл." if value is True else ("выкл." if value is False else "—")
+    if s.kind == "int":
+        return f"{value}{s.unit}" if value is not None else "—"
+    return dict(s.choices(chat_id)).get(value, str(value))
+
+
+def _menu_value_text(key: str, chat_id: int) -> str:
+    return _menu_value_label(key, SETTINGS[key].get(chat_id)["value"], chat_id)
+
+
+def _menu_title(chat_id: int) -> str:
+    return _chat_title(chat_id) if chat_id < 0 else "личный чат"
+
+
+def _menu_mode_line(chat_id: int) -> str:
+    if chat_tier(chat_id) == "free":
+        return "Режим: бесплатный — /pay"
+    return f"Режим: платный · баланс {_money(db.get_balance(chat_id))}"
+
+
+def settings_main_screen(chat) -> tuple[str, InlineKeyboardMarkup]:
+    """Главный экран: значения по разделам (из `get` реестра), кнопки разделов по два в ряд, внизу «📱 Приложение» и «✖ Закрыть»."""
+    chat_id = chat.id
+    lines = [f"⚙️ Настройки · {_menu_title(chat_id)}", _menu_mode_line(chat_id), ""]
+    buttons = []
+    for sec in _menu_sections(chat_id):
+        sid, emoji, title, _ = sec
+        keys = _menu_keys(sec, chat_id)
+        parts, notes = [], []
+        for i, k in enumerate(keys):
+            s = SETTINGS[k]
+            if _menu_hidden_view(k, chat_id):
+                txt = "только админам чата"
+            else:
+                txt = _menu_value_text(k, chat_id)
+                note = s.get(chat_id)["note"]
+                if note:
+                    notes.append(note)
+            parts.append(txt if i == 0 else f"{s.menu_name or s.label.lower()}: {txt}")
+        lines.append(f"{emoji} {title}: {' · '.join(parts)}")
+        lines += [f"   {n}" for n in notes]
+        buttons.append(InlineKeyboardButton(f"{emoji} {title}", callback_data=f"st:s:{sid}"))
+    last = _settings_last.get(chat_id) if chat_id < 0 else None
+    if last:
+        lines += ["", f"Изменил(а): {last[0]} — {last[1]}, {last[2]}"]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    bottom = []
+    app_btn = _pay_app_button(chat, "📱 Приложение")
+    if app_btn:
+        bottom.append(app_btn)
+    bottom.append(InlineKeyboardButton("✖ Закрыть", callback_data="st:x"))
+    rows.append(bottom)
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def _menu_key_buttons(key: str, chat_id: int, multi: bool) -> list[list]:
+    """Кнопки одной настройки: choice — варианты (текущий с «✓ »), bool — «Вкл / Выкл», int — пресеты. Всё из записи реестра."""
+    s = SETTINGS[key]
+    code = MENU_KEY_CODES[key]
+    hidden = _menu_hidden_view(key, chat_id)
+    cur = None if hidden else s.get(chat_id)["value"]
+    restricted = s.restricted_values() if chat_id < 0 else set()
+    if s.kind == "choice":
+        btns = []
+        for val, label in s.choices(chat_id):
+            text = ("✓ " if val == cur else "") + label + (MENU_RESTRICTED_SUFFIX if val in restricted else "")
+            btns.append(InlineKeyboardButton(text, callback_data=f"st:v:{code}:{val}"))
+        return [btns[i:i + 2] for i in range(0, len(btns), 2)]
+    if s.kind == "bool":
+        prefix = f"{s.label}: " if multi else ""
+        return [[InlineKeyboardButton(f"{'✓ ' if cur is on else ''}{prefix}{name}", callback_data=f"st:v:{code}:{1 if on else 0}")
+                 for name, on in (("Вкл", True), ("Выкл", False))]]
+    presets = s.presets or ()
+    btns = [InlineKeyboardButton(("✓ " if cur == n else "") + f"{n}{s.unit}", callback_data=f"st:v:{code}:{n}") for n in presets]
+    return [btns[i:i + 3] for i in range(0, len(btns), 3)]
+
+
+def settings_section_screen(chat, sid: str, status: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    """Экран раздела: help и «Командой: …» каждой настройки, текущее значение, note, кнопки вариантов, «← Назад»; в free — «⭐ Пополнить»."""
+    chat_id = chat.id
+    sec = _menu_section(sid)
+    _, emoji, title, _keys = sec
+    keys = _menu_keys(sec, chat_id)
+    multi = len(keys) > 1
+    lines = [f"{emoji} {title}"]
+    if status:
+        lines += ["", status]
+    rows: list[list] = []
+    for k in keys:
+        s = SETTINGS[k]
+        lines.append("")
+        if multi:
+            lines.append(s.label)
+        lines.append(s.help)
+        if s.cmd:
+            lines.append(f"Командой: {s.cmd}")
+        if _menu_hidden_view(k, chat_id):
+            lines.append(MENU_ADMINS_ONLY_VIEW)
         else:
-            await msg.reply_text("Настройки открываются в личке.", reply_markup=InlineKeyboardMarkup([[private_btn]]))
+            cur = s.get(chat_id)
+            lines.append(f"Сейчас: {_menu_value_label(k, cur['value'], chat_id)}")
+            if cur["note"]:
+                lines.append(cur["note"])
+            if s.kind == "choice" and s.hint:
+                restricted = s.restricted_values() if chat_id < 0 else set()
+                for val, label in s.choices(chat_id):
+                    h = s.hint(val)
+                    if h:
+                        lines.append(f"• {label} — {h}" + (MENU_RESTRICTED_SUFFIX if val in restricted else ""))
+        rows += _menu_key_buttons(k, chat_id, multi)
+    nav = []
+    if chat_tier(chat_id) == "free":
+        nav.append(InlineKeyboardButton("⭐ Пополнить", callback_data="st:pay"))
+    nav.append(InlineKeyboardButton("← Назад", callback_data="st:h"))
+    rows.append(nav)
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def _menu_parse_value(key: str, raw: str, chat_id: int):
+    """(годится, значение) из callback_data. Значение — только из того, что меню само предлагает: choices реестра, 1/0, пресеты."""
+    s = SETTINGS[key]
+    if s.kind == "choice":
+        return (raw in dict(s.choices(chat_id)), raw)
+    if s.kind == "bool":
+        return (raw in ("0", "1"), raw == "1")
+    try:
+        n = int(raw)
+    except ValueError:
+        return False, None
+    return (n in (s.presets or ())), n
+
+
+def parse_settings_callback(data: str, chat_id: int):
+    """callback_data меню → ("h",) | ("x",) | ("pay",) | ("s", раздел) | ("v", ключ, значение); мусор и устаревшее → None.
+    Без chat_id в данных: чат берётся из сообщения, подделать чужой нельзя."""
+    parts = (data or "").split(":", 3)
+    if len(parts) < 2 or parts[0] != "st":
+        return None
+    act = parts[1]
+    if act in ("h", "x", "pay") and len(parts) == 2:
+        return (act,)
+    if act == "s" and len(parts) == 3:
+        sec = _menu_section(parts[2])
+        return ("s", sec[0]) if sec and _menu_keys(sec, chat_id) else None
+    if act == "v" and len(parts) == 4:
+        key = _MENU_CODE_KEYS.get(parts[2])
+        if key is None or _menu_section_of(key, chat_id) is None:
+            return None
+        good, value = _menu_parse_value(key, parts[3], chat_id)
+        return ("v", key, value) if good else None
+    return None
+
+
+async def _menu_edit(q, text: str, markup) -> bool:
+    """Правка сообщения меню на месте. «Message is not modified» — не ошибка; сообщение удалено/недоступно — False (меню устарело)."""
+    try:
+        await q.edit_message_text(text, reply_markup=markup)
+        return True
+    except BadRequest as e:
+        if "not modified" in str(e).lower():
+            return True
+        logger.info(f"settings menu: сообщение не правится: {e}")
+        return False
+    except Forbidden as e:
+        logger.info(f"settings menu: нет доступа к сообщению: {e}")
+        return False
+
+
+async def on_settings_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Кнопки `st:…` меню /settings. Без состояния: всё читается из реестра и БД заново (меню работает и после рестарта). Отказ по правам —
+    уведомлением с причиной из can_change, сообщение не меняется. answer у callback — один раз."""
+    q = update.callback_query
+    answered = False
+
+    async def answer(text: str | None = None, alert: bool = False):
+        nonlocal answered
+        if answered:
+            return
+        answered = True
+        try:
+            await q.answer(text, show_alert=alert)
+        except Exception as e:
+            logger.debug(f"settings menu: answer_callback_query: {e}")
+
+    chat = getattr(q.message, "chat", None)
+    parsed = parse_settings_callback(q.data or "", chat.id) if chat is not None else None
+    if parsed is None:
+        await answer(MENU_STALE, True)
+        return
+    chat_id, user = chat.id, q.from_user
+    act = parsed[0]
+
+    if act == "h":
+        text, markup = settings_main_screen(chat)
+        if await _menu_edit(q, text, markup):
+            await answer()
+        else:
+            await answer(MENU_STALE, True)
+        return
+
+    if act == "x":
+        await answer()
+        _settings_menu.pop(chat_id, None)
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=q.message.message_id)
+        except Exception:
+            try:    # удалить нельзя (нет прав/старше 48 ч) — убираем клавиатуру и оставляем след
+                await q.edit_message_text("Настройки закрыты", reply_markup=None)
+            except Exception as e:
+                logger.debug(f"settings menu: закрыть не вышло: {e}")
+        return
+
+    if act == "pay":
+        await answer()
+        await _send_pay_menu(context, chat, lambda text, **kw: context.bot.send_message(chat_id=chat_id, text=text, **kw))
+        return
+
+    if act == "s":
+        sec = _menu_section(parsed[1])
+        secret = []
+        for k in _menu_keys(sec, chat_id):
+            if _menu_hidden_view(k, chat_id):
+                ok, why = await check_setting_rights(context, chat, user.id, k, chat_id=chat_id, in_target=True, value=None)
+                if not ok:
+                    await answer(why, True)      # сообщение не меняем: данные раздела общему экрану не показываем
+                    return
+                secret.append(f"{SETTINGS[k].label}: {_menu_value_text(k, chat_id)}")
+        text, markup = settings_section_screen(chat, sec[0])
+        if not await _menu_edit(q, text, markup):
+            await answer(MENU_STALE, True)
+            return
+        # Значение закрытой настройки — только нажавшему (уведомление), не в общее сообщение.
+        await answer("\n".join(secret) if secret else None, bool(secret))
+        return
+
+    # act == "v": изменение
+    key, value = parsed[1], parsed[2]
+    s = SETTINGS[key]
+    ok, why = await check_setting_rights(context, chat, user.id, key, chat_id=chat_id, in_target=True, value=value)
+    if not ok:
+        await answer(why, True)
+        return
+    sec = _menu_section_of(key, chat_id)
+    label = _menu_value_label(key, value, chat_id)
+    old = None if _menu_hidden_view(key, chat_id) else _menu_value_text(key, chat_id)
+    if s.probe and chat_tier(chat_id) != "free":
+        await answer("Проверяю…")               # проба модели долгая: второго answer у callback уже не будет — итог правкой экрана
+    done, err = await apply_setting(key, chat_id, value, context=context, probe_chat_id=chat_id)
+    if done:
+        who = user.full_name or user.username or str(user.id)
+        logger.info(f"[chat={chat_id}] settings menu: uid={user.id} {key}: {old} → {label}")
+        if chat_id < 0:
+            _settings_last[chat_id] = (who, f"{s.label} → {label}", datetime.now(BERLIN_TZ).strftime("%H:%M"))
+        status = f"✓ {s.label} — {label}"
+        await answer(f"Готово: {s.label} → {label}")
+    else:
+        if not answered:
+            await answer(err, True)
+            return
+        status = f"✗ {err}"
+    text, markup = settings_section_screen(chat, sec[0], status)
+    if not await _menu_edit(q, text, markup):
+        logger.info(f"[chat={chat_id}] settings menu: итог изменения не показан — сообщение недоступно")
+
+
+async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/settings — меню настроек одним изменяемым сообщением (кнопки правят его на месте). Мини-приложение — кнопкой «📱 Приложение»
+    (личка — web_app; группа — startapp при MINIAPP_MAIN_APP, иначе диплинк в личку; без приложения кнопки нет). Одно меню на чат:
+    новый /settings удаляет прежнее сообщение меню бота."""
+    msg = update.effective_message
+    chat = update.effective_chat
+    text, markup = settings_main_screen(chat)
+    sent = await msg.reply_text(text, reply_markup=markup)
+    prev = _settings_menu.get(chat.id)
+    new_id = getattr(sent, "message_id", None)
+    if new_id is not None:
+        _settings_menu[chat.id] = new_id
+    if prev and prev != new_id and context is not None:
+        try:
+            await context.bot.delete_message(chat_id=chat.id, message_id=prev)
+        except Exception:
+            pass    # уже удалено/старше 48 ч/нет прав на удаление — не мешает
 
 
 async def _start_settings_deeplink(update: Update, arg: str) -> bool:
@@ -11601,6 +11985,7 @@ def main():
     app.add_handler(CallbackQueryHandler(on_forget_button, pattern=r"^fg:"))
     app.add_handler(CallbackQueryHandler(on_dedup_auto_button, pattern=r"^da:(go|no)$"))
     app.add_handler(CallbackQueryHandler(on_pay_button, pattern=r"^pay:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_settings_button, pattern=r"^st:"))
     app.add_handler(PreCheckoutQueryHandler(on_pre_checkout))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, on_successful_payment))
     app.add_handler(CommandHandler("activity", cmd_activity))

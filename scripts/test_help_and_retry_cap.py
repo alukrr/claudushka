@@ -48,7 +48,7 @@ def test_cmd_help_sends_every_part_to_admin(monkeypatch):
         sent.append(t)
     monkeypatch.setattr(bot, "is_admin", lambda uid: True)
     upd = SimpleNamespace(effective_user=SimpleNamespace(id=1), message=SimpleNamespace(reply_text=reply_text))
-    asyncio.run(bot.cmd_help(upd, None))
+    asyncio.run(bot.cmd_help(upd, SimpleNamespace(args=["all"])))        # полный список — /help all
     assert len(sent) >= 2 and all(len(t) <= LIMIT for t in sent)
 
 
