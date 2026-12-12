@@ -7280,6 +7280,7 @@ class ChatSetting:
     menu_name: str = ""                             # короткое имя в строке меню, если в разделе несколько настроек
     probe: bool = False                             # apply делает долгую пробу (меню сначала отвечает «Проверяю…»)
     hint: Callable[[Any], str] | None = None        # пояснение к варианту на экране раздела (модели — цена за MTok)
+    mark: Callable[[int], Any] | None = None        # какой вариант choices отметить «✓» в меню, если он не совпадает с `value` из get
 
 
 def _model_key(model_id: str) -> str:
@@ -7444,6 +7445,12 @@ def _s(text):
     return lambda value, chat_id: text
 
 
+def _mark_review_persona(chat_id: int):
+    """В меню «✓» у характера обзора: свой — на нём, не задан — на «Как у чата» (`off`), а не на действующем характере чата."""
+    stored = db.get_review_persona_db(chat_id)
+    return stored if stored in PERSONAS else "off"
+
+
 def _hint_model_price(value) -> str:
     """Пояснение к варианту модели на экране /settings: цена за миллион токенов (та же, что в /models)."""
     meta = MODELS.get(value)
@@ -7494,7 +7501,7 @@ SETTINGS: dict[str, ChatSetting] = {
                "free": _s("Обзор — платная функция, баланс — /cost"),
                "chat_admin": _s(f"Менять характер обзора могут {_ADMINS_ONLY}.")},
         help="Тон ежедневного обзора чата — отдельно от характера самого чата.",
-        cmd="/review_persona <режим> (off — как у чата)", menu_name="характер"),
+        cmd="/review_persona <режим> (off — как у чата)", menu_name="характер", mark=_mark_review_persona),
     "review_enabled": ChatSetting(
         key="review_enabled", label="Ежедневный обзор", scope="group", kind="bool", get=_get_review_enabled,
         who="chat_admin", free_policy="allow", apply=_apply_review_enabled,
@@ -11688,7 +11695,7 @@ def _menu_key_buttons(key: str, chat_id: int, multi: bool) -> list[list]:
     s = SETTINGS[key]
     code = MENU_KEY_CODES[key]
     hidden = _menu_hidden_view(key, chat_id)
-    cur = None if hidden else s.get(chat_id)["value"]
+    cur = None if hidden else (s.mark(chat_id) if s.mark else s.get(chat_id)["value"])
     restricted = s.restricted_values() if chat_id < 0 else set()
     if s.kind == "choice":
         btns = []

@@ -467,3 +467,17 @@ def test_help_short_and_all(monkeypatch):
     sent.clear()
     run(bot.cmd_help(SimpleNamespace(effective_user=SimpleNamespace(id=BOT_ADMIN), message=msg), SimpleNamespace(args=["all"])))
     assert "/dedup_auto" in "\n".join(sent)
+
+
+# ---------- «✓» у характера обзора ----------
+def test_review_persona_check_on_as_chat_until_own_set(env):
+    _, markup = bot.settings_section_screen(chat_obj(GROUP), "review")
+    marked = [b.text for b in flat(markup) if b.callback_data.startswith("st:v:rp:") and b.text.startswith("✓")]
+    assert marked == ["✓ Как у чата"]
+    press(env, "st:v:rp:toxic", uid=CHAT_ADMIN)
+    _, markup = bot.settings_section_screen(chat_obj(GROUP), "review")
+    marked = [b.text for b in flat(markup) if b.callback_data.startswith("st:v:rp:") and b.text.startswith("✓")]
+    assert marked == ["✓ " + bot.PERSONAS["toxic"]["label"]]
+    press(env, "st:v:rp:off", uid=CHAT_ADMIN)
+    _, markup = bot.settings_section_screen(chat_obj(GROUP), "review")
+    assert [b.text for b in flat(markup) if b.callback_data.startswith("st:v:rp:") and b.text.startswith("✓")] == ["✓ Как у чата"]
