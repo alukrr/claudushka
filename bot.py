@@ -285,9 +285,9 @@ MODELS = {
     # и нативная полоса Google (ниже).
     # Haiku 5.5 — Claude API напрямую (Часть 2). Лист: $0.10/$0.50 для промпта ≤ 100 000 токенов, выше — всё ×5 (tier_*); кэш: чтение 0.1×,
     # запись 5m 1.25×, 1h 2× (docs prompt-caching). Минимальный кэшируемый префикс — 512 токенов. `lane` — полоса вызова (`_LANE_CREATE`);
-    # `chat_selectable=False` — в /models, SETTINGS и get_chat_model не участвует (платный чат Haiku не выбирает: решение Алексея ждёт).
+    # Haiku выбирается и в платном чате (`/haiku`, с v3.1.0): запись chat_models — обычный путь get_chat_model; в free модель всегда она.
     # `effort` — флаг «принимает thinking/output_config.effort»: aux_params/dialog_params. Запас рассуждений 4000 (замер 2026-10-09).
-    "haiku":   {"id": "claude-haiku-5-5", "lane": "anthropic", "label": "Haiku 5.5", "provider": "anthropic", "chat_selectable": False,
+    "haiku":   {"id": "claude-haiku-5-5", "lane": "anthropic", "label": "Haiku 5.5", "provider": "anthropic",
                 "in": 0.10, "out": 0.50, "cache_read_mult": 0.1, "cache_write_5m_mult": 1.25, "cache_write_1h_mult": 2.0,
                 "context": 1_000_000, "thinking_headroom": 4000, "effort": True,
                 "tier_threshold": 100_000, "tier_mult": 5.0},
@@ -367,7 +367,7 @@ LEGACY_PRICES = {
 }
 DEFAULT_CACHE_MULTS = {"cache_read_mult": 0.1, "cache_write_5m_mult": 1.25, "cache_write_1h_mult": 2.0}
 
-_CHAT_MODEL_IDS = frozenset(m["id"] for m in MODELS.values() if m.get("chat_selectable", True))   # то, что чат может выбрать (get_chat_model)
+_CHAT_MODEL_IDS = frozenset(m["id"] for m in MODELS.values())   # то, что чат может выбрать (get_chat_model)
 _MODELS_BY_ID = {m["id"]: m for m in [*MODELS.values(), *SERVICE_MODELS.values()]}
 # Всё, у чего есть цена: выбираемые модели + служебные + легаси. Выбираемые перекрывают легаси.
 _PRICES_BY_ID = {**LEGACY_PRICES, **_MODELS_BY_ID}
@@ -1370,7 +1370,7 @@ def chat_tier(chat_id: int) -> str:
 PAID_DEFAULT_MODEL_KEY = "argon_g"   # модель платного чата, который ничего не выбирал (с 2026-12-11 — Argon у Google; до этого carbon, flash)
 
 
-FREE_MODEL_KEYS = ("haiku",)   # модель free: только Claude Haiku 5.5 (выбора нет); в платном чате Haiku не выбирается (chat_selectable=False)
+FREE_MODEL_KEYS = ("haiku",)   # модель free: только Claude Haiku 5.5 (выбора нет); в платном чате её можно выбрать (/haiku)
 
 
 def get_chat_model(chat_id: int) -> str:
@@ -7173,8 +7173,9 @@ def _get_autoignore(chat_id: int) -> dict:
 # --- apply: запись с побочными эффектами → (успех, текст ошибки) ---
 async def _apply_model(chat_id, value, *, context=None, probe_chat_id=None):
     meta = MODELS[value]
-    # Flash-Lite (DEFAULT_MODEL_ID) — дефолт free, проба ей не нужна (возврат на него не должен падать); в free (пишет только админ) пробы нет.
-    if chat_tier(chat_id) != "free" and meta["id"] != DEFAULT_MODEL_ID:
+    # В платном чате проба перед записью — у ВСЕХ моделей, Haiku тоже (мёртвый ключ или пустой баланс Claude Console — отказ с причиной, а не залипший
+    # выбор); в free (пишет только админ бота) пробы нет.
+    if chat_tier(chat_id) != "free":
         try:
             await _probe_model(context, probe_chat_id if probe_chat_id is not None else chat_id, meta["id"])
         except Exception as e:
@@ -7280,9 +7281,9 @@ SETTINGS: dict[str, ChatSetting] = {
     "model": ChatSetting(
         key="model", label="Модель чата", scope="both", kind="choice", get=_get_model, who="anyone",
         free_policy="admin_saves", apply=_apply_model,
-        choices=lambda chat_id=0: [(k, m["label"]) for k, m in MODELS.items() if m.get("chat_selectable", True)],
+        choices=lambda chat_id=0: [(k, m["label"]) for k, m in MODELS.items()],
         restricted_values=lambda: {k for k, m in MODELS.items() if m.get("restricted")},
-        validate=lambda v: None if v in MODELS and MODELS[v].get("chat_selectable", True) else "Неизвестная модель.",
+        validate=lambda v: None if v in MODELS else "Неизвестная модель.",
         texts={"foreign": _s(_FOREIGN_LONG), "free": _t_model_free, "restricted": _t_model_restricted}),
     "image_provider": ChatSetting(
         key="image_provider", label="Провайдер картинок", scope="both", kind="choice", get=_get_image, who="anyone",
@@ -7441,11 +7442,15 @@ async def _set_chat_model(update: Update, context: ContextTypes.DEFAULT_TYPE, ke
 
 
 async def cmd_claude_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/haiku /sonnet /opus /fable — заглушка: Claude выбрать в чате нельзя (Haiku 5.5 — модель бесплатного режима и служебных вызовов,
-    в платном чате отвечает Gemini)."""
+    """/sonnet /opus /fable — заглушка: из Claude доступна только Haiku 5.5 (/haiku)."""
     await update.effective_message.reply_text(
-        "Claude в чате выбрать нельзя: в бесплатном режиме я отвечаю на Claude Haiku 5.5 сама, в платном — на Gemini. "
-        "Выбери модель в /models: /argon, /neon, /flash или /lite.")
+        "Sonnet, Opus и Fable мне недоступны — из Claude у меня только Haiku 5.5 (/haiku). "
+        "Другие модели — в /models: /argon, /neon, /flash или /lite.")
+
+
+async def cmd_haiku(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/haiku — Claude Haiku 5.5 напрямую в Claude API (в free это единственная модель, в платном чате — на выбор)."""
+    await _set_chat_model(update, context, "haiku")
 
 
 async def cmd_pool_model_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -7567,12 +7572,11 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tier = chat_tier(chat_id)
     _, label = _chat_display(update, chat_id)
     lines = [f"Модель для {label}: {model_meta(current)['label']}", f"Режим: {_tier_label(chat_id)}"]
-    # Заголовок — по провайдеру модели (model_provider); с 2026-12-11 в реестре только нативная полоса Google.
-    group_titles = {"google": "Gemini напрямую у Google (при сбое — другая модель Google):"}
+    # Заголовок — по провайдеру модели (model_provider): Claude API (Haiku) и нативная полоса Google.
+    group_titles = {"anthropic": "Claude напрямую (Claude API; кэш промпта; при сбое — Gemini):",
+                    "google": "Gemini напрямую у Google (при сбое — другая модель, в том числе Claude):"}
     shown_provider = None
     for key, meta in MODELS.items():
-        if not meta.get("chat_selectable", True):
-            continue          # Haiku 5.5 в чате не выбирается (модель free и служебки)
         prov = "google" if meta.get("native") else model_provider(meta["id"])
         if prov != shown_provider:
             shown_provider = prov
@@ -7836,7 +7840,7 @@ USER_HELP = """\
   /models        — модели, режим (платный/бесплатный) и что сейчас у чата
   /argon_g       — Gemini 4 Argon напрямую у Google (платный режим, дефолт; цены — в /models); /argon — то же
   /neon_g /flash_g /lite — Neon, Flash и Gemini 3.1 Flash-Lite напрямую у Google (платный режим); /neon и /flash — то же, что /neon_g и /flash_g
-                   В бесплатном режиме отвечает Claude Haiku 5.5 (выбора нет; /haiku выбрать модель не даёт)
+  /haiku         — Claude Haiku 5.5 (Claude API напрямую; в бесплатном режиме — единственная модель, в платном — на выбор; кэш промпта, быстрее и дешевле Gemini)
   /luna /carbon  — этих моделей больше нет (поставщик закрылся): отвечают подсказкой выбрать другую
   /searchmode    — откуда брать данные для поиска: auto|haiku|tavily (платный режим; без аргумента — текущий)
   /imagemodels   — какой провайдер картинок сейчас у чата
@@ -7889,8 +7893,8 @@ ADMIN_HELP = """\
   /flash_g, /flash [chat_id] — Gemini 3.8 Flash напрямую у Google — $0.825/$4.125 (с 01.01.2027 $1.65/$8.25)
   /lite [chat_id]          — Gemini 3.1 Flash-Lite напрямую у Google — $0.275/$1.65
                              ключ — GEMINI_API_KEY; наценка +10% (PRICE_MARKUP) умножает КАЖДУЮ строку расхода (LLM, картинки, поиск)
-  Claude Haiku 5.5 (Claude API напрямую, CLAUDE_API_KEY) — модель бесплатного режима и ВСЕХ служебных вызовов ($0.10/$0.50 с наценкой $0.11/$0.55;
-                             промпт > 100k токенов — ×5, бот урезает историю до ~95k); в чате не выбирается, в платном режиме — только запас в цепочках
+  /haiku [chat_id]         — Claude Haiku 5.5 (Claude API напрямую, CLAUDE_API_KEY) — $0.11/$0.55 с наценкой +10%; модель бесплатного режима и ВСЕХ служебных вызовов,
+                             в платном чате — на выбор; промпт > 100k токенов — ×5, бот урезает историю до ~95k; кэш промпта работает
   chat_id — число с минусом, например: /argon_g -1001109809707
   Gemini-модели без кэша промпта: вход каждый раз по полной цене (у Haiku кэш есть, минимум 512 токенов). Если модель чата упала, ответ даёт другая
   модель, до двух переходов: haiku → lite → flash_g; argon_g → neon_g → haiku; neon_g → argon_g → haiku; flash_g → lite → haiku; lite → haiku
@@ -7899,7 +7903,7 @@ ADMIN_HELP = """\
   Всё из этого списка — админу или чату в платном режиме. Выбор постоянный (chat_models), в бесплатном режиме
   не применяется (там всегда Haiku), но и не стирается. Перед записью — пробный запрос.
   /luna /carbon /neon-пула больше нет — /luna и /carbon отвечают подсказкой, /neon выбирает /neon_g.
-  /haiku /sonnet /opus /fable — заглушки: Claude в чате не выбирается, отвечают подсказкой выбрать Gemini.
+  /sonnet /opus /fable — заглушки (из Claude доступна только Haiku, /haiku).
 
 Поиск (без аргумента — текущий режим чата; chat_id вторым аргументом — любой чат, только админу):
   /searchmode [auto|haiku|tavily] [chat_id] — auto = поиск Claude Haiku (Claude API), без CLAUDE_API_KEY — Tavily.
@@ -11444,7 +11448,8 @@ def main():
     app.add_handler(CommandHandler("managers", cmd_managers))
     app.add_handler(CommandHandler("ratelimit", cmd_ratelimit))
     app.add_handler(CommandHandler("cost", cmd_cost))
-    app.add_handler(CommandHandler(["haiku", "sonnet", "opus", "fable"], cmd_claude_gone))
+    app.add_handler(CommandHandler("haiku", cmd_haiku))
+    app.add_handler(CommandHandler(["sonnet", "opus", "fable"], cmd_claude_gone))
     app.add_handler(CommandHandler("argon", cmd_argon))
     app.add_handler(CommandHandler("neon", cmd_neon))
     app.add_handler(CommandHandler("flash", cmd_flash))

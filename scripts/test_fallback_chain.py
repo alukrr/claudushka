@@ -571,4 +571,4 @@ def test_chains_have_no_dead_ids():
 def test_paid_default_is_argon_google():
     assert bot.MODELS[bot.PAID_DEFAULT_MODEL_KEY]["id"] == ARGON_G
     assert bot.fallback_chain(ARGON_G) == [NEON_G, HAIKU]
-    assert bot.DEFAULT_MODEL_ID == HAIKU and bot.FREE_MODEL_KEYS == ("haiku",) and not bot.MODELS["haiku"]["chat_selectable"]
+    assert bot.DEFAULT_MODEL_ID == HAIKU and bot.FREE_MODEL_KEYS == ("haiku",) and "chat_selectable" not in bot.MODELS["haiku"]

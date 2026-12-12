@@ -39,6 +39,14 @@ expect: Flash-Lite
 a: Ответь одним словом: привет.
 expect: .{2,}
 expect_not: Traceback|Exception|не отвечает
+a: /haiku
+expect: Haiku 5.5
+a: Ответь одним словом: привет.
+expect: .{2,}
+expect_not: Traceback|Exception|не отвечает
+a: /models
+expect: ▸ /haiku
+expect: Claude напрямую
 a: /argon
 expect: Gemini 4 Argon \(Google\)
 # поиск: gpt-режима больше нет

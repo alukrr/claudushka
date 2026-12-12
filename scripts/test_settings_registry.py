@@ -65,6 +65,7 @@ def _variants():
         ("model:argon_g", "model", "argon_g", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
         ("model:neon_g", "model", "neon_g", [("plain", []), ("foreign", [f])]),
         ("model:lite", "model", "lite", [("plain", []), ("foreign", [f])]),
+        ("model:haiku", "model", "haiku", [("plain", []), ("foreign", [f])]),   # v3.1.0: Haiku — выбор в платном чате
         ("image:bananapro", "image", "bananapro", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
         ("image:banana", "image", "banana", [("plain", []), ("foreign", [f])]),
         ("persona:toxic", "persona", "toxic", [("plain", []), ("foreign", [f]), ("unknown", [u]), ("badid", ["abc"])]),
