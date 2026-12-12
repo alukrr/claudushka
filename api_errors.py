@@ -434,7 +434,7 @@ def parse_json_lenient(text: str, opener: str = "{", *, label: str = "json"):
 SEARCH_DECISION_MAX_LINE_CHARS = 80
 SEARCH_DECISION_SENTENCE_MIN_WORDS = 6
 # Служебный префикс запроса («Поисковый запрос: …», «Ищу — …»): срезается (Haiku 5.5 пишет его вопреки промпту, инцидент 2026-12-12).
-SEARCH_DECISION_PREFIXES = ("поисковый запрос", "запрос", "ищу", "search query", "query")
+SEARCH_DECISION_PREFIXES = ("поисковый запрос", "запрос", "ищу", "search query", "query", "нужен_поиск", "нужен поиск")
 # Ответ начинается с объявления решения («Поиск нужен. Пояснение… <пустая строка> запрос»): запрос — последняя непустая строка.
 SEARCH_DECISION_NEED_MARKERS = ("поиск нужен", "search needed", "нужен поиск")
 SEARCH_DECISION_NO_MARKERS = ("поиск не нужен", "search not needed", "не нужен поиск")
