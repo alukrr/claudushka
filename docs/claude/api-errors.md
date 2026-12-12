@@ -207,6 +207,18 @@ SDK при 429/5xx слепо ждёт заголовок `Retry-After` (про�
 ожидание между ретраями ограничено `SDK_RETRY_WAIT_CAP = 10` с; короткий `Retry-After` пула уважаем. После исчерпания ретраев — обычный фолбэк
 (`sync_create` → GPT, `docs/claude/model-fallback.md`). Тест — `scripts/test_help_and_retry_cap.py`. Новый клиент SDK с ретраями — патчить так же.
 
+## Сбои связи с Telegram (v3.1.1, ТЗ `docs/claude/tz-tg-network.md`, инцидент 2026-12-11)
+
+Одиночные обрывы соединения с `api.telegram.org` (3–6 в сутки: `NetworkError: httpx.ConnectError` на `start_tls`, изредка `TimedOut`, `Bad Gateway` на `get_updates`) — штатный шум сети, не авария. Правила:
+- **Повтор запроса — только в подклассе `RetryingHTTPXRequest(HTTPXRequest)`** (`bot.py`, подключён `Application.builder().request(...)`; `get_updates_request` не трогаем — опрос PTB повторяет сам). Повторяется ТОЛЬКО заведомо неотправленный запрос
+  (`_tg_request_not_sent`): `NetworkError` с `__cause__` `httpx.ConnectError` и `TimedOut` с `__cause__` `httpx.ConnectTimeout`; до двух повторов, паузы `TG_CONNECT_RETRY_DELAYS` = 0.5 и 1.5 с, каждый повтор — `warning` одной строкой (метод Bot API и класс причины; токен стоит в `url` — в лог не пишем).
+  `ReadTimeout`/`WriteTimeout`/`RemoteProtocolError`/`ReadError` — НЕ повторяем (запрос мог дойти, получится дубль сообщения), `PoolTimeout` — тоже (перегрузка, не сеть).
+  Multipart (файлы) повторяется, только если содержимое — байты (`_multipart_resendable`; `InputFile` из байтов PTB 22.8 собирает заново на каждый `httpx.request`), иначе не повторяем.
+- **Второстепенное не обрывает главное:** индикатор «печатает…» — только через `_typing` (best-effort, `debug`); пассивное распознавание медиа в группе — через `_passive_media`/`_passive_photo_row`: сбой скачивания или модели → строка без содержимого (`[Фото] подпись`, `[Голосовое]`, `[Кружок]`, `[Видео]`, `[GIF]`),
+  запись в `group_messages` ВСЕГДА, `warning` одной строкой; адресованное голосовое/кружок/видео/гифка — весь блок разбора в `try`, сбой → `reply_api_error` («Не смогла скачать файл из Telegram…»), не необработанное исключение. Ветки документа/фото (`handle_message`, `handle_dev_message`) уже были в `try` с `reply_api_error`.
+- **`on_error`:** `NetworkError`/`TimedOut` (включая опрос без чата; `BadRequest` — подкласс `NetworkError` в PTB 22.8, но это ошибка нашего запроса: остаётся `error` с traceback) — `warning` одной строкой без traceback.
+- **Дневной обзор:** лог различает «не сгенерирован», «сгенерирован, но не доставлен» (в историю чата как доставленный не пишется) и «доставлен, но не записан в историю».
+
 ## Параллельная обработка апдейтов (v2.7.0, `PerChatUpdateProcessor`)
 
 ТЗ — `docs/claude/tz-concurrent-updates.md`, чек-лист — `docs/claude/staging-checklist-concurrent-updates.md`. До v2.7.0 PTB обрабатывал апдейты
