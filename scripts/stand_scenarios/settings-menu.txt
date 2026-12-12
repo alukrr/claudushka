@@ -52,9 +52,10 @@ a click: Назад
 expect: 💬 Активность: 20%
 expect: Изменил\(а\):
 b click: Характер
-b click: Язвительная
+b click: Деловая
 expect: всплывашка
 expect: админ
+b click: Назад
 b click: Автоигнор
 expect: всплывашка
 expect: админ
@@ -63,7 +64,7 @@ expect: Смотреть и менять могут админы чата
 expect_not: Сейчас:
 a click: Назад
 a click: Закрыть
-a: /activity 0
+a: /activity 20
 # второй /settings удаляет прежнее меню
 a: /settings
 a: /settings
