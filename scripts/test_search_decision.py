@@ -1,0 +1,219 @@
+"""Поиск после перехода служебки на Haiku 5.5 (ТЗ docs/claude/tz-search-decision.md, инцидент 2026-12-12): разбор решения «искать?»,
+промпт, лог пустого поиска Claude, пометка «(по поиску: …)» в истории. Без сети."""
+import logging
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+os.environ.setdefault("TELEGRAM_BOT_TOKEN", "x")
+os.environ.setdefault("ANTHROPIC_API_KEY", "x")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+_orig_mkdir = Path.mkdir
+Path.mkdir = lambda self, *a, **k: None if str(self).replace("\\", "/") == "/app/data" else _orig_mkdir(self, *a, **k)
+import api_errors  # noqa: E402
+import bot  # noqa: E402
+Path.mkdir = _orig_mkdir
+
+parse = api_errors.parse_search_decision
+
+
+# --- 1. разбор решения -------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw, expected", [
+    # живые ответы Haiku 5.5 с прода (дословно из лога 2026-12-12)
+    ("Поиск нужен: пользователь просит показать самые громкие новости за неделю, а текущая дата 2026-12-12.\n\n"
+     "news headlines week December 5-11 2026", "news headlines week December 5-11 2026"),
+    ("Поисковый запрос: новости за последние 5 дней 2026 декабря", "новости за последние 5 дней 2026 декабря"),
+    ("Ищу: ополчение Грузия 2008 вторжение России", "ополчение Грузия 2008 вторжение России"),
+    # варианты по ТЗ
+    ("Запрос — курс евро сегодня", "курс евро сегодня"),
+    ("Search query: Bahrain Grand Prix 2026 date", "Bahrain Grand Prix 2026 date"),
+    ("query: Trump war 2026", "Trump war 2026"),
+    ("Поиск нужен.\nПользователь утверждает, что Гран-при Бахрейна проходит в Малайзии 2–4 октября, это надо проверить.\n\n"
+     "Поисковый запрос: Формула 1 Гран-при Бахрейна 2026 дата", "Формула 1 Гран-при Бахрейна 2026 дата"),
+    ("Search needed: the user asks about the weather.\nweather Berlin today", "weather Berlin today"),
+    ("Нужен поиск\n«курс доллара сегодня»", "курс доллара сегодня"),
+    # прежние кейсы: голый запрос, кавычки
+    ("курс евро сегодня", "курс евро сегодня"),
+    ("'Trump war Persian Gulf 2026'", "Trump war Persian Gulf 2026"),
+    ("\"бензин цена Германия 2026\"", "бензин цена Германия 2026"),
+    ("Nobel prize 2026", "Nobel prize 2026"),            # не «NO»
+    ("NOAA hurricane forecast 2026", "NOAA hurricane forecast 2026"),
+])
+def test_valid_decisions(raw, expected):
+    assert parse(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [
+    "NO", "no", "No.", "NO\n\nЯ не могу рисовать.", "'NO'", "NO, поиск не нужен",
+    "Поиск не нужен.", "Поиск не нужен: обычная болтовня.\nкурс евро", "Search not needed",
+    "", "   \n  ",
+])
+def test_no_and_empty(raw):
+    assert parse(raw) is None
+
+
+@pytest.mark.parametrize("raw", [
+    # болтовня вместо классификации (стенд 2026-09-19) — по-прежнему отсекается
+    "Я понимаю, что вы делитесь своим опытом с нами.",
+    "Я понимаю, что вы делитесь своим опытом.\n\nЕсли хотите, могу поискать.",
+    "Это интересный вопрос, давайте разберёмся вместе с вами подробнее!",
+    # объявление решения без запроса / с пояснением вместо запроса
+    "Поиск нужен: пользователь спрашивает про новости.",
+    "Поиск нужен.\nПользователь просит найти свежие новости за прошлую неделю по теме.",
+    "Поиск нужен\n",
+    # префикс без запроса
+    "Поисковый запрос:",
+    # слишком длинная строка
+    "x " * 60,
+    # несколько строк без объявления решения — болтовня
+    "курс евро\nа ещё могу рассказать про доллар",
+])
+def test_invalid_decisions(raw):
+    assert parse(raw) is None
+
+
+def test_invalid_logs_warning_with_raw_head(caplog):
+    with caplog.at_level(logging.WARNING):
+        parse("Поиск нужен: просто пояснение.")
+    assert any("невалидный ответ" in r.getMessage() and "Поиск нужен" in r.getMessage() for r in caplog.records)
+
+
+def test_no_after_need_marker_does_not_warn(caplog):
+    with caplog.at_level(logging.WARNING):
+        parse("NO\n\nЯ не могу рисовать")
+    assert not caplog.records
+
+
+# --- 2. промпт should_search -------------------------------------------------------------------------------------
+
+def test_prompt_forbids_explanations(monkeypatch):
+    seen = {}
+
+    def fake(**kw):
+        seen.update(kw)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="NO")], stop_reason="end_turn",
+                               usage=SimpleNamespace(input_tokens=1, output_tokens=1))
+    monkeypatch.setattr(bot, "sync_create", fake)
+    bot.should_search("привет")
+    sys_text = seen["system"]
+    assert "Не пиши «Поиск нужен»" in sys_text and "Поисковый запрос:" in sys_text and "ТОЛЬКО слово NO" in sys_text
+    assert "Примеры:" in sys_text and sys_text.index("Не пиши «Поиск нужен»") < sys_text.index("Примеры:")
+
+
+# --- 3. пустой поиск Claude --------------------------------------------------------------------------------------
+
+def test_search_diag_has_only_types_and_counts():
+    blocks = [{"type": "thinking", "thinking": "СЕКРЕТНЫЙ ЗАПРОС"}, {"type": "server_tool_use", "input": {"query": "СЕКРЕТНЫЙ ЗАПРОС"}},
+              {"type": "server_tool_use"}, {"type": "web_search_tool_result"}]
+    d = bot.claude_search_diag(blocks, "max_tokens")
+    assert d == "stop_reason=max_tokens блоки: server_tool_use=2, thinking=1, web_search_tool_result=1"
+    assert "СЕКРЕТНЫЙ" not in d
+    assert bot.claude_search_diag([], None) == "stop_reason=None блоки: нет"
+
+
+class _Block:
+    def __init__(self, d):
+        self.d = d
+
+    def model_dump(self):
+        return self.d
+
+
+class _Client:
+    def __init__(self, blocks, stop):
+        self.calls = []
+        self.messages = self
+        self._r = SimpleNamespace(
+            content=[_Block(b) for b in blocks], stop_reason=stop,
+            usage=SimpleNamespace(input_tokens=100, output_tokens=50, cache_creation_input_tokens=0, cache_read_input_tokens=0,
+                                  server_tool_use=SimpleNamespace(web_search_requests=2)))
+
+    def create(self, **kw):
+        self.calls.append(kw)
+        return self._r
+
+
+def test_empty_text_logs_stop_reason_and_block_types_and_has_headroom(monkeypatch, caplog):
+    blocks = [{"type": "thinking", "thinking": "..."}, {"type": "web_search_tool_result", "content": []}]
+    client = _Client(blocks, "max_tokens")
+    monkeypatch.setattr(bot, "claude_search_client", client)
+    monkeypatch.setattr(bot, "_record_usage", lambda *a, **k: None)
+    with caplog.at_level(logging.WARNING):
+        text, urls, errors = bot._claude_search_call("запрос ЗАПРОС-123")
+    assert text == ""
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("текста нет" in m and "stop_reason=max_tokens" in m and "thinking=1" in m for m in msgs)
+    assert not any("ЗАПРОС-123" in m for m in msgs)
+    # запас на рассуждения Haiku 5.5: max_tokens больше видимого бюджета
+    assert client.calls[0]["max_tokens"] == bot.SEARCH_HAIKU_MAX_TOKENS + bot._headroom(bot.SEARCH_HAIKU_MODEL)
+    assert client.calls[0]["max_tokens"] > bot.SEARCH_HAIKU_MAX_TOKENS
+
+
+def test_text_present_no_empty_log(monkeypatch, caplog):
+    client = _Client([{"type": "text", "text": "Курс 1.09"}], "end_turn")
+    monkeypatch.setattr(bot, "claude_search_client", client)
+    monkeypatch.setattr(bot, "_record_usage", lambda *a, **k: None)
+    with caplog.at_level(logging.WARNING):
+        assert bot._claude_search_call("q")[0] == "Курс 1.09"
+    assert not any("текста нет" in r.getMessage() for r in caplog.records)
+
+
+# --- 4. пометка «(по поиску: …)» в истории -------------------------------------------------------------------------
+
+def test_note_domains_limit_and_length():
+    src = [("bfm.ru", "https://bfm.ru/a"), ("www.rg.ru", "https://www.rg.ru/b"), ("bfm.ru", "https://bfm.ru/c"),
+           ("tass.ru", "https://tass.ru/d"), ("lenta.ru", "https://lenta.ru/e")]
+    assert bot.search_history_note("результаты", src) == "(по поиску: bfm.ru, rg.ru, tass.ru)"
+    long_src = [(f"очень-длинное-имя-сайта-{i}.example.com", f"https://x{i}.example.com") for i in range(3)]
+    note = bot.search_history_note("результаты", long_src)
+    assert len(note) <= bot.SEARCH_NOTE_MAX_CHARS and note.startswith("(по поиску")
+    assert bot.search_history_note("результаты", ["https://www.dw.com/x"]) == "(по поиску: dw.com)"
+
+
+def test_note_without_sources_and_without_search():
+    assert bot.search_history_note("результаты Tavily", []) == "(по поиску)"
+    assert bot.search_history_note("", [("a.ru", "https://a.ru")]) == ""
+
+
+def test_with_search_note_only_for_nonempty():
+    assert bot.with_search_note("Ответ", "(по поиску: a.ru)") == "Ответ\n(по поиску: a.ru)"
+    assert bot.with_search_note("Ответ", "") == "Ответ"
+    assert bot.with_search_note("", "(по поиску)") == ""
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Ответ про новости\n(по поиску: bfm.ru, rg.ru)", "Ответ про новости"),
+    ("Ответ про новости (по поиску: bfm.ru)", "Ответ про новости"),
+    ("Ответ\n\n(по поиску)\n", "Ответ"),
+    ("(по поиску: dw.com)\nОтвет", "Ответ"),
+])
+def test_leaked_note_is_stripped(text, expected):
+    out, leaked = bot.strip_leaked_service_note(text)
+    assert (out, leaked) == (expected, True)
+
+
+@pytest.mark.parametrize("text", [
+    "Обычный ответ", "Я ищу (по поиску Google) и нахожу много", "Ответ (по поиску в интернете ничего нет) и дальше текст",
+])
+def test_ordinary_text_untouched(text):
+    assert bot.strip_leaked_service_note(text) == (text, False)
+
+
+def test_core_rules_mention_note():
+    assert "(по поиску: …)" in bot._core_rules()
+
+
+def test_history_save_sites_use_note():
+    """handle_message: пометка добавляется к saved_text ДО записи, и обе ветки (группа, личка) пишут именно saved_text;
+    в Telegram уходит assistant_text (без пометки)."""
+    import inspect
+    src = inspect.getsource(bot.handle_message)
+    assert "saved_text = with_search_note(saved_text, search_history_note(search_results, search_sources))" in src
+    assert src.index("with_search_note(saved_text") < src.index('db.save_message(user_id, "assistant", saved_text)')
+    assert 'db.save_group_message(chat_id, context_bot_id, "Клодушка", saved_text, is_bot=True)' in src
+    assert 'db.save_group_message(chat_id, context_bot_id, "Клодушка", assistant_text, is_bot=True)' not in src
+    assert "chunks = [assistant_text[i:i + 4096]" in src
