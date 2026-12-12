@@ -121,6 +121,7 @@ Guardrails по длительности (не тратим ffmpeg/API на ма
   «не подмешивает описание, если есть caption»).
 
 ## Пассивное распознавание в группе (даже без упоминания бота)
+**Сбой скачивания/распознавания (v3.1.1)** не обрывает апдейт: `_passive_media` / `_passive_photo_row` → строка без содержимого (`[Фото] подпись`, `[Голосовое]`, `[Кружок]`, `[Видео]`, `[GIF]`), запись в `group_messages` ВСЕГДА, `warning` одной строкой (`docs/claude/api-errors.md` → «Сбои связи с Telegram»).
 В блоке `if is_group and update.message:` (самое начало `handle_message`, работает ДО
 проверки `is_bot_mentioned` — то же место, что пишет плейсхолдеры `[Фото]`/`[Файл: ...]`
 и триггерит `extract_all_participants_memory`, см. `docs/claude/memory.md`) добавлены

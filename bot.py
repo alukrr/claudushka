@@ -23,7 +23,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, LinkPreviewOptions, MenuButtonWebApp, ReactionTypeEmoji, Update, WebAppInfo
 from telegram.constants import ReactionEmoji
-from telegram.error import BadRequest, ChatMigrated, Forbidden, NetworkError, RetryAfter, TelegramError
+from telegram.error import BadRequest, ChatMigrated, Forbidden, NetworkError, RetryAfter, TelegramError, TimedOut
+from telegram.request import BaseRequest, HTTPXRequest
+import httpx
 from datetime import datetime, timedelta, time as dt_time
 from zoneinfo import ZoneInfo
 from telegram.ext import (
@@ -700,6 +702,88 @@ def unreact(message) -> None:
     except Exception:
         logger.exception("unreact: не прочитала собственную реакцию из message_reactions")
     _queue_reaction(message, restore)
+
+
+# --- Сбои связи с Telegram (ТЗ docs/claude/tz-tg-network.md, docs/claude/api-errors.md → «Сбои связи с Telegram») ---
+
+TG_CONNECT_RETRY_DELAYS = (0.5, 1.5)   # паузы перед 1-м и 2-м повтором; больше двух повторов не делаем
+
+
+def _tg_request_not_sent(err: BaseException) -> bool:
+    """Запрос ЗАВЕДОМО не ушёл в Telegram: оборвалась установка соединения (ConnectError / ConnectTimeout).
+    ReadTimeout/WriteTimeout/RemoteProtocolError/ReadError — запрос мог дойти, повтор продублирует сообщение; PoolTimeout — перегрузка, не сеть."""
+    cause = err.__cause__
+    if isinstance(err, TimedOut):                 # TimedOut — подкласс NetworkError: проверять первым
+        return isinstance(cause, httpx.ConnectTimeout)
+    if isinstance(err, NetworkError):
+        return isinstance(cause, httpx.ConnectError)
+    return False
+
+
+def _multipart_resendable(request_data) -> bool:
+    """multipart (файлы) можно отправить второй раз, только если содержимое — байты, а не одноразовый поток."""
+    if request_data is None:
+        return True
+    try:
+        parts = request_data.multipart_data
+    except Exception:
+        return False
+    for value in parts.values():
+        content = value[1] if isinstance(value, tuple) and len(value) > 1 else value
+        if not isinstance(content, (bytes, bytearray)):
+            return False
+    return True
+
+
+class RetryingHTTPXRequest(HTTPXRequest):
+    """Обычные запросы к Bot API (НЕ get_updates — опрос PTB повторяет сам): повтор при сбое установки соединения.
+    Повторяется только `_tg_request_not_sent` (до двух раз, паузы TG_CONNECT_RETRY_DELAYS), остальное — как у PTB.
+    Токен бота стоит в `url`: в лог идёт только метод Bot API (последний сегмент пути) и имя класса причины."""
+
+    async def do_request(self, url, method, request_data=None, read_timeout=BaseRequest.DEFAULT_NONE,
+                         write_timeout=BaseRequest.DEFAULT_NONE, connect_timeout=BaseRequest.DEFAULT_NONE,
+                         pool_timeout=BaseRequest.DEFAULT_NONE):
+        attempt = 0
+        while True:
+            try:
+                return await super().do_request(
+                    url, method, request_data=request_data, read_timeout=read_timeout, write_timeout=write_timeout,
+                    connect_timeout=connect_timeout, pool_timeout=pool_timeout)
+            except (NetworkError, TimedOut) as err:
+                if attempt >= len(TG_CONNECT_RETRY_DELAYS) or not _tg_request_not_sent(err) \
+                        or not _multipart_resendable(request_data):
+                    raise
+                delay = TG_CONNECT_RETRY_DELAYS[attempt]
+                attempt += 1
+                logger.warning(f"Telegram {str(url).rsplit('/', 1)[-1]}: соединение не установилось "
+                               f"({type(err.__cause__).__name__}), повтор {attempt}/{len(TG_CONNECT_RETRY_DELAYS)} через {delay} с")
+                await asyncio.sleep(delay)
+
+
+async def _typing(bot, chat_id: int, action: str = "typing") -> None:
+    """«Печатает…» — best-effort: сбой индикатора не должен ронять обработку сообщения (как в _keep_chat_action)."""
+    try:
+        await bot.send_chat_action(chat_id=chat_id, action=action)
+    except Exception as e:
+        logger.debug(f"chat_action {action} failed chat={chat_id}: {type(e).__name__}")
+
+
+async def _passive_media(kind: str, coro, default=None):
+    """Пассивное распознавание медиа для транскрипта группы: сбой (скачивание, модель) → default, а не обрыв апдейта —
+    строка в group_messages должна лечь ВСЕГДА (иначе модель потом «выдумывает», инцидент 2026-08-31)."""
+    try:
+        return await coro
+    except Exception as e:
+        cause = type(e.__cause__).__name__ if e.__cause__ else "-"
+        logger.warning(f"Пассивное распознавание ({kind}) не удалось, строка без содержимого: {type(e).__name__} ({cause})")
+        return default
+
+
+async def _passive_photo_row(context, photo, caption: str) -> str:
+    """Строка group_messages для фото: «[Фото: описание] подпись»; сбой скачивания/распознавания → «[Фото] подпись»."""
+    description = await _passive_media("фото", _recognize_photo_for_context(context, photo))
+    text = f"[Фото: {description}]" if description else "[Фото]"
+    return f"{text} {caption}".strip()
 
 
 # --- Вызов Anthropic API из async-хендлеров ---
@@ -4525,6 +4609,7 @@ async def daily_chat_review(context: ContextTypes.DEFAULT_TYPE):
             if human < REVIEW_MIN_HUMAN_MSGS:
                 continue
             usage_ctx.set((chat_id, "group", None))
+            _delivered = False   # обзор ушёл в чат — для лога ошибки (различаем «не сгенерирован» и «не записан»)
             try:
                 prepared = await prepare_review_input(chat_id, entries)
                 if not prepared:
@@ -4544,14 +4629,22 @@ async def daily_chat_review(context: ContextTypes.DEFAULT_TYPE):
                 # Подсказку про отключение добавляет КОД, не модель. В транскрипт кладём обзор
                 # без неё — иначе модель начнёт копировать хвост в живые ответы.
                 _first_id = None
-                for part in split_telegram_text(review, DAILY_REVIEW_FOOTER):
-                    _m = await context.bot.send_message(chat_id=chat_id, text=part)
-                    _first_id = _first_id or _sent_id(_m)
+                try:
+                    for part in split_telegram_text(review, DAILY_REVIEW_FOOTER):
+                        _m = await context.bot.send_message(chat_id=chat_id, text=part)
+                        _first_id = _first_id or _sent_id(_m)
+                except Exception as e:
+                    # обзор СГЕНЕРИРОВАН (деньги потрачены), но не доставлен: в историю чата как доставленный не пишем
+                    logger.error(f"Daily review for {chat_id}: сгенерирован, но не доставлен ({type(e).__name__}): {e}")
+                    continue
+                _delivered = True
                 db.save_group_message(chat_id, context_bot_id, "Клодушка",
                                       _review_history_text(human, review), is_bot=True, tg_message_id=_first_id)
                 logger.info(f"Daily review sent to {chat_id} (branch {branch}, {len(entries)} msgs)")
             except Exception as e:
-                logger.error(f"Daily review error for {chat_id}: {e}")
+                logger.error(f"Daily review for {chat_id}: "
+                             + ("доставлен, но не записан в историю" if _delivered else "не сгенерирован")
+                             + f" ({type(e).__name__}): {e}")
     finally:
         usage_ctx.set(None)
 
@@ -6374,7 +6467,7 @@ async def cmd_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if human < REVIEW_MIN_HUMAN_MSGS:
         await update.message.reply_text("Маловато сообщений для обзора.")
         return
-    await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+    await _typing(context.bot, chat_id)
     try:
         prepared = await prepare_review_input(chat_id, entries)
         if not prepared:
@@ -8272,7 +8365,7 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     query = " ".join(context.args)
     react(update.message, REACTION_SEARCH)
-    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+    await _typing(context.bot, update.effective_chat.id)
     try:
         results, search_sources = "", []
         # /search: провайдер чата и его цепочка (haiku), пусто → Tavily.
@@ -9324,6 +9417,10 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
             s in str(err).lower() for s in ("not enough rights", "chat_write_forbidden", "have no rights", "chat not found"))):
         logger.warning(f"Telegram не дал отправить ({where}): {err}")
         return
+    # BadRequest в PTB — подкласс NetworkError: это ошибка НАШЕГО запроса («can't parse entities», «message is too long»), не сбой связи — остаётся error с traceback.
+    if isinstance(err, NetworkError) and not isinstance(err, BadRequest):     # включает TimedOut: сбой связи с Telegram (в т.ч. опрос get_updates без чата) — штатный шум
+        logger.warning(f"Сбой связи с Telegram ({where}): {type(err).__name__}: {err}")
+        return
     logger.error(f"Необработанное исключение в хендлере ({where}): {err}", exc_info=err)
 
 
@@ -9680,7 +9777,7 @@ async def _dev_answer(message, context, user_id: int, *, user_text: str, images:
     пользователю, файлы из [[FILE]] — в workspace и документами, пара реплик — в dev_messages."""
     images = images or []
     chat_id = user_id
-    await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+    await _typing(context.bot, chat_id)
     files = await asyncio.to_thread(ws_load, user_id)
     inctx, skipped = ws_partition(files)
     system = build_dev_system(ws_block_text(files, inctx, skipped))
@@ -9880,7 +9977,7 @@ async def handle_dev_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
             elif stored:
                 await _dev_after_upload(message, context, user_id, [stored], [message.caption or ""])
         elif message.photo:
-            await context.bot.send_chat_action(chat_id=user_id, action="typing")
+            await _typing(context.bot, user_id)
             photo_file = await context.bot.get_file(message.photo[-1].file_id)
             b64 = base64.b64encode(bytes(await photo_file.download_as_bytearray())).decode()
             if message.media_group_id:
@@ -10200,9 +10297,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if media_gated:
                 _save_row(f"[Фото] {caption}".strip())
             else:
-                description = await _recognize_photo_for_context(context, update.message.photo[-1])
-                text = f"[Фото: {description}]" if description else "[Фото]"
-                _save_row(f"{text} {caption}".strip())
+                _save_row(await _passive_photo_row(context, update.message.photo[-1], caption))
         elif update.message.animation:
             # ПЕРЕД document: Telegram зеркалит GIF ещё и в message.document (легаси-совместимость
             # с ботами, не знающими про animation) — если проверить document раньше, вся ветка
@@ -10218,7 +10313,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if media_gated:
                 _save_row(f"[GIF] {cap}".strip())
             else:
-                video_description_cache = await _recognize_video(context, update.message.animation)
+                video_description_cache = await _passive_media("GIF", _recognize_video(context, update.message.animation))
                 text = f"[GIF: {video_description_cache}]" if video_description_cache else "[GIF]"
                 _save_row(f"{text} {cap}".strip())
         elif update.message.document:
@@ -10231,23 +10326,22 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if media_gated:
                 _save_row(f"[Видео] {cap}".strip())
             else:
-                video_description_cache = await _recognize_video(context, update.message.video)
+                video_description_cache = await _passive_media("видео", _recognize_video(context, update.message.video))
                 text = f"[Видео: {video_description_cache}]" if video_description_cache else "[Видео]"
                 _save_row(f"{text} {cap}".strip())
         elif update.message.voice:
             if media_gated:
                 _save_row("[Голосовое]")
             else:
-                voice_transcript_cache = await _recognize_voice(context, update.message.voice)
+                voice_transcript_cache = await _passive_media("голосовое", _recognize_voice(context, update.message.voice))
                 text = f"[Голосовое] {voice_transcript_cache}" if voice_transcript_cache else "[Голосовое]"
                 _save_row(text)
         elif update.message.video_note:
             if media_gated:
                 _save_row("[Кружок]")
             else:
-                voice_transcript_cache, video_note_description_cache = await _recognize_video_note(
-                    context, update.message.video_note
-                )
+                voice_transcript_cache, video_note_description_cache = await _passive_media(
+                    "кружок", _recognize_video_note(context, update.message.video_note), default=(None, None))
                 _save_row(_video_note_row_text(voice_transcript_cache, video_note_description_cache))
         # Извлечение памяти для всех участников — каждые MEMORY_EXTRACT_EVERY_CHAT сообщений,
         # независимо от того, упомянут бот или нет. Каденс считается по дельте
@@ -10318,51 +10412,57 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # --- Голос/кружочек/видео → user_text, дальше идут по ОБЫЧНОМУ диалоговому пайплайну
     # (не отдельная Q&A-ветка, как фото) — "как будто написал текстом", была идея Алексея.
     if not user_text:
-        if update.message.voice:
-            transcript = voice_transcript_cache if is_group else await _recognize_voice(context, update.message.voice)
-            if is_group and media_gated:
-                # Пассивное распознавание выключено (кэш пуст не из-за сбоя), но бот адресован реплаем и все проверки выше
-                # пройдены — платим за распознавание только теперь. Строку group_messages (голое «[Голосовое]»)
-                # дополняем расшифровкой: диалог группы собирает контекст из неё (docs/claude/media.md).
-                transcript = await _recognize_voice(context, update.message.voice)
+        try:
+            if update.message.voice:
+                transcript = voice_transcript_cache if is_group else await _recognize_voice(context, update.message.voice)
+                if is_group and media_gated:
+                    # Пассивное распознавание выключено (кэш пуст не из-за сбоя), но бот адресован реплаем и все проверки выше
+                    # пройдены — платим за распознавание только теперь. Строку group_messages (голое «[Голосовое]»)
+                    # дополняем расшифровкой: диалог группы собирает контекст из неё (docs/claude/media.md).
+                    transcript = await _recognize_voice(context, update.message.voice)
+                    if transcript:
+                        db.update_last_group_message(chat_id, user_id, f"{_fp}[Голосовое]", f"{_fp}[Голосовое] {transcript}")
+                if not transcript:
+                    await update.message.reply_text("Не смогла разобрать голосовое — плохое качество или слишком длинное.")
+                    return
+                user_text = transcript
+            elif update.message.video_note:
+                if is_group and not media_gated:
+                    transcript, description = voice_transcript_cache, video_note_description_cache
+                else:
+                    transcript, description = await _recognize_video_note(context, update.message.video_note)
+                    if is_group and (transcript or description):
+                        # как для голосового: пассивный блок строку не распознавал (media_gated), дополняем её
+                        db.update_last_group_message(chat_id, user_id, f"{_fp}[Кружок]", _fp + _video_note_row_text(transcript, description))
+                parts = []
                 if transcript:
-                    db.update_last_group_message(chat_id, user_id, f"{_fp}[Голосовое]", f"{_fp}[Голосовое] {transcript}")
-            if not transcript:
-                await update.message.reply_text("Не смогла разобрать голосовое — плохое качество или слишком длинное.")
-                return
-            user_text = transcript
-        elif update.message.video_note:
-            if is_group and not media_gated:
-                transcript, description = voice_transcript_cache, video_note_description_cache
-            else:
-                transcript, description = await _recognize_video_note(context, update.message.video_note)
-                if is_group and (transcript or description):
-                    # как для голосового: пассивный блок строку не распознавал (media_gated), дополняем её
-                    db.update_last_group_message(chat_id, user_id, f"{_fp}[Кружок]", _fp + _video_note_row_text(transcript, description))
-            parts = []
-            if transcript:
-                parts.append(f"Сказано: {transcript}")
-            if description:
-                parts.append(f"Видно: {description}")
-            if not parts:
-                await update.message.reply_text("Не смогла разобрать кружочек.")
-                return
-            user_text = "Кружочек. " + ". ".join(parts)
-        elif update.message.video:
-            # В группе уже посчитано в пассивном блоке (video_description_cache) — не дублируем вызов.
-            description = video_description_cache if is_group else await _recognize_video(context, update.message.video)
-            if not description:
-                await update.message.reply_text("Видео больше 20 МБ — Telegram не даёт ботам скачивать такие файлы."
-                                                if tg_file_too_big(update.message.video) else "Не смогла разобрать видео.")
-                return
-            user_text = f"[Видео: {description}]"
-        elif update.message.animation:
-            description = video_description_cache if is_group else await _recognize_video(context, update.message.animation)
-            if not description:
-                await update.message.reply_text("Гифка больше 20 МБ — Telegram не даёт ботам скачивать такие файлы."
-                                                if tg_file_too_big(update.message.animation) else "Не смогла разобрать гифку.")
-                return
-            user_text = f"[GIF: {description}]"
+                    parts.append(f"Сказано: {transcript}")
+                if description:
+                    parts.append(f"Видно: {description}")
+                if not parts:
+                    await update.message.reply_text("Не смогла разобрать кружочек.")
+                    return
+                user_text = "Кружочек. " + ". ".join(parts)
+            elif update.message.video:
+                # В группе уже посчитано в пассивном блоке (video_description_cache) — не дублируем вызов.
+                description = video_description_cache if is_group else await _recognize_video(context, update.message.video)
+                if not description:
+                    await update.message.reply_text("Видео больше 20 МБ — Telegram не даёт ботам скачивать такие файлы."
+                                                    if tg_file_too_big(update.message.video) else "Не смогла разобрать видео.")
+                    return
+                user_text = f"[Видео: {description}]"
+            elif update.message.animation:
+                description = video_description_cache if is_group else await _recognize_video(context, update.message.animation)
+                if not description:
+                    await update.message.reply_text("Гифка больше 20 МБ — Telegram не даёт ботам скачивать такие файлы."
+                                                    if tg_file_too_big(update.message.animation) else "Не смогла разобрать гифку.")
+                    return
+                user_text = f"[GIF: {description}]"
+        except Exception as e:
+            # скачивание/распознавание адресованного медиа упало (сбой связи с Telegram и т.п.): человеческий ответ, не необработанное исключение
+            await api_errors.reply_api_error(update.message.reply_text, e, context_label=f"медиа chat={chat_id} uid={user_id}",
+                                             default="Не смогла скачать файл из Telegram — попробуй отправить ещё раз.")
+            return
 
     # --- Подхватываем контекст реплая ---
     reply_context = ""
@@ -10423,7 +10523,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-        await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+        await _typing(context.bot, chat_id)
         try:
             file = await context.bot.get_file(doc.file_id)
             file_bytes = await file.download_as_bytearray()
@@ -10469,7 +10569,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # --- Handle photo/image ---
     if has_photo:
-        await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+        await _typing(context.bot, chat_id)
         try:
             photo = update.message.photo[-1]  # largest size
             photo_file = await context.bot.get_file(photo.file_id)
@@ -10569,7 +10669,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Main conversation
     try:
-        await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+        await _typing(context.bot, chat_id)
 
         # Поиск: should_search → провайдер чата (haiku | Tavily) → результаты в служебный блок.
         search_query, search_results, search_sources = await search_with_provider(
@@ -11391,7 +11491,7 @@ def main():
         db.get_or_create_user(admin_id, full_name="Aleksei" if admin_id == 592441 else None)
         db.set_role(admin_id, "admin")
 
-    app = (Application.builder().token(TELEGRAM_BOT_TOKEN).post_init(post_init).post_shutdown(post_shutdown)
+    app = (Application.builder().token(TELEGRAM_BOT_TOKEN).request(RetryingHTTPXRequest()).post_init(post_init).post_shutdown(post_shutdown)
            .concurrent_updates(PerChatUpdateProcessor(MAX_CONCURRENT_UPDATES)).build())
 
     # group=-1 — раньше всех: usage_ctx, регистрация неизвестных групп, баны.
