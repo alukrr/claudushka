@@ -2233,13 +2233,18 @@ OPENAI_ACCOUNT_CODES = ("insufficient_quota", "billing_hard_limit_reached", "bil
                         "organization_must_be_verified", "model_not_found")
 
 
+OPENAI_KEY_IN_TEXT_RE = re.compile(r"sk-[A-Za-z0-9_\-*.]+")
+
+
 def _openai_error_parts(resp) -> tuple[str, str]:
-    """(код, сообщение) из тела ошибки OpenAI: {"error": {"code", "type", "message"}}; нет тела — («», «HTTP nnn»)."""
+    """(код, сообщение) из тела ошибки OpenAI: {"error": {"code", "type", "message"}}; нет тела — («», «HTTP nnn»).
+    Сообщение при неверном ключе содержит его замаскированный кусок («sk-proj-ab***xyz») — вычищаем: оно идёт в лог и админу."""
     try:
         err = resp.json().get("error") or {}
     except Exception:
         err = {}
-    return str(err.get("code") or err.get("type") or ""), str(err.get("message") or f"HTTP {resp.status_code}")
+    message = str(err.get("message") or f"HTTP {resp.status_code}")
+    return str(err.get("code") or err.get("type") or ""), OPENAI_KEY_IN_TEXT_RE.sub("sk-…", message)
 
 
 async def _openai_account_alert(reason: str, detail: str) -> None:

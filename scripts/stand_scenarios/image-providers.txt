@@ -28,7 +28,7 @@ expect_not: Traceback|Exception|ответил
 # Шаг 4: Flare, литерал в кавычках и намерение без кавычек
 a: /flare
 expect: GPT Image 2.6 Flare
-a: нарисуй "синий дом на холме"
+a: ${TESTER_BOT} нарисуй "синий дом на холме"
 expect: \[фото\].*Модель: GPT Image 2.6 Flare
 a: ${TESTER_BOT} нарисуй зелёного дракона
 expect: Модель: GPT Image 2.6 Flare|.{5,}

@@ -168,6 +168,12 @@ def test_openai_account_problem_alerts_admin_with_cooldown(net):
     assert len(net["calls"]) == 3
 
 
+def test_openai_error_text_never_carries_key_fragment(net):
+    net["queue"] = [err_body(401, "invalid_api_key", "Incorrect API key provided: sk-proj-ab*********wxyz. You can find your API key at https://x")]
+    run(bot._try_openai_image("x", provider_key="flare"))
+    assert net["alerts"] and "sk-proj" not in net["alerts"][0] and "wxyz" not in net["alerts"][0] and "sk-…" in net["alerts"][0]
+
+
 def test_openai_timeout_not_retried(net):
     import requests
     net["queue"] = [requests.Timeout("slow")]
