@@ -182,7 +182,7 @@ def test_pool_gone_commands_stubs_and_neon_switches(monkeypatch):
     assert not hasattr(bot, "cmd_carbon") and not hasattr(bot, "cmd_luna")
     src = Path(bot.__file__).read_text(encoding="utf-8")
     assert 'CommandHandler(["carbon", "luna"], cmd_pool_model_gone)' in src
-    assert 'CommandHandler(["gptimage", "flare", "gpt25f", "sunburst", "gpt25s"], cmd_pool_image_gone)' in src
+    assert 'CommandHandler(["gptimage", "gpt25f", "gpt25s"], cmd_pool_image_gone)' in src
 
 
 @pytest.mark.parametrize("cmd,key,mid", [("cmd_flash", "flash_g", "google-direct/gemini-3.8-flash"),
@@ -237,7 +237,7 @@ def test_models_listing_google_only(monkeypatch):
     assert text.index("Gemini напрямую у Google") < text.index("/argon_g") < text.index("/neon_g") < text.index("/flash_g") < text.index("/lite")
     assert "▸ /haiku" in text and "Haiku 5.5" in text.splitlines()[0] and "▸ /lite" not in text and "$0.275/$1.65" in text and "$0.11/$0.55" in text
     assert text.index("Claude напрямую") < text.index("/haiku") < text.index("Gemini напрямую у Google")
-    for gone in ("/carbon", "/luna", "/gptimage", "/flare", "/sunburst", "hydrogen", "gpt (", "через пул"):
+    for gone in ("/carbon", "/luna", "/gptimage", "hydrogen", "gpt (", "через пул"):
         assert gone not in text.lower(), gone
     assert "только Claude Haiku 5.5" in text and "картинок нет" in text
 
@@ -248,7 +248,7 @@ def test_help_texts_have_no_dead_models():
     assert "haiku → lite → flash_g" in bot.ADMIN_HELP and "argon_g → neon_g → haiku" in bot.ADMIN_HELP
     for text in (bot.USER_HELP, bot.ADMIN_HELP):
         assert "GPT-6 Luna (единственная" not in text and "Gemini 4 Carbon —" not in text
-        assert "рисовать через GPT Image" not in text
+        assert "/gptimage" not in text.replace("/gptimage /gpt25f /gpt25s", "")     # убранные команды — только в строке про «больше нет»
     assert "Claude Haiku" in bot.TIER_FREE_MSG and "без картинок" in bot.TIER_FREE_MSG and "GPT" not in bot.TIER_FREE_MSG
 
 
@@ -401,11 +401,11 @@ def test_free_has_no_image_provider_and_paid_keeps_choice(monkeypatch):
     monkeypatch.setattr(bot, "chat_tier", lambda c: "free")
     assert bot.get_chat_image_provider(1) is None
     monkeypatch.setattr(bot, "chat_tier", lambda c: "paid")
-    monkeypatch.setattr(bot.db, "get_chat_image_provider_db", lambda c: "flare")        # провайдер пула из старой БД — дефолт платного
+    monkeypatch.setattr(bot.db, "get_chat_image_provider_db", lambda c: "gpt")          # провайдер пула из старой БД — дефолт платного (flare/sunburst с 2026-12-13 снова живые: GPT Image 2.6 напрямую)
     assert bot.get_chat_image_provider(1) == bot.db.DEFAULT_IMAGE_PROVIDER == "banana"
     monkeypatch.setattr(bot.db, "get_chat_image_provider_db", lambda c: "bananapro")
     assert bot.get_chat_image_provider(1) == "bananapro"
-    assert set(bot.IMAGE_PROVIDERS) == {"banana", "bananapro"}
+    assert set(bot.IMAGE_PROVIDERS) == {"banana", "bananapro", "banana3", "sunburst", "flare"}
 
 
 def test_free_image_blocked_explicit_replies_silent_does_not(monkeypatch):
