@@ -37,6 +37,7 @@
     a react: bot 1 😁       — то же, но n считается среди сообщений БОТА (1 — его последнее)
     a see: [bot] N          — прочитать реакции на N-е с конца сообщение чата (с `bot` — среди сообщений бота): в лог и в `expect:`/`expect_not:`
                               попадает строка «реакции: 😁×1 👍×2» или «реакции: нет»
+    a quote: 3 | текст      — ответ реплаем С ЦИТАТОЙ: цитируется 3-я непустая строка последнего сообщения бота (в этом чате), дальше — текст ответа
     a edit: 2 новый текст   — поправить 2-е с конца СВОЁ сообщение (у фото/файла — подпись); обычно `a!` + `silent N` (бот на правку не отвечает)
     a forward: 3            — переслать 3-е с конца сообщение чата (любой отправитель) в тот же чат; `a forward: 3 -> ${TESTER_GROUP_2}` — в другой
     a read: N               — прочитать тексты N последних сообщений чата (от старых к новым): в лог и в `expect:`/`expect_not:`
@@ -60,11 +61,12 @@ SCEN_DIR = Path(os.environ.get("TESTER_SCENARIOS", "/app/scenarios"))
 CONF_FILE = DATA_DIR / "tester.env"
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
 VAR_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
-ACT_RE = re.compile(r"^([a-z][a-z0-9_]{0,15})(!?)(?:\s+(reply|click|file|voice|rename|react|see|read|edit|forward))?\s*:\s?(.*)$")
+ACT_RE = re.compile(r"^([a-z][a-z0-9_]{0,15})(!?)(?:\s+(reply|click|file|voice|rename|react|see|read|edit|forward|quote))?\s*:\s?(.*)$")
 REACT_RE = re.compile(r"^(bot\s+)?(\d{1,3})\s+(\S+)$")      # `a react: [bot] N эмодзи|-`
 SEE_RE = re.compile(r"^(bot\s+)?(\d{1,3})$")                  # `a see: [bot] N`
 EDIT_RE = re.compile(r"^(\d{1,3})\s+(\S.*)$", re.S)          # `a edit: N новый текст`
 READ_RE = re.compile(r"^[1-9]\d?$")                          # `a read: N`
+QUOTE_RE = re.compile(r"^(\d{1,2})\s*\|\s*(\S.*)$", re.S)           # `a quote: N | текст ответа`
 FORWARD_RE = re.compile(r"^(\d{1,3})(?:\s*->\s*(\S+))?$")    # `a forward: N [-> чат]`
 RENAME_MAX = 64                       # лимит Telegram на first_name
 
@@ -96,7 +98,7 @@ class ScenarioError(Exception):
 
 @dataclass
 class Step:
-    kind: str            # to | send | reply | click | file | voice | rename | react | see | read | edit | forward | expect | expect_not | silent | sleep | timeout | settle
+    kind: str            # to | send | reply | click | file | voice | rename | react | see | read | edit | forward | quote | expect | expect_not | silent | sleep | timeout | settle
     line: int
     arg: str = ""
     who: str = ""
@@ -175,6 +177,10 @@ def parse_scenario(text: str, conf: dict, strict: bool = True) -> list[Step]:
                 body = body.replace("\\n", "\n")
                 if not EDIT_RE.match(body.strip()):
                     raise ScenarioError(f"строка {n}: `edit` ждёт «N новый текст», а не {body!r}")
+            if verb == "quote":
+                body = body.replace("\\n", "\n")
+                if not QUOTE_RE.match(body.strip()):
+                    raise ScenarioError(f"строка {n}: `quote` ждёт «N | текст ответа», а не {body!r}")
             if verb == "forward" and not FORWARD_RE.match(body.strip()):
                 raise ScenarioError(f"строка {n}: `forward` ждёт «N» или «N -> чат», а не {body!r}")
             if verb == "rename" and len(body.strip()) > RENAME_MAX:
@@ -507,6 +513,18 @@ class Runner:
             reply_to = self.last_bot_msg.get(self._key(st.who))
             if not reply_to:
                 raise ScenarioError(f"строка {st.line}: не на что отвечать — бот ещё ничего не прислал в этом чате")
+        quote_text = None
+        if st.kind == "quote":
+            qm = QUOTE_RE.match(st.arg)
+            qn, reply_body = int(qm.group(1)), qm.group(2)
+            reply_to = self.last_bot_msg.get(self._key(st.who))
+            if not reply_to:
+                raise ScenarioError(f"строка {st.line}: нечего цитировать — бот ещё ничего не прислал в этом чате")
+            src = await c.get_messages(ent, ids=reply_to)
+            lines = [ln.strip() for ln in (getattr(src, "raw_text", None) or "").split("\n") if ln.strip()]
+            if len(lines) < qn:
+                raise ScenarioError(f"строка {st.line}: в последнем сообщении бота {len(lines)} непустых строк, а нужна {qn}-я")
+            quote_text = lines[qn - 1]
         if st.kind in ("file", "voice"):
             path_s, _, caption = st.arg.partition("|")
             path = Path(path_s.strip())
@@ -516,6 +534,14 @@ class Runner:
                 raise ScenarioError(f"строка {st.line}: нет файла {path}")
             sent = await c.send_file(ent, str(path), caption=caption.strip() or None, voice_note=st.kind == "voice")
             self.log(f"{st.who} → [{st.kind}: {path.name}] {caption.strip()}".rstrip())
+        elif quote_text is not None:
+            from telethon import functions, types
+            import random
+            await c(functions.messages.SendMessageRequest(
+                peer=ent, message=reply_body, random_id=random.getrandbits(63), no_webpage=True,
+                reply_to=types.InputReplyToMessage(reply_to_msg_id=reply_to, quote_text=quote_text)))
+            sent = (await c.get_messages(ent, limit=1))[0]   # своё только что отправленное: от него считаем ответ бота
+            self.log(f"{st.who} → ↩❝ {quote_text[:80]}❞ {reply_body}" + ("" if st.wait else "   (без ожидания)"))
         else:
             sent = await c.send_message(ent, st.arg, reply_to=reply_to, link_preview=False)
             mark = "↩ " if reply_to else ""
