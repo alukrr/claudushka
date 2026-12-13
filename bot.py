@@ -212,6 +212,10 @@ BAN_DURATION = 3600  # бан после провала капчи (не пут�
 # Reply на реплику самого бота: цитата в reply_context (сама реплика может быть далеко за окном истории,
 # а модель без цитаты не знает, КАКУЮ из её реплик процитировали). Лимит по размеру — инвариант проекта.
 BOT_REPLY_QUOTE_CHARS = 500
+# Реплай С ЦИТАТОЙ (Telegram: message.quote — выделенный фрагмент): в контекст идёт именно фрагмент, а не начало
+# длинного сообщения; плюс короткое начало самого сообщения (о чём оно). Оба — лимиты по размеру.
+REPLY_QUOTE_FRAGMENT_CHARS = 600
+REPLY_QUOTE_HEAD_CHARS = 150
 
 CAPTCHA_ENABLED = False
 
@@ -2942,6 +2946,33 @@ def _bot_reply_quote(text: str) -> str:
     return f"(это твоё собственное сообщение) {text}"
 
 
+def _reply_quote_fragment(message) -> str:
+    """Фрагмент, который пользователь выделил при «ответе с цитатой» (Telegram `message.quote.text`), иначе ''.
+    Пробелы схлопнуты, длина не больше REPLY_QUOTE_FRAGMENT_CHARS."""
+    quote = getattr(message, "quote", None)
+    text = getattr(quote, "text", None) if quote else None
+    if not isinstance(text, str):
+        return ""
+    text = " ".join(text.split())
+    if len(text) > REPLY_QUOTE_FRAGMENT_CHARS:
+        text = text[:REPLY_QUOTE_FRAGMENT_CHARS].rstrip() + "…"
+    return text
+
+
+def _quoted_reply_context(src_text: str, fragment: str, own: bool) -> str:
+    """reply_context для реплая с цитатой: ответ адресован именно выделенному фрагменту, а не всему сообщению.
+    Если фрагмент не с начала сообщения — добавляем короткое начало (о чём оно). own — сообщение самого бота."""
+    src = " ".join((src_text or "").split())
+    head = ""
+    if src and not src.startswith(fragment.rstrip("…")):
+        head = src[:REPLY_QUOTE_HEAD_CHARS].rstrip() + ("…" if len(src) > REPLY_QUOTE_HEAD_CHARS else "")
+    who = "это твоё собственное сообщение; ответ именно на этот фрагмент" if own else "ответ именно на этот фрагмент сообщения"
+    out = f"({who}) {fragment}"
+    if head:
+        out += f" [сообщение начинается так: {head}]"
+    return out
+
+
 def _speaker_card(update, user_id: int, is_group: bool, chat_id: int, info: dict | None = None) -> str:
     """Карточка автора текущего сообщения для service_block (только группа, профиль этого чата не пуст).
     info — выход `build_group_messages`: подпись автора берётся ТОЙ ЖЕ, что стоит в его строках окна (у тёзок «Ник#NNNN»)."""
@@ -5669,7 +5700,7 @@ async def _activity_task(message, context, chat_id: int, user_id: int) -> None:
         system = build_system(user_id, True, chat_id)
         _sender = getattr(getattr(message, "from_user", None), "first_name", None) or "участника"
         _own = getattr(message, "text", None) or getattr(message, "caption", None) or ""
-        _quoted = getattr(getattr(message, "reply_to_message", None), "text", None) or \
+        _quoted = _reply_quote_fragment(message) or getattr(getattr(message, "reply_to_message", None), "text", None) or \
             getattr(getattr(message, "reply_to_message", None), "caption", None) or ""
         trigger = ""
         if _own:
@@ -9894,7 +9925,7 @@ def _dev_reply_context(message) -> str:
     src = message.reply_to_message
     if not src:
         return ""
-    text = src.text or src.caption or ""
+    text = _reply_quote_fragment(message) or src.text or src.caption or ""
     if not text and src.document:
         text = f"(файл {src.document.file_name or 'без имени'})"
     return text[:DEV_REPLY_CONTEXT_CHARS]
@@ -10622,7 +10653,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_context = f"(в чат была отправлена картинка; подпись: {src.caption})"
         else:
             reply_text = src.text or src.caption or ""
-            if reply_text and src.from_user and src.from_user.id == context_bot_id:
+            _quote_frag = _reply_quote_fragment(update.message)
+            if reply_text and src.from_user and _quote_frag:
+                # Реплай С ЦИТАТОЙ (выделенный фрагмент длинного сообщения): отвечают на конкретное место, а не на начало.
+                reply_context = _quoted_reply_context(reply_text, _quote_frag, src.from_user.id == context_bot_id)
+            elif reply_text and src.from_user and src.from_user.id == context_bot_id:
                 # Реплай на ТЕКСТ бота (open-tasks, найдено на стенде 2026-10-10): реплика есть в истории, но модель
                 # не знала, какую из них процитировали, и отвечала про последнюю. Нейтрально, без «нарисовала».
                 reply_context = _bot_reply_quote(reply_text)
