@@ -317,6 +317,15 @@ def test_parse_edit_and_forward():
             st.parse_scenario(bad, CONF)
 
 
+def test_parse_quote():
+    a = st.parse_scenario("a quote: 3 | расскажи\\nподробнее\nb! quote: 12|ок", CONF)
+    assert [(x.kind, x.who, x.arg, x.wait) for x in a] == [
+        ("quote", "a", "3 | расскажи\nподробнее", True), ("quote", "b", "12|ок", False)]
+    for bad in ("a quote: текст", "a quote: 3", "a quote: 3 |", "a quote: | текст", "a quote:"):
+        with pytest.raises(st.ScenarioError):
+            st.parse_scenario(bad, CONF)
+
+
 def test_run_edit_own_message_and_forward(monkeypatch):
     r, fc, clock, lines = make_runner(monkeypatch, [[], [], []])
     steps = st.parse_scenario("a!: раз\nb!: два\na! edit: 1 исправлено\na! forward: 1\na! forward: 2 -> -100777", CONF)
