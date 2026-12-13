@@ -69,7 +69,7 @@ def test_choices_match_source_registries():
 
 def test_restricted_values_from_registries():
     assert bot.SETTINGS["image_provider"].restricted_values() == {
-        k for k, m in bot.IMAGE_PROVIDERS.items() if m.get("restricted")} == {"bananapro"}
+        k for k, m in bot.IMAGE_PROVIDERS.items() if m.get("restricted")} == {"bananapro", "flux2", "qwen"}
     assert bot.SETTINGS["model"].restricted_values() == {k for k, m in bot.MODELS.items() if m.get("restricted")}
 
 
