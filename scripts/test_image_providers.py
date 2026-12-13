@@ -28,9 +28,10 @@ def run(coro):
 
 
 class Resp:
-    def __init__(self, status=200, body=None):
+    def __init__(self, status=200, body=None, headers=None):
         self.status_code = status
         self._body = body
+        self.headers = headers or {}
 
     def json(self):
         if self._body is None:
@@ -61,12 +62,14 @@ def net(monkeypatch):
     monkeypatch.setattr(bot, "OPENAI_API_KEY", "sk-test")
     monkeypatch.setattr(bot, "OPENAI_IMAGE_RETRY_DELAY", 0)
     monkeypatch.setattr(bot, "GEMINI_API_KEY", "g-test")
+    monkeypatch.setattr(bot, "FAL_KEY", "fal-test")
+    monkeypatch.setattr(bot, "FAL_IMAGE_RETRY_DELAY", 0)
     alerts = []
 
     async def fake_notify(text):
         alerts.append(text)
     monkeypatch.setattr(bot, "notify_admins", fake_notify)
-    monkeypatch.setattr(bot, "_last_openai_alert", {})
+    monkeypatch.setattr(bot, "_last_image_alert", {})
     state["alerts"] = alerts
     return state
 
@@ -87,7 +90,7 @@ def test_registry_new_providers():
 
 def test_prices_present_for_every_provider():
     for k, m in bot.IMAGE_PROVIDERS.items():
-        table = bot.GEMINI_IMAGE_PRICING if m["backend"] == "gemini" else bot.OPENAI_IMAGE_PRICING
+        table = {"gemini": bot.GEMINI_IMAGE_PRICING, "openai": bot.OPENAI_IMAGE_PRICING, "fal": bot.FAL_IMAGE_PRICING}[m["backend"]]
         assert m["model_id"] in table, k
 
 
@@ -260,3 +263,127 @@ def test_banana3_request_goes_to_its_model(net):
     assert net["calls"][0]["url"].endswith("/models/gemini-nano-banana-3:generateContent")
     assert net["calls"][0]["json"]["generationConfig"]["imageConfig"] == {"imageSize": "2K"}
     assert info["cost"] == pytest.approx(0.0504 + (467 * 7.5 + 26 * 1.5) / 1e6)
+
+
+# ---------- fal.ai: FLUX.2 [dev] и Qwen-Image (v3.4.0) ----------
+
+DATA_URI = "data:image/jpeg;base64," + base64.b64encode(IMG).decode()
+
+
+def fal_ok(units="1"):
+    return Resp(200, {"images": [{"url": DATA_URI, "content_type": "image/jpeg", "width": 1024, "height": 1024}], "seed": 1},
+                headers={"x-fal-billable-units": units})
+
+
+def fal_err(status, detail):
+    return Resp(status, {"detail": detail})
+
+
+def test_registry_fal_providers_are_soft_and_admin_only_in_groups():
+    P = bot.IMAGE_PROVIDERS
+    assert P["flux2"]["backend"] == "fal" and P["flux2"]["model_id"] == "fal-ai/flux-2" and P["flux2"]["cmds"] == ["flux2"]
+    assert P["qwen"]["backend"] == "fal" and P["qwen"]["model_id"] == "fal-ai/qwen-image" and P["qwen"]["cmds"] == ["qwen"]
+    for k in ("flux2", "qwen"):
+        assert P[k]["restricted"] is True and P[k]["soft"] is True and P[k]["model_id"] in bot.FAL_IMAGE_PRICING
+    assert P["flux2"]["sizes"] == ("1K", "2K") and P["qwen"]["sizes"] == ("1K",)
+
+
+def test_fal_price_text_and_cost():
+    assert bot.image_price_text("flux2") == "$0.013 (2K — $0.053)"
+    assert bot.image_price_text("qwen") == "$0.022 (только 1K)"
+    assert bot.fal_image_cost("fal-ai/flux-2", 4) == pytest.approx(0.048)
+    assert bot.fal_image_cost("fal-ai/qwen-image", 1) == pytest.approx(0.02)
+
+
+def test_soft_restricted_text_mentions_copyright_and_admins():
+    txt = bot._t_image_restricted("flux2", 5)
+    assert "FLUX.2" in txt and "авторским" in txt and "дорогая" not in txt
+    assert "дорогая" in bot._t_image_restricted("bananapro", 5)
+
+
+def test_fal_success_request_and_cost_from_header(net):
+    net["queue"] = [fal_ok("4")]
+    image, error, label, info = run(bot._try_fal_image("A cat", provider_key="flux2", size="2K"))
+    assert image == IMG and error is None and label == "FLUX.2 [dev]"
+    call = net["calls"][0]
+    assert call["url"] == "https://fal.run/fal-ai/flux-2" and call["headers"] == {"Authorization": "Key fal-test"}
+    assert call["json"] == {"prompt": "A cat", "image_size": {"width": 2048, "height": 2048}, "output_format": "jpeg",
+                            "sync_mode": True, "enable_safety_checker": True}      # чекер fal включён — зашито
+    assert info == {"size": "2K", "ext": "jpg", "cost": pytest.approx(0.048), "prompt_tokens": 0, "thoughts": 0}
+
+
+def test_fal_cost_without_header_falls_back_to_area(net):
+    net["queue"] = [Resp(200, {"images": [{"url": DATA_URI}]})]
+    image, error, label, info = run(bot._try_fal_image("A cat", provider_key="qwen"))
+    assert image == IMG and info["cost"] == pytest.approx(0.02)
+
+
+def test_fal_url_fallback_when_sync_mode_ignored(net, monkeypatch):
+    net["queue"] = [Resp(200, {"images": [{"url": "https://v3.fal.media/x.jpg"}]}, headers={"x-fal-billable-units": "1"})]
+    monkeypatch.setattr(bot.http_requests, "get", lambda url, timeout=None: Resp(200, None) if False else type("R", (), {"content": IMG})())
+    image, *_ = run(bot._try_fal_image("A cat", provider_key="qwen"))
+    assert image == IMG
+
+
+def test_fal_no_key_is_silent_none(net, monkeypatch):
+    monkeypatch.setattr(bot, "FAL_KEY", "")
+    assert run(bot._try_fal_image("x", provider_key="flux2")) == (None, None, None, None)
+    assert net["calls"] == []
+
+
+def test_fal_content_policy_is_refusal(net):
+    net["queue"] = [fal_err(422, [{"loc": ["body", "prompt"], "msg": "flagged", "type": "content_policy_violation"}])]
+    assert run(bot._try_fal_image("x", provider_key="flux2")) == (None, "__REFUSAL__", None, None)
+    assert net["alerts"] == []
+
+
+def test_fal_account_problem_alerts_once_per_reason(net):
+    net["queue"] = [fal_err(401, "invalid key credentials"), fal_err(401, "invalid key credentials"), fal_err(403, "Exhausted balance")]
+    for _ in range(3):
+        image, error, *_ = run(bot._try_fal_image("x", provider_key="flux2"))
+        assert image is None and "недоступен" in error and "credentials" not in error and "balance" not in error
+    assert len(net["alerts"]) == 2 and "fal.ai" in net["alerts"][0] and "HTTP 401" in net["alerts"][0] and "HTTP 403" in net["alerts"][1]
+
+
+def test_fal_alert_cooldown_is_per_vendor(net):
+    net["queue"] = [fal_err(401, "bad"), err_body(401, "invalid_api_key")]
+    run(bot._try_fal_image("x", provider_key="flux2"))
+    run(bot._try_openai_image("x", provider_key="flare"))
+    assert len(net["alerts"]) == 2 and "fal.ai" in net["alerts"][0] and "OpenAI" in net["alerts"][1]
+
+
+def test_fal_retries_5xx_then_ok_and_gives_up(net):
+    net["queue"] = [Resp(504, {"detail": "timeout", "error_type": "request_timeout"}), fal_ok()]
+    image, *_ = run(bot._try_fal_image("x", provider_key="flux2"))
+    assert image == IMG and len(net["calls"]) == 2
+    net["calls"].clear()
+    net["queue"] = [Resp(429, {"detail": "slow down"}), Resp(503, {"detail": "down"})]
+    image, error, *_ = run(bot._try_fal_image("x", provider_key="flux2"))
+    assert image is None and "перегружен" in error and len(net["calls"]) == 2
+
+
+def test_fal_timeout_not_retried_and_other_422_human(net):
+    import requests
+    net["queue"] = [requests.Timeout("slow")]
+    image, error, *_ = run(bot._try_fal_image("x", provider_key="flux2"))
+    assert image is None and "Сетевая" in error and len(net["calls"]) == 1
+    net["queue"] = [fal_err(422, [{"loc": ["body", "image_size"], "msg": "bad size", "type": "value_error"}])]
+    image, error, *_ = run(bot._try_fal_image("x", provider_key="flux2"))
+    assert image is None and "bad size" not in error
+
+
+def test_generate_fal_routes_and_downgrades_2k_for_qwen(monkeypatch):
+    seen, recorded = [], []
+
+    async def fake_try(prompt, *, provider_key, size):
+        seen.append((provider_key, size))
+        return IMG, None, "x", {"size": size, "ext": "jpg", "cost": 0.02, "prompt_tokens": 0, "thoughts": 0}
+    monkeypatch.setattr(bot, "_try_fal_image", fake_try)
+    monkeypatch.setattr(bot, "_record_usage", lambda *a, **k: recorded.append((a, k)))
+    monkeypatch.setattr(bot, "get_chat_image_provider", lambda c: "qwen")
+    image, err, provider, meta = run(bot.generate_image_with_error("a cat", 5, size="2K"))
+    assert seen == [("qwen", "1K")] and meta == {"size": "1K", "ext": "jpg"}        # у Qwen 2K нет — тихо 1K
+    monkeypatch.setattr(bot, "get_chat_image_provider", lambda c: "flux2")
+    image, err, provider, meta = run(bot.generate_image_with_error("a cat", 5, size="2K"))
+    assert seen[-1] == ("flux2", "2K") and meta["size"] == "2K"
+    assert recorded[-1][0][:3] == ("image", "flux2", "image_2k")

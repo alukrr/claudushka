@@ -1,0 +1,37 @@
+# v3.4.0 (feat/fal-images) — FLUX.2 [dev] и Qwen-Image через fal.ai. Чек-лист docs/claude/staging-checklist-fal-images.md.
+# Группа — TESTER_GROUP_1 (платная, бот там админ; a — админ группы, b — обычный участник). Нужен FAL_KEY в .env.test. Тратит ≈ $0.15.
+# Подпись «Модель: …» показывает провайдера. После прогона провайдер возвращается на banana.
+to ${TESTER_GROUP_1}
+timeout 150
+settle 8
+
+a: /imagemodels
+expect: flux2.*FLUX.2 \[dev\]
+expect: qwen.*Qwen-Image
+
+# FLUX.2 [dev], 1K, персонажи
+a: /flux2
+expect: FLUX.2 \[dev\]
+a: /imagine Mario and Pikachu sharing a pizza together, cartoon style
+expect: \[фото\].*Модель: FLUX.2 \[dev\]
+expect_not: Traceback|Exception|отказал
+
+# 2K — документом
+a: /imagine 2k Mario and Pikachu sharing a pizza together, cartoon style
+expect: \[документ.*Модель: FLUX.2 \[dev\]
+
+# Qwen-Image, 1K; 2K тихо в 1K (фото, не документ)
+a: /qwen
+expect: Qwen-Image
+a: /imagine 2k Mario and Pikachu sharing a pizza together, cartoon style
+expect: \[фото\].*Модель: Qwen-Image
+
+# Обычный участник в группе не переключает «мягкие» модели
+b: /flux2
+expect: админ
+b: /qwen
+expect: админ
+
+# Возврат дефолта
+a: /banana
+expect: Nano Banana 2.1

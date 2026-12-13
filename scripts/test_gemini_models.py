@@ -405,7 +405,7 @@ def test_free_has_no_image_provider_and_paid_keeps_choice(monkeypatch):
     assert bot.get_chat_image_provider(1) == bot.db.DEFAULT_IMAGE_PROVIDER == "banana"
     monkeypatch.setattr(bot.db, "get_chat_image_provider_db", lambda c: "bananapro")
     assert bot.get_chat_image_provider(1) == "bananapro"
-    assert set(bot.IMAGE_PROVIDERS) == {"banana", "bananapro", "banana3", "sunburst", "flare"}
+    assert set(bot.IMAGE_PROVIDERS) == {"banana", "bananapro", "banana3", "sunburst", "flare", "flux2", "qwen"}
 
 
 def test_free_image_blocked_explicit_replies_silent_does_not(monkeypatch):

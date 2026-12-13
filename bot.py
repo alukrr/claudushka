@@ -2034,6 +2034,21 @@ OPENAI_IMAGE_PRICING = {   # $ за 1M токенов
 }
 OPENAI_IMAGE_TYPICAL_TOKENS = {"1K": 1449, "2K": 2944}   # выход medium, замер 2026-12-13 — только для цены в /imagemodels, /settings
 
+# --- fal.ai: открытые модели без партнёрского фильтра по авторским образам (backend "fal", FAL_KEY; v3.4.0) ---
+# POST https://fal.run/<model_id> (синхронно), заголовок `Authorization: Key <FAL_KEY>`, тело — параметры модели; ответ {"images": [{"url", "content_type",
+# "width", "height"}], "seed", ...}; при sync_mode=true url — data URI (картинка в ответе, второго запроса нет); цена — заголовок ответа `x-fal-billable-units`
+# (1 единица = мегапиксель 1024×1024) × цена модели за единицу (API цен fal, 2026-12-13). Замер на проде 2026-12-13: FLUX.2 [dev] 1K ~9 с (холодный старт
+# до ~60 с), 2K ~44 с (4 единицы); Qwen-Image 1K ~20 с. Mario+Pikachu рисуют ОБЕ (flux-2-pro и Seedream блокируют такой промпт на стороне партнёра —
+# `content_policy_violation`/`partner_validation_failed`, флагом не отключается; поэтому их нет). Чекер fal ВКЛЮЧЁН (`enable_safety_checker: true` — NSFW-фильтр
+# работает): смягчаются отказы по персонажам, а не по откровенному контенту; выключать его — отдельное решение владельца, в коде зашито true.
+FAL_KEY = os.environ.get("FAL_KEY", "").strip()
+FAL_RUN_URL = "https://fal.run/"
+FAL_IMAGE_TIMEOUT = 180               # холодный старт модели до минуты; по таймауту повтора нет (запрос мог списаться)
+FAL_IMAGE_RETRIES = 2                 # повтор только при 429 и 5xx/504 (fal берёт деньги за успешную генерацию)
+FAL_IMAGE_RETRY_DELAY = 3
+FAL_IMAGE_PIXELS = {"1K": 1024, "2K": 2048}   # сторона квадрата
+FAL_IMAGE_PRICING = {"fal-ai/flux-2": 0.012, "fal-ai/qwen-image": 0.02}   # $ за единицу (мегапиксель 1024×1024), лист fal
+
 
 # cmds[0] — основная команда чата (используется в текстах/ошибках), остальные — алиасы;
 # все команды здесь и по всему боту должны быть уникальны (см. assert ниже).
@@ -2049,6 +2064,12 @@ IMAGE_PROVIDERS = {
                  "default_size": "1K"},
     "flare":    {"label": "GPT Image 2.6 Flare", "cmds": ["flare"],           "backend": "openai", "model_id": "gpt-image-2.6-flare",
                  "default_size": "1K"},
+    # «Мягкие» (v3.4.0): открытые модели через fal.ai, без партнёрского фильтра по авторским образам (персонажи, франшизы). soft → в группе
+    # переключают только админы (restricted), в личке — сам пользователь; чекер NSFW у fal включён. Qwen-Image — только 1K (2K не замерен).
+    "flux2":    {"label": "FLUX.2 [dev]",        "cmds": ["flux2"],           "backend": "fal", "model_id": "fal-ai/flux-2",
+                 "default_size": "1K", "sizes": ("1K", "2K"), "restricted": True, "soft": True},
+    "qwen":     {"label": "Qwen-Image",          "cmds": ["qwen"],            "backend": "fal", "model_id": "fal-ai/qwen-image",
+                 "default_size": "1K", "sizes": ("1K",), "restricted": True, "soft": True},
 }
 # Дефолт — "gpt" (решение Алексея 2026-09-19: banana дороже, GPT дешевле — платит по
 # умолчанию бесплатный бюджет, а не более дорогой канал). Живёт в db.py
@@ -2064,8 +2085,9 @@ IMAGE_PROVIDERS = {
 assert all(
     (m["backend"] == "gemini" and m["model_id"] in GEMINI_IMAGE_PRICING)
     or (m["backend"] == "openai" and m["model_id"] in OPENAI_IMAGE_PRICING)
+    or (m["backend"] == "fal" and m["model_id"] in FAL_IMAGE_PRICING)
     for k, m in IMAGE_PROVIDERS.items()
-), "У каждого провайдера картинок должна быть цена: gemini — GEMINI_IMAGE_PRICING, openai — OPENAI_IMAGE_PRICING (по model_id)"
+), "У каждого провайдера картинок должна быть цена: gemini — GEMINI_IMAGE_PRICING, openai — OPENAI_IMAGE_PRICING, fal — FAL_IMAGE_PRICING (по model_id)"
 
 
 def gemini_image_cost(model_id: str, size: str, usage: dict) -> float:
@@ -2090,9 +2112,20 @@ def openai_image_cost(model_id: str, usage: dict) -> float:
     return (txt_in * p["text_in"] + img_in * p["image_in"] + out * p["image_out"]) / 1e6
 
 
+def fal_image_cost(model_id: str, units: float) -> float:
+    """Цена картинки fal: единицы тарификации (заголовок `x-fal-billable-units`; 1 = мегапиксель 1024×1024) × цена модели за единицу."""
+    return units * FAL_IMAGE_PRICING[model_id]
+
+
 def image_price_text(key: str) -> str:
-    """Цена для /imagemodels и справки: «$0.0336 (2K — $0.0504)» / «$0.02». У OpenAI цена токенами — показываем типичную (medium)."""
+    """Цена для /imagemodels и справки: «$0.0336 (2K — $0.0504)» / «$0.02». У OpenAI цена токенами — показываем типичную (medium),
+    у fal — по мегапикселям (1K = 1 единица, 2K = 4); у модели только с 1K — «(только 1K)»."""
     meta = IMAGE_PROVIDERS[key]
+    if meta["backend"] == "fal":
+        unit = FAL_IMAGE_PRICING[meta["model_id"]] * PRICE_MARKUP
+        if "2K" not in meta.get("sizes", ("1K",)):
+            return f"${round(unit, 3):g} (только 1K)"
+        return f"${round(unit, 3):g} (2K — ${round(unit * 4, 3):g})"
     if meta["backend"] == "openai":
         p = OPENAI_IMAGE_PRICING[meta["model_id"]]["image_out"]
         a, b = (round(OPENAI_IMAGE_TYPICAL_TOKENS[s] * p / 1e6 * PRICE_MARKUP, 3) for s in ("1K", "2K"))
@@ -2226,8 +2259,8 @@ async def _try_gemini_image(prompt: str, *, provider_key: str, size: str = "1K")
 
 OPENAI_IMAGE_RETRIES = 2                # повтор только при 429 «слишком часто» и 5xx (там генерация не началась); по таймауту — нет
 OPENAI_IMAGE_RETRY_DELAY = 3
-OPENAI_ALERT_COOLDOWN = 1800            # админу про деньги/ключ OpenAI — не чаще раза в 30 минут на причину
-_last_openai_alert: dict[str, float] = {}
+IMAGE_ALERT_COOLDOWN = 1800            # админу про деньги/ключ поставщика картинок (OpenAI, fal.ai) — не чаще раза в 30 минут на поставщика и причину
+_last_image_alert: dict[str, float] = {}
 OPENAI_REFUSAL_CODES = ("moderation_blocked", "content_policy_violation")
 OPENAI_ACCOUNT_CODES = ("insufficient_quota", "billing_hard_limit_reached", "billing_not_active", "invalid_api_key",
                         "organization_must_be_verified", "model_not_found")
@@ -2247,13 +2280,15 @@ def _openai_error_parts(resp) -> tuple[str, str]:
     return str(err.get("code") or err.get("type") or ""), OPENAI_KEY_IN_TEXT_RE.sub("sk-…", message)
 
 
-async def _openai_account_alert(reason: str, detail: str) -> None:
-    """Деньги/ключ/доступ OpenAI — админу бота, с кулдауном по причине (текст ошибки поставщика не содержит ключа)."""
+async def _image_account_alert(vendor: str, reason: str, detail: str) -> None:
+    """Деньги/ключ/доступ поставщика картинок (`vendor`: «OpenAI», «fal.ai») — админу бота, с кулдауном по поставщику и причине
+    (текст ошибки поставщика не должен содержать ключ — вычищают `_openai_error_parts`/`_fal_error_parts`)."""
     now = time.monotonic()
-    if now - _last_openai_alert.get(reason, -OPENAI_ALERT_COOLDOWN) < OPENAI_ALERT_COOLDOWN:
+    cd_key = f"{vendor}:{reason}"
+    if now - _last_image_alert.get(cd_key, -IMAGE_ALERT_COOLDOWN) < IMAGE_ALERT_COOLDOWN:
         return
-    _last_openai_alert[reason] = now
-    await notify_admins(f"⚠️ Картинки GPT Image (OpenAI): {reason}. {detail[:300]}\nПроверь проект OpenAI (баланс, лимит, ключ, верификация).")
+    _last_image_alert[cd_key] = now
+    await notify_admins(f"⚠️ Картинки ({vendor}): {reason}. {detail[:300]}\nПроверь аккаунт {vendor} (баланс, лимит, ключ, доступ к модели).")
 
 
 async def _try_openai_image(prompt: str, *, provider_key: str, size: str = "1K"):
@@ -2305,7 +2340,7 @@ async def _try_openai_image(prompt: str, *, provider_key: str, size: str = "1K")
             return None, "__REFUSAL__", None, None
         if code in OPENAI_ACCOUNT_CODES or resp.status_code in (401, 403):
             logger.error(f"OpenAI image: проблема аккаунта (HTTP {resp.status_code}, {code}): {message[:300]}")
-            await _openai_account_alert(f"HTTP {resp.status_code} {code or 'без кода'}", message)
+            await _image_account_alert("OpenAI", f"HTTP {resp.status_code} {code or 'без кода'}", message)
             return None, "Генератор картинок сейчас недоступен. Попробуй позже.", None, None
         if resp.status_code in (429, 500, 502, 503, 504):
             logger.warning(f"OpenAI image transient error (attempt {attempt}/{OPENAI_IMAGE_RETRIES}): HTTP {resp.status_code} {code}: {message[:200]}")
@@ -2314,6 +2349,90 @@ async def _try_openai_image(prompt: str, *, provider_key: str, size: str = "1K")
                 await asyncio.sleep(OPENAI_IMAGE_RETRY_DELAY)
             continue
         logger.warning(f"OpenAI image non-retryable error: HTTP {resp.status_code} {code}: {message[:300]}")
+        return None, "Генератор картинок не смог это нарисовать. Попробуй переформулировать.", None, None
+
+    return None, last_error_msg, None, None
+
+
+def _fal_error_parts(resp) -> tuple[str, str]:
+    """(тип, сообщение) из тела ошибки fal. Модельная: 422 {"detail": [{"type", "msg", ...}]} (ветвимся по `type`, не по `msg`);
+    инфраструктурная: {"detail": "текст", "error_type": "..."}; нет тела — («», «HTTP nnn»)."""
+    try:
+        body = resp.json()
+    except Exception:
+        body = None
+    if isinstance(body, dict):
+        detail = body.get("detail")
+        if isinstance(detail, list) and detail and isinstance(detail[0], dict):
+            return str(detail[0].get("type") or ""), str(detail[0].get("msg") or f"HTTP {resp.status_code}")
+        return str(body.get("error_type") or ""), str(detail or f"HTTP {resp.status_code}")
+    return "", f"HTTP {resp.status_code}"
+
+
+async def _try_fal_image(prompt: str, *, provider_key: str, size: str = "1K"):
+    """Открытые модели через fal.ai (синхронный fal.run). Возвращает (image, error, label, info), как _try_openai_image:
+    info = {size, ext, cost, prompt_tokens=0, thoughts=0}; цена — по `x-fal-billable-units` ответа (fal_image_cost).
+    `content_policy_violation` (422) → "__REFUSAL__" (один повтор с переписанным промптом); 401/402/403 → «недоступен» + алерт админу
+    (кулдаун по причине); 429/5xx/504 — повтор до FAL_IMAGE_RETRIES; таймаут/обрыв — без повтора. Сырой текст ошибки пользователю не уходит."""
+    import base64
+    if not FAL_KEY:
+        logger.warning("fal image: FAL_KEY не задан — картинок fal нет")
+        return None, None, None, None
+
+    meta = IMAGE_PROVIDERS[provider_key]
+    model_id, label = meta["model_id"], meta["label"]
+    px = FAL_IMAGE_PIXELS.get(size, FAL_IMAGE_PIXELS["1K"])
+    payload = {"prompt": prompt.strip(), "image_size": {"width": px, "height": px}, "output_format": "jpeg",
+               "sync_mode": True, "enable_safety_checker": True}
+    headers = {"Authorization": f"Key {FAL_KEY}"}
+    busy_msg = "Генератор картинок сейчас перегружен. Попробуй чуть позже."
+    last_error_msg: str | None = None
+
+    for attempt in range(1, FAL_IMAGE_RETRIES + 1):
+        try:
+            resp = await asyncio.to_thread(http_requests.post, FAL_RUN_URL + model_id, json=payload, headers=headers,
+                                           timeout=FAL_IMAGE_TIMEOUT)
+        except Exception as e:
+            logger.warning(f"fal image request failed ({type(e).__name__}): {e}")
+            return None, "Сетевая ошибка при обращении к генератору картинок", None, None
+
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+                url = data["images"][0]["url"]
+                if url.startswith("data:"):
+                    raw = base64.b64decode(url.split(",", 1)[1])
+                else:   # sync_mode не сработал — картинка по ссылке (до 1 МБ·N; ссылка fal публичная, без ключа)
+                    raw = (await asyncio.to_thread(http_requests.get, url, timeout=60)).content
+                if not raw:
+                    raise ValueError("пустая картинка")
+            except Exception as e:
+                logger.warning(f"fal image: 200, но ответ не разобрать ({type(e).__name__}): {e}")
+                return None, "Генератор картинок вернул некорректный ответ", None, None
+            try:
+                units = float(resp.headers.get("x-fal-billable-units"))
+            except (TypeError, ValueError):
+                units = (px / 1024) ** 2    # заголовка нет — считаем по размеру квадрата
+            cost = fal_image_cost(model_id, units)
+            info = {"size": size, "ext": "jpg", "cost": cost, "prompt_tokens": 0, "thoughts": 0}
+            logger.info(f"Image generated via {label} {size} (attempt {attempt}): units={units:g} cost=${cost:.4f}")
+            return raw, None, label, info
+
+        etype, message = _fal_error_parts(resp)
+        if etype == "content_policy_violation":
+            logger.warning(f"fal image refused ({etype}): {message[:200]}")
+            return None, "__REFUSAL__", None, None
+        if resp.status_code in (401, 402, 403):
+            logger.error(f"fal image: проблема аккаунта (HTTP {resp.status_code}, {etype}): {message[:300]}")
+            await _image_account_alert("fal.ai", f"HTTP {resp.status_code} {etype or 'без типа'}", message)
+            return None, "Генератор картинок сейчас недоступен. Попробуй позже.", None, None
+        if resp.status_code == 429 or resp.status_code >= 500:
+            logger.warning(f"fal image transient error (attempt {attempt}/{FAL_IMAGE_RETRIES}): HTTP {resp.status_code} {etype}: {message[:200]}")
+            last_error_msg = busy_msg
+            if attempt < FAL_IMAGE_RETRIES:
+                await asyncio.sleep(FAL_IMAGE_RETRY_DELAY)
+            continue
+        logger.warning(f"fal image non-retryable error: HTTP {resp.status_code} {etype}: {message[:300]}")
         return None, "Генератор картинок не смог это нарисовать. Попробуй переформулировать.", None, None
 
     return None, last_error_msg, None, None
@@ -2445,6 +2564,10 @@ async def generate_image_with_error(prompt: str, chat_id: int, size: str | None 
     elif backend == "openai":
         eff_size = size if size in IMAGE_SIZES else meta.get("default_size", "1K")
         try_fn = functools.partial(_try_openai_image, provider_key=provider_key, size=eff_size)
+    elif backend == "fal":
+        # 2K — только у моделей, где он замерен (meta["sizes"]); иначе тихо 1K (imeta["size"] скажет вызывающему, что пришло)
+        eff_size = size if size in meta.get("sizes", ("1K",)) else meta.get("default_size", "1K")
+        try_fn = functools.partial(_try_fal_image, provider_key=provider_key, size=eff_size)
     else:
         # Неизвестный backend — программная ошибка в реестре, не тихий фоллбек на другой
         # провайдер (см. docstring выше про разный счёт).
@@ -7596,6 +7719,9 @@ def _t_image_free(value, chat_id):
 
 def _t_image_restricted(value, chat_id):
     meta = IMAGE_PROVIDERS[value]
+    if meta.get("soft"):
+        return (f"{meta['label']} рисует известных персонажей и франшизы без отказов по авторским правам — "
+                f"переключать её могут {_ADMINS_ONLY}.")
     return f"{meta['label']} дорогая (~{image_price_text(value)} за картинку) — переключать её могут {_ADMINS_ONLY}."
 
 
@@ -7659,7 +7785,7 @@ SETTINGS: dict[str, ChatSetting] = {
         validate=lambda v: None if v in IMAGE_PROVIDERS else "Неизвестный провайдер.",
         texts={"foreign": _s(_FOREIGN_LONG), "free": _t_image_free, "restricted": _t_image_restricted},
         help="Чем бот рисует по /imagine и просьбам «нарисуй». Дорогой вариант в группе меняют только админы.",
-        cmd="/imagemodels — текущий; выбрать: /banana, /banana3, /bananapro, /sunburst, /flare", hint=_hint_image_price),
+        cmd="/imagemodels — текущий; выбрать: /banana, /banana3, /bananapro, /sunburst, /flare, /flux2, /qwen", hint=_hint_image_price),
     "persona": ChatSetting(
         key="persona", label="Характер чата", scope="both", kind="choice", get=_get_persona, who="chat_admin",
         free_policy="admin_saves", apply=_apply_persona,
@@ -7849,8 +7975,8 @@ async def cmd_pool_model_gone(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def cmd_pool_image_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/gptimage /gpt25f /gpt25s — заглушка: пул закрылся (2026-12-11). /flare и /sunburst с 2026-12-13 — снова живые (GPT Image 2.6 напрямую в OpenAI)."""
     await update.effective_message.reply_text(
-        "Этот провайдер картинок больше недоступен — поставщик закрылся. Рисую через Nano Banana (/banana, /banana3, /bananapro) "
-        "или GPT Image 2.6 (/sunburst, /flare); платный режим, в бесплатном рисования нет.")
+        "Этот провайдер картинок больше недоступен — поставщик закрылся. Рисую через Nano Banana (/banana, /banana3, /bananapro), "
+        "GPT Image 2.6 (/sunburst, /flare) или FLUX.2 / Qwen (/flux2, /qwen); платный режим, в бесплатном рисования нет.")
 
 
 GONE_POOL_NOTE = "\nℹ️ Пул закрылся — работаю через Google напрямую (цена — в /models)."
@@ -8251,6 +8377,8 @@ USER_HELP = """\
   /banana3       — рисовать через Nano Banana 3 (платный режим, ~$0.037 за 1K)
   /sunburst      — рисовать через GPT Image 2.6 Sunburst (OpenAI, платный режим, ~$0.048 за картинку)
   /flare         — рисовать через GPT Image 2.6 Flare (OpenAI, платный режим, быстрее Sunburst, та же цена)
+  /flux2         — рисовать через FLUX.2 [dev] (платный режим, ~$0.013 за картинку; без отказов по персонажам и франшизам; в группе — админам чата и бота)
+  /qwen          — рисовать через Qwen-Image (платный режим, ~$0.022 за картинку; те же правила, только 1K)
   /gptimage /gpt25f /gpt25s — этих провайдеров картинок больше нет (поставщик закрылся); в бесплатном режиме картинок нет вовсе
   /dev           — режим разработчика в личке (платный режим): код файлами, workspace; /dev off — выключить, /dev reset — очистить тред
   /ws            — файлы workspace режима разработчика: /ws get|rm <имя>, /ws clear yes
@@ -8320,6 +8448,8 @@ ADMIN_HELP = """\
   /bananapro [chat_id]     — Nano Banana Pro (~$0.134 за 2K, платный режим; в группе — админам чата и бота)
   /banana3 [chat_id]       — Nano Banana 3 (~$0.034 за 1K, $0.05 за 2K, платный режим)
   /sunburst /flare [chat_id] — GPT Image 2.6 Sunburst / Flare напрямую в OpenAI (~$0.044 за 1K, ~$0.09 за 2K, платный режим)
+  /flux2 [chat_id]         — FLUX.2 [dev] через fal.ai (~$0.012 за 1K, $0.048 за 2K; в группе — админам чата и бота)
+  /qwen [chat_id]          — Qwen-Image через fal.ai (~$0.02 за 1K; в группе — админам чата и бота)
   /gptimage /gpt25f /gpt25s — больше нет (пул закрыт 2026-12-11); в бесплатном режиме картинок нет вовсе
   Без пробного запроса (генерация стоит денег): ошибка провайдера всплывёт при рисовании.
 

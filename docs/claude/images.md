@@ -1,5 +1,24 @@
 # Рисование
 
+## v3.4.0 (2026-12-13): FLUX.2 [dev] и Qwen-Image через fal.ai — «мягкие» модели (ветка `feat/fal-images`)
+- **`IMAGE_PROVIDERS` + `flux2` (`/flux2`, `fal-ai/flux-2`) и `qwen` (`/qwen`, `fal-ai/qwen-image`)**, backend **`fal`**, ключ **`FAL_KEY`** (отдельные ключи прода и стенда; изменение `.env` → `--force-recreate`).
+  Флаги реестра: `restricted: True` (в группе переключают только админы чата и бота; в личке — сам пользователь) и `soft: True` (текст отказа не «дорогая», а про персонажей и авторские права —
+  `_t_image_restricted`); в меню `/settings` у них подпись « · админам». Дефолт платного чата не менялся (`banana`).
+- **Зачем:** модели Google/OpenAI и партнёрские модели fal отказывают на известные франшизы. Замер 2026-12-13 (промпт «Mario and Pikachu sharing a pizza»): `fal-ai/flux-2-pro` и ByteDance Seedream (5 Flash/Pro) —
+  422 `content_policy_violation` (Seedream — `partner_validation_failed`: фильтр на стороне ByteDance, `enable_safety_checker: false` его не снимает; флаг для таких моделей без «авторизации аккаунта» не действует);
+  `fal-ai/flux-2` (dev, открытые веса), `fal-ai/flux/dev`, `fal-ai/qwen-image`, `fal-ai/hunyuan-image/v3` рисуют узнаваемо. Выбраны FLUX.2 [dev] (качество, дёшево) и Qwen-Image (яркий мультяшный стиль, текст на картинках);
+  Hunyuan не взят (до 2 минут, $0.1/MP), FLUX.1 dev — устарел.
+- **Откровенный (18+) контент НЕ включён сознательно:** `enable_safety_checker: True` зашит в запрос (NSFW-фильтр fal работает, проверено — персонажи при нём рисуются). Причины: правила Telegram (порно в боте с платежами Stars — риск блокировки бота),
+  группы со случайными участниками, жёсткие запреты (реальные люди, несовершеннолетние). Выключить чекер — отдельное решение владельца и однострочная правка `_try_fal_image` (параметр в `payload`); сейчас такой опции нет.
+- **API:** `POST https://fal.run/<model_id>`, `Authorization: Key <FAL_KEY>`, тело `{prompt, image_size: {width, height}, output_format: "jpeg", sync_mode: true, enable_safety_checker: true}`; ответ `{"images": [{"url": "data:…"}], "seed"}`
+  (`sync_mode` — картинка прямо в ответе; если пришла ссылка — докачиваем без ключа). Размеры: 1K → 1024×1024, 2K → 2048×2048 (только у FLUX.2: `sizes: ("1K", "2K")`; у Qwen запрос 2K тихо превращается в 1K — не замерен).
+- **Цена:** заголовок ответа `x-fal-billable-units` (1 единица = мегапиксель 1024×1024; нет заголовка — по площади) × цена за единицу (`FAL_IMAGE_PRICING`, API цен fal 2026-12-13): FLUX.2 [dev] $0.012 (1K), 2K = 4 единицы ≈ $0.048;
+  Qwen-Image $0.02. С наценкой +10%: ≈ $0.013 / $0.053 / $0.022. Замер: FLUX.2 1K ~9 с (холодный старт до ~60 с), 2K ~44 с, Qwen 1K ~20 с.
+- **Ошибки:** 422 `content_policy_violation` → «отказ»: один повтор с переписанным Haiku промптом (общий путь); 401/402/403 → «недоступен» + алерт админу бота (`_image_account_alert("fal.ai", …)`, кулдаун 30 мин по причине; общий с OpenAI);
+  429 и 5xx/504 — до `FAL_IMAGE_RETRIES` попыток; таймаут/обрыв — без повтора (мог списаться). Живые формы: неверный ключ — `401 {"detail": "invalid key credentials"}`, модельная ошибка — `422 {"detail": [{"type", "msg"}]}` (ветвимся по `type`).
+  Пользователю текст поставщика не показываем.
+- Тесты — `scripts/test_image_providers.py` (раздел fal). Чек-лист — `docs/claude/staging-checklist-fal-images.md`, сценарий — `scripts/stand_scenarios/fal-images.txt`.
+
 ## v3.3.0 (2026-12-13): Nano Banana 3 и GPT Image 2.6 (ветка `feat/image-providers`, ТЗ — этот раздел)
 - **`IMAGE_PROVIDERS` теперь 5 ключей:** `banana` (2.1, дефолт), `bananapro`, **`banana3`** (`/banana3`, `gemini-nano-banana-3`, backend `gemini`),
   **`sunburst`** (`/sunburst`, `gpt-image-2.6-sunburst`) и **`flare`** (`/flare`, `gpt-image-2.6-flare`) — backend **`openai`**, напрямую в OpenAI.
