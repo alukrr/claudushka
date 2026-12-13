@@ -1,0 +1,42 @@
+# v3.3.0 (feat/image-providers) — Nano Banana 3 и GPT Image 2.6 Sunburst/Flare. Чек-лист docs/claude/staging-checklist-image-providers.md.
+# Группа — TESTER_GROUP_1 (платная, бот там админ; тестер a — админ группы). Нужны GEMINI_API_KEY и OPENAI_API_KEY в .env.test. Тратит ≈ $0.25.
+# Картинка приходит фото/документом с подписью «Модель: …» — по ней и проверяем провайдера. Провайдер после прогона возвращается на banana.
+to ${TESTER_GROUP_1}
+timeout 120
+settle 8
+
+# Шаг 1: список провайдеров и цены
+a: /imagemodels
+expect: banana3.*Nano Banana 3
+expect: sunburst.*GPT Image 2.6 Sunburst
+expect: flare.*GPT Image 2.6 Flare
+
+# Шаг 2: Nano Banana 3
+a: /banana3
+expect: Nano Banana 3
+a: /imagine рыжий кот в шляпе
+expect: \[фото\].*Модель: Nano Banana 3
+expect_not: Traceback|Exception
+
+# Шаг 3: Sunburst
+a: /sunburst
+expect: GPT Image 2.6 Sunburst
+a: /imagine рыжий кот в шляпе
+expect: \[фото\].*Модель: GPT Image 2.6 Sunburst
+expect_not: Traceback|Exception|ответил
+
+# Шаг 4: Flare, литерал в кавычках и намерение без кавычек
+a: /flare
+expect: GPT Image 2.6 Flare
+a: ${TESTER_BOT} нарисуй "синий дом на холме"
+expect: \[фото\].*Модель: GPT Image 2.6 Flare
+a: ${TESTER_BOT} нарисуй зелёного дракона
+expect: Модель: GPT Image 2.6 Flare|.{5,}
+
+# Шаг 5: 2K — документом
+a: /imagine 2k закат над морем
+expect: \[документ.*Модель: GPT Image 2.6 Flare
+
+# Шаг 6: возврат дефолта
+a: /banana
+expect: Nano Banana 2.1

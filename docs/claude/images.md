@@ -1,5 +1,29 @@
 # Рисование
 
+## v3.3.0 (2026-12-13): Nano Banana 3 и GPT Image 2.6 (ветка `feat/image-providers`, ТЗ — этот раздел)
+- **`IMAGE_PROVIDERS` теперь 5 ключей:** `banana` (2.1, дефолт), `bananapro`, **`banana3`** (`/banana3`, `gemini-nano-banana-3`, backend `gemini`),
+  **`sunburst`** (`/sunburst`, `gpt-image-2.6-sunburst`) и **`flare`** (`/flare`, `gpt-image-2.6-flare`) — backend **`openai`**, напрямую в OpenAI.
+  Дефолт платного чата не менялся (`db.DEFAULT_IMAGE_PROVIDER = "banana"`). В `/settings` и мини-приложении новые варианты появились сами (меню берёт их из реестра).
+- **Banana 3** — тот же `_try_gemini_image` и `GEMINI_API_KEY`; прайс Google (сверено 2026-12-13) как у 2.1: 1K $0.0336, 2K $0.0504 (4K $0.113 / 8K $0.34 не делаем);
+  thinking medium работает (проверено живым запросом). По замеру 1K — ~7 с, 2K — ~11 с. В `GEMINI_IMAGE_PRICING` — по `model_id`.
+- **OpenAI** — `_try_openai_image` (`POST /v1/images/generations`: `model, prompt, size, quality=medium, n=1, output_format=jpeg, moderation`), ключ **`OPENAI_API_KEY`**
+  (проект OpenAI `Claudushka-bot`, отдельные ключи прода и стенда; изменение `.env` → `docker compose up -d --force-recreate`). Только картинки: текстовых вызовов в OpenAI нет.
+  Опция проекта «Share inputs and outputs with OpenAI» — **Disabled** (иначе тексты пользователей уходят на обучение).
+  - Размеры: 1K → `1024x1024`, 2K → `2048x2048` (2K приходит документом, как у banana). Формат ответа JPEG (0.2–0.9 МБ).
+  - **Цена — токенами** из `usage` ответа (`openai_image_cost`): текст-вход $5, картинка-вход $8, картинка-выход $30 за 1M (страница цен OpenAI, 2026-12-13; batch не используем).
+    Замер 2026-12-13: 1024 medium — 1449 токенов (≈ $0.044 лист, с наценкой +10% ≈ $0.048), 1024 low — 824, 2048 medium — 2944 (≈ $0.088 лист). Sunburst ~23 с, Flare ~8 с, цена одна.
+    В `/imagemodels` и `/settings` — типичная цена (`OPENAI_IMAGE_TYPICAL_TOKENS`). В `usage_log`: `kind=image`, `model=sunburst|flare`, `label=image|image_2k`, `input`/`output` — токены OpenAI.
+  - **Модерация:** по умолчанию `auto`; env `OPENAI_IMAGE_MODERATION=low` — мягче (параметр OpenAI). Блок (`400 moderation_blocked`/`content_policy_violation`) = «отказ»:
+    тот же путь, что у Gemini (`"__REFUSAL__"` → Haiku переписывает промпт → один повтор тем же провайдером), провайдеров между собой не подменяем (у каждого свой счёт).
+  - **Ошибки:** 429 «слишком часто» и 5xx — один повтор (`OPENAI_IMAGE_RETRIES`); таймаут/обрыв — БЕЗ повтора (запрос мог списаться); квота/ключ/верификация/доступ к модели —
+    человеческий текст пользователю (сырого текста поставщика нет) + алерт админу бота с кулдауном 30 мин по причине (`_openai_account_alert`, `OPENAI_ACCOUNT_CODES`).
+    Без `OPENAI_API_KEY` провайдер молча возвращает «недоступен» (как Gemini без ключа).
+    Живые коды ошибок (проверено на проде 2026-12-13): неверный ключ — `401 invalid_api_key`, блок модерации — `400 moderation_blocked`, неизвестная модель — `400 invalid_value`. В тексте ошибки при неверном ключе
+    OpenAI возвращает замаскированный кусок ключа — `_openai_error_parts` вычищает `sk-…` до лога и алерта.
+- **Команды:** `/sunburst` и `/flare` снова живые (с 2026-12-11 были заглушками пула); заглушка `cmd_pool_image_gone` осталась только на `/gptimage /gpt25f /gpt25s`.
+  Миграция `pool_gone` (однократная, `_run_once`) удаляла старые строки `gpt/flare/sunburst` — уже выполнена, новые выборы не затрагивает.
+- Тесты — `scripts/test_image_providers.py`. Чек-лист стенда — `docs/claude/staging-checklist-image-providers.md`.
+
 ## Часть 2 (2026-12-11)
 Перевод промпта рисования (`draw_translate`) и переписывание отказа — Haiku (служебка). Цены картинок в `/models`, `/imagemodels` — с наценкой +10% (`image_price_text` = лист × `PRICE_MARKUP`; `usage_log` — тоже с наценкой).
 

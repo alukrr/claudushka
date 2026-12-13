@@ -74,6 +74,7 @@ TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 # ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL (ключ пула) боту не нужны с 2026-12-11 и нигде не читаются (docs/claude/tz-pool-gone.md).
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()   # только картинки GPT Image (backend "openai"); текстовых вызовов в OpenAI нет
 ADMIN_IDS = {592441, 63014107}
 # Только тестовый стенд: ещё админы бота через запятую (аккаунт тестера, docs/claude/staging.md → «Тестер стенда»). В боевом .env НЕ задавать.
 _EXTRA_ADMIN_IDS = {int(x) for x in os.environ.get("EXTRA_ADMIN_IDS", "").replace(" ", "").split(",") if x.isdecimal()}
@@ -1991,9 +1992,11 @@ GEMINI_RETRY_DELAY = 2
 BANANA_DEFAULT_MODEL = "gemini-nano-banana-2.1"
 BANANA_MODEL = os.environ.get("BANANA_MODEL", BANANA_DEFAULT_MODEL).strip() or BANANA_DEFAULT_MODEL
 BANANAPRO_MODEL = "gemini-3-pro-image"
+BANANA3_MODEL = "gemini-nano-banana-3"   # вышла 2026-12-08; прайс Google (сверено 2026-12-13) — как у 2.1: 1K $0.0336, 2K $0.0504, 4K $0.113, 8K $0.34 (4K/8K не делаем)
 # size -> $ за картинку; in/out — $/MTok за промпт и за thinking-токены (по ставке текстового выхода).
 GEMINI_IMAGE_PRICING = {
     "gemini-nano-banana-2.1":         {"sizes": {"1K": 0.0336, "2K": 0.0504}, "in": 1.50, "out": 7.50},
+    "gemini-nano-banana-3":           {"sizes": {"1K": 0.0336, "2K": 0.0504}, "in": 1.50, "out": 7.50},
     "gemini-3.1-flash-image":         {"sizes": {"1K": 0.067,  "2K": 0.101},  "in": 0.50, "out": 3.00},
     "gemini-3.1-flash-image-preview": {"sizes": {"1K": 0.067,  "2K": 0.101},  "in": 0.50, "out": 3.00},
     "gemini-3-pro-image":             {"sizes": {"1K": 0.134,  "2K": 0.134},  "in": 2.00, "out": 12.00},
@@ -2006,8 +2009,31 @@ BANANA_THINKING_LEVEL = os.environ.get("BANANA_THINKING_LEVEL", "medium").strip(
 if BANANA_THINKING_LEVEL not in BANANA_THINKING_LEVELS:
     logger.error(f"BANANA_THINKING_LEVEL={BANANA_THINKING_LEVEL!r} не из {BANANA_THINKING_LEVELS} — беру medium")
     BANANA_THINKING_LEVEL = "medium"
-# У gemini-3.1-flash-image уровня medium нет (minimal/high) — при откате на неё medium не слать.
+# У gemini-3.1-flash-image уровня medium нет (minimal/high) — при откате на неё medium не слать. У Banana 2.1 и 3 — есть
+# (Banana 3 проверена живым запросом 2026-12-13).
+BANANA_MEDIUM_THINKING_MODELS = (BANANA_DEFAULT_MODEL, BANANA3_MODEL)
 IMAGE_SIZES = ("1K", "2K")
+
+# --- GPT Image 2.6 (Sunburst / Flare) напрямую в OpenAI (backend "openai", OPENAI_API_KEY; пул закрыт 2026-12-11, новая полоса картинок) ---
+# POST /v1/images/generations: model, prompt, size, quality, moderation, output_format → data[0].b64_json + usage (токены). Замер на проде 2026-12-13:
+# 1024×1024 medium — 1449 токенов картинки, ~23 с (Sunburst) / ~8 с (Flare), 2048×2048 medium — 2944 токена (~22 с); JPEG 0.2–0.9 МБ.
+# Цена — токенами: текст-вход $5, картинка-вход $8, картинка-выход $30 за 1M (страница цен OpenAI, сверено 2026-12-13), batch не берём.
+# Модерация: `auto` (по умолчанию у OpenAI); `low` — мягче, включается env OPENAI_IMAGE_MODERATION=low (по умолчанию auto). Качество — medium (low хуже,
+# high дороже и не замерено). Блок модерации (400 moderation_blocked) = отказ: как у Gemini, один повтор с переписанным промптом.
+OPENAI_IMAGE_URL = "https://api.openai.com/v1/images/generations"
+OPENAI_IMAGE_TIMEOUT = 180            # генерация до ~25 с, запас на очередь; повторов по таймауту нет (запрос мог уже списаться)
+OPENAI_IMAGE_QUALITY = "medium"
+OPENAI_IMAGE_SIZES = {"1K": "1024x1024", "2K": "2048x2048"}
+OPENAI_IMAGE_MODERATION = os.environ.get("OPENAI_IMAGE_MODERATION", "auto").strip().lower()
+if OPENAI_IMAGE_MODERATION not in ("auto", "low"):
+    logger.error(f"OPENAI_IMAGE_MODERATION={OPENAI_IMAGE_MODERATION!r} не из (auto, low) — беру auto")
+    OPENAI_IMAGE_MODERATION = "auto"
+OPENAI_IMAGE_PRICING = {   # $ за 1M токенов
+    "gpt-image-2.6-sunburst": {"text_in": 5.0, "image_in": 8.0, "image_out": 30.0},
+    "gpt-image-2.6-flare":    {"text_in": 5.0, "image_in": 8.0, "image_out": 30.0},
+}
+OPENAI_IMAGE_TYPICAL_TOKENS = {"1K": 1449, "2K": 2944}   # выход medium, замер 2026-12-13 — только для цены в /imagemodels, /settings
+
 
 # cmds[0] — основная команда чата (используется в текстах/ошибках), остальные — алиасы;
 # все команды здесь и по всему боту должны быть уникальны (см. assert ниже).
@@ -2017,6 +2043,12 @@ IMAGE_PROVIDERS = {
                  "thinking": True, "default_size": "1K"},
     "bananapro": {"label": "Nano Banana Pro",    "cmds": ["bananapro"],       "backend": "gemini", "model_id": BANANAPRO_MODEL,
                  "thinking": False, "default_size": "2K", "restricted": True},
+    "banana3":  {"label": "Nano Banana 3",       "cmds": ["banana3"],         "backend": "gemini", "model_id": BANANA3_MODEL,
+                 "thinking": True, "default_size": "1K"},
+    "sunburst": {"label": "GPT Image 2.6 Sunburst", "cmds": ["sunburst"],     "backend": "openai", "model_id": "gpt-image-2.6-sunburst",
+                 "default_size": "1K"},
+    "flare":    {"label": "GPT Image 2.6 Flare", "cmds": ["flare"],           "backend": "openai", "model_id": "gpt-image-2.6-flare",
+                 "default_size": "1K"},
 }
 # Дефолт — "gpt" (решение Алексея 2026-09-19: banana дороже, GPT дешевле — платит по
 # умолчанию бесплатный бюджет, а не более дорогой канал). Живёт в db.py
@@ -2030,9 +2062,10 @@ IMAGE_PROVIDERS = {
 # У каждого провайдера обязана быть цена — иначе KeyError в _record_usage ПОСЛЕ уже
 # оплаченной генерации (деньги списаны через пул/Google, а usage_log не записался).
 assert all(
-    m["backend"] == "gemini" and m["model_id"] in GEMINI_IMAGE_PRICING
+    (m["backend"] == "gemini" and m["model_id"] in GEMINI_IMAGE_PRICING)
+    or (m["backend"] == "openai" and m["model_id"] in OPENAI_IMAGE_PRICING)
     for k, m in IMAGE_PROVIDERS.items()
-), "У каждого провайдера картинок должна быть цена: gemini — GEMINI_IMAGE_PRICING по model_id (провайдеров пула больше нет)"
+), "У каждого провайдера картинок должна быть цена: gemini — GEMINI_IMAGE_PRICING, openai — OPENAI_IMAGE_PRICING (по model_id)"
 
 
 def gemini_image_cost(model_id: str, size: str, usage: dict) -> float:
@@ -2046,9 +2079,24 @@ def gemini_image_cost(model_id: str, size: str, usage: dict) -> float:
     return base + (thoughts * p["out"] + prompt * p["in"]) / 1e6
 
 
+def openai_image_cost(model_id: str, usage: dict) -> float:
+    """Цена картинки OpenAI по `usage` ответа: текст-вход, картинка-вход (референса пока нет — 0) и картинка-выход, $ за 1M токенов."""
+    p = OPENAI_IMAGE_PRICING[model_id]
+    details = usage.get("input_tokens_details") or {}
+    inp = usage.get("input_tokens", 0) or 0
+    img_in = details.get("image_tokens", 0) or 0
+    txt_in = details.get("text_tokens") if details.get("text_tokens") is not None else max(inp - img_in, 0)
+    out = usage.get("output_tokens", 0) or 0
+    return (txt_in * p["text_in"] + img_in * p["image_in"] + out * p["image_out"]) / 1e6
+
+
 def image_price_text(key: str) -> str:
-    """Цена для /imagemodels и справки: «$0.0336 (2K — $0.0504)» / «$0.02»."""
+    """Цена для /imagemodels и справки: «$0.0336 (2K — $0.0504)» / «$0.02». У OpenAI цена токенами — показываем типичную (medium)."""
     meta = IMAGE_PROVIDERS[key]
+    if meta["backend"] == "openai":
+        p = OPENAI_IMAGE_PRICING[meta["model_id"]]["image_out"]
+        a, b = (round(OPENAI_IMAGE_TYPICAL_TOKENS[s] * p / 1e6 * PRICE_MARKUP, 3) for s in ("1K", "2K"))
+        return f"${a:g} (2K — ${b:g})"
     sizes = GEMINI_IMAGE_PRICING[meta["model_id"]]["sizes"]
     a, b = sizes["1K"] * PRICE_MARKUP, sizes["2K"] * PRICE_MARKUP
     return f"${a:g} (1K и 2K)" if a == b else f"${a:g} (2K — ${b:g})"
@@ -2075,7 +2123,7 @@ MEDIA_DESCRIPTION_MAX_TOKENS = 250  # короткое описание — то
 def _gemini_thinking_level(model_id: str) -> str:
     """Уровень thinking для banana: у gemini-3.1-flash-image (откат BANANA_MODEL) только minimal/high."""
     level = BANANA_THINKING_LEVEL
-    if level == "medium" and model_id != BANANA_DEFAULT_MODEL:
+    if level == "medium" and model_id not in BANANA_MEDIUM_THINKING_MODELS:
         return "minimal"
     return level
 
@@ -2172,6 +2220,101 @@ async def _try_gemini_image(prompt: str, *, provider_key: str, size: str = "1K")
             error_msg = f"HTTP {resp.status_code}"
         logger.warning(f"Gemini non-retryable error: {error_msg}")
         return None, f"Gemini ответил: {error_msg}", None, None
+
+    return None, last_error_msg, None, None
+
+
+OPENAI_IMAGE_RETRIES = 2                # повтор только при 429 «слишком часто» и 5xx (там генерация не началась); по таймауту — нет
+OPENAI_IMAGE_RETRY_DELAY = 3
+OPENAI_ALERT_COOLDOWN = 1800            # админу про деньги/ключ OpenAI — не чаще раза в 30 минут на причину
+_last_openai_alert: dict[str, float] = {}
+OPENAI_REFUSAL_CODES = ("moderation_blocked", "content_policy_violation")
+OPENAI_ACCOUNT_CODES = ("insufficient_quota", "billing_hard_limit_reached", "billing_not_active", "invalid_api_key",
+                        "organization_must_be_verified", "model_not_found")
+
+
+OPENAI_KEY_IN_TEXT_RE = re.compile(r"sk-[A-Za-z0-9_\-*.]+")
+
+
+def _openai_error_parts(resp) -> tuple[str, str]:
+    """(код, сообщение) из тела ошибки OpenAI: {"error": {"code", "type", "message"}}; нет тела — («», «HTTP nnn»).
+    Сообщение при неверном ключе содержит его замаскированный кусок («sk-proj-ab***xyz») — вычищаем: оно идёт в лог и админу."""
+    try:
+        err = resp.json().get("error") or {}
+    except Exception:
+        err = {}
+    message = str(err.get("message") or f"HTTP {resp.status_code}")
+    return str(err.get("code") or err.get("type") or ""), OPENAI_KEY_IN_TEXT_RE.sub("sk-…", message)
+
+
+async def _openai_account_alert(reason: str, detail: str) -> None:
+    """Деньги/ключ/доступ OpenAI — админу бота, с кулдауном по причине (текст ошибки поставщика не содержит ключа)."""
+    now = time.monotonic()
+    if now - _last_openai_alert.get(reason, -OPENAI_ALERT_COOLDOWN) < OPENAI_ALERT_COOLDOWN:
+        return
+    _last_openai_alert[reason] = now
+    await notify_admins(f"⚠️ Картинки GPT Image (OpenAI): {reason}. {detail[:300]}\nПроверь проект OpenAI (баланс, лимит, ключ, верификация).")
+
+
+async def _try_openai_image(prompt: str, *, provider_key: str, size: str = "1K"):
+    """GPT Image 2.6 напрямую в OpenAI (images/generations). Возвращает (image, error, label, info), как _try_gemini_image:
+    info = {size, ext, cost, prompt_tokens, thoughts, out_tokens}; цена — по `usage` ответа (openai_image_cost).
+    Блок модерации → ("__REFUSAL__"): вызывающий один раз перепишет промпт. Пользователю — только человеческие тексты, сырой текст
+    ошибки поставщика не показываем (в лог — да); сбой аккаунта (квота/ключ/верификация) — алерт админу."""
+    import base64
+    if not OPENAI_API_KEY:
+        logger.warning("OpenAI image: OPENAI_API_KEY не задан — картинок GPT нет")
+        return None, None, None, None
+
+    meta = IMAGE_PROVIDERS[provider_key]
+    model_id, label = meta["model_id"], meta["label"]
+    payload = {"model": model_id, "prompt": prompt.strip(), "size": OPENAI_IMAGE_SIZES.get(size, OPENAI_IMAGE_SIZES["1K"]),
+               "quality": OPENAI_IMAGE_QUALITY, "n": 1, "output_format": "jpeg", "moderation": OPENAI_IMAGE_MODERATION}
+    headers = {"Authorization": f"Bearer {OPENAI_API_KEY}"}
+    busy_msg = "Генератор картинок сейчас перегружен. Попробуй чуть позже."
+    last_error_msg: str | None = None
+
+    for attempt in range(1, OPENAI_IMAGE_RETRIES + 1):
+        try:
+            resp = await asyncio.to_thread(http_requests.post, OPENAI_IMAGE_URL, json=payload, headers=headers,
+                                           timeout=OPENAI_IMAGE_TIMEOUT)
+        except Exception as e:
+            # Таймаут/обрыв: запрос мог дойти и списаться — повтор мог бы заплатить дважды, поэтому без повтора.
+            logger.warning(f"OpenAI image request failed ({type(e).__name__}): {e}")
+            return None, "Сетевая ошибка при обращении к генератору картинок", None, None
+
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+                raw = base64.b64decode(data["data"][0]["b64_json"])
+            except Exception as e:
+                logger.warning(f"OpenAI image: 200, но ответ не разобрать ({type(e).__name__}): {e}")
+                return None, "Генератор картинок вернул некорректный ответ", None, None
+            usage = data.get("usage") or {}
+            cost = openai_image_cost(model_id, usage)
+            out_tokens = usage.get("output_tokens", 0) or 0
+            info = {"size": size, "ext": "jpg", "cost": cost, "prompt_tokens": usage.get("input_tokens", 0) or 0,
+                    "thoughts": 0, "out_tokens": out_tokens}
+            logger.info(f"Image generated via {label} {size} (attempt {attempt}): in={info['prompt_tokens']} "
+                        f"out={out_tokens} cost=${cost:.4f}")
+            return raw, None, label, info
+
+        code, message = _openai_error_parts(resp)
+        if code in OPENAI_REFUSAL_CODES:
+            logger.warning(f"OpenAI image refused ({code}): {message[:200]}")
+            return None, "__REFUSAL__", None, None
+        if code in OPENAI_ACCOUNT_CODES or resp.status_code in (401, 403):
+            logger.error(f"OpenAI image: проблема аккаунта (HTTP {resp.status_code}, {code}): {message[:300]}")
+            await _openai_account_alert(f"HTTP {resp.status_code} {code or 'без кода'}", message)
+            return None, "Генератор картинок сейчас недоступен. Попробуй позже.", None, None
+        if resp.status_code in (429, 500, 502, 503, 504):
+            logger.warning(f"OpenAI image transient error (attempt {attempt}/{OPENAI_IMAGE_RETRIES}): HTTP {resp.status_code} {code}: {message[:200]}")
+            last_error_msg = busy_msg
+            if attempt < OPENAI_IMAGE_RETRIES:
+                await asyncio.sleep(OPENAI_IMAGE_RETRY_DELAY)
+            continue
+        logger.warning(f"OpenAI image non-retryable error: HTTP {resp.status_code} {code}: {message[:300]}")
+        return None, "Генератор картинок не смог это нарисовать. Попробуй переформулировать.", None, None
 
     return None, last_error_msg, None, None
 
@@ -2299,6 +2442,9 @@ async def generate_image_with_error(prompt: str, chat_id: int, size: str | None 
     if backend == "gemini":
         eff_size = size if size in IMAGE_SIZES else meta.get("default_size", "1K")
         try_fn = functools.partial(_try_gemini_image, provider_key=provider_key, size=eff_size)
+    elif backend == "openai":
+        eff_size = size if size in IMAGE_SIZES else meta.get("default_size", "1K")
+        try_fn = functools.partial(_try_openai_image, provider_key=provider_key, size=eff_size)
     else:
         # Неизвестный backend — программная ошибка в реестре, не тихий фоллбек на другой
         # провайдер (см. docstring выше про разный счёт).
@@ -2310,7 +2456,7 @@ async def generate_image_with_error(prompt: str, chat_id: int, size: str | None 
         # как у LLM: thinking входит в output), промпт — в input.
         label = "image" if info["size"] == "1K" else f"image_{info['size'].lower()}"
         _record_usage("image", provider_key, label, info["cost"],
-                      inp=info["prompt_tokens"], out=info["thoughts"], thinking=info["thoughts"])
+                      inp=info["prompt_tokens"], out=info.get("out_tokens", info["thoughts"]), thinking=info["thoughts"])
         return {"size": info["size"], "ext": info["ext"]}
 
     image, error, provider, info = await try_fn(prompt)
@@ -7513,7 +7659,7 @@ SETTINGS: dict[str, ChatSetting] = {
         validate=lambda v: None if v in IMAGE_PROVIDERS else "Неизвестный провайдер.",
         texts={"foreign": _s(_FOREIGN_LONG), "free": _t_image_free, "restricted": _t_image_restricted},
         help="Чем бот рисует по /imagine и просьбам «нарисуй». Дорогой вариант в группе меняют только админы.",
-        cmd="/imagemodels — текущий; выбрать: /banana, /bananapro", hint=_hint_image_price),
+        cmd="/imagemodels — текущий; выбрать: /banana, /banana3, /bananapro, /sunburst, /flare", hint=_hint_image_price),
     "persona": ChatSetting(
         key="persona", label="Характер чата", scope="both", kind="choice", get=_get_persona, who="chat_admin",
         free_policy="admin_saves", apply=_apply_persona,
@@ -7701,10 +7847,10 @@ async def cmd_pool_model_gone(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def cmd_pool_image_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/gptimage /flare /sunburst (/gpt25f /gpt25s) — заглушка на один релиз: пул закрылся (2026-12-11)."""
+    """/gptimage /gpt25f /gpt25s — заглушка: пул закрылся (2026-12-11). /flare и /sunburst с 2026-12-13 — снова живые (GPT Image 2.6 напрямую в OpenAI)."""
     await update.effective_message.reply_text(
-        "Этот провайдер картинок больше недоступен — поставщик закрылся. Рисую через Nano Banana: /banana или /bananapro "
-        "(платный режим; в бесплатном рисования нет).")
+        "Этот провайдер картинок больше недоступен — поставщик закрылся. Рисую через Nano Banana (/banana, /banana3, /bananapro) "
+        "или GPT Image 2.6 (/sunburst, /flare); платный режим, в бесплатном рисования нет.")
 
 
 GONE_POOL_NOTE = "\nℹ️ Пул закрылся — работаю через Google напрямую (цена — в /models)."
@@ -7844,7 +7990,7 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if imeta.get("restricted"):
             itail += "  (админы)"
         lines.append(f"{imark} /{imeta['cmds'][0]:9} {imeta['label']:24} ~{image_price_text(ikey)} за картинку{itail}")
-    lines.append("Nano Banana — 2K по запросу («нарисуй 2к …», /imagine 2k …), приходит документом. Подробнее — /imagemodels.")
+    lines.append("2K — по запросу («нарисуй 2к …», /imagine 2k …), приходит документом. Подробнее — /imagemodels.")
     lines.append("(админы) — в группе переключают только админы чата и бота.")
     if tier == "free":
         lines.append("В бесплатном режиме работает только Claude Haiku 5.5, картинок нет; остальное — после пополнения баланса (/cost).")
@@ -8102,7 +8248,10 @@ USER_HELP = """\
   /imagemodels   — какой провайдер картинок сейчас у чата
   /banana        — рисовать через Nano Banana 2.1 (платный режим)
   /bananapro     — рисовать через Nano Banana Pro (платный режим, 2K; в группе — админам чата и бота)
-  /gptimage /flare /sunburst — этих провайдеров картинок больше нет (поставщик закрылся); в бесплатном режиме картинок нет вовсе
+  /banana3       — рисовать через Nano Banana 3 (платный режим, ~$0.037 за 1K)
+  /sunburst      — рисовать через GPT Image 2.6 Sunburst (OpenAI, платный режим, ~$0.048 за картинку)
+  /flare         — рисовать через GPT Image 2.6 Flare (OpenAI, платный режим, быстрее Sunburst, та же цена)
+  /gptimage /gpt25f /gpt25s — этих провайдеров картинок больше нет (поставщик закрылся); в бесплатном режиме картинок нет вовсе
   /dev           — режим разработчика в личке (платный режим): код файлами, workspace; /dev off — выключить, /dev reset — очистить тред
   /ws            — файлы workspace режима разработчика: /ws get|rm <имя>, /ws clear yes
   /personas      — режимы характера и какой сейчас у чата
@@ -8169,7 +8318,9 @@ ADMIN_HELP = """\
   /imagemodels [chat_id]   — текущий провайдер картинок чата
   /banana [chat_id]        — Nano Banana 2.1 (~$0.034 за 1K, $0.05 за 2K; дефолт платного режима)
   /bananapro [chat_id]     — Nano Banana Pro (~$0.134 за 2K, платный режим; в группе — админам чата и бота)
-  /gptimage /flare /sunburst — больше нет (пул закрыт 2026-12-11); в бесплатном режиме картинок нет вовсе
+  /banana3 [chat_id]       — Nano Banana 3 (~$0.034 за 1K, $0.05 за 2K, платный режим)
+  /sunburst /flare [chat_id] — GPT Image 2.6 Sunburst / Flare напрямую в OpenAI (~$0.044 за 1K, ~$0.09 за 2K, платный режим)
+  /gptimage /gpt25f /gpt25s — больше нет (пул закрыт 2026-12-11); в бесплатном режиме картинок нет вовсе
   Без пробного запроса (генерация стоит денег): ошибка провайдера всплывёт при рисовании.
 
 Характер (без аргумента — текущий чат; с chat_id — любой, только админу):
@@ -12044,7 +12195,7 @@ def main():
     app.add_handler(CommandHandler("neon", cmd_neon))
     app.add_handler(CommandHandler("flash", cmd_flash))
     app.add_handler(CommandHandler(["carbon", "luna"], cmd_pool_model_gone))
-    app.add_handler(CommandHandler(["gptimage", "flare", "gpt25f", "sunburst", "gpt25s"], cmd_pool_image_gone))
+    app.add_handler(CommandHandler(["gptimage", "gpt25f", "gpt25s"], cmd_pool_image_gone))
     app.add_handler(CommandHandler("lite", cmd_lite))
     app.add_handler(CommandHandler("argon_g", cmd_argon_g))
     app.add_handler(CommandHandler("neon_g", cmd_neon_g))
@@ -12058,8 +12209,8 @@ def main():
         "start", "help", "clear", "memory", "memory_full", "forget", "imagine", "search",
         "id", "version", "users", "captcha_on", "captcha_off", "captcha_unban", "chats",
         "review", "review_on", "review_off", "verify", "unverify", "ban", "unban", "topup",
-        "activity", "ratelimit", "cost", "haiku", "sonnet", "opus", "fable", "models", "carbon", "luna", "gptimage", "flare",
-        "gpt25f", "sunburst", "gpt25s",
+        "activity", "ratelimit", "cost", "haiku", "sonnet", "opus", "fable", "models", "carbon", "luna", "gptimage",
+        "gpt25f", "gpt25s",
         "imagemodels", "update", "profile", "profile_ok", "profile_no", "profile_digest",
         "dev", "ws", "hidden", "unhide", "safety_scan", "review_persona", "autoignore", "unignore",
         "manager", "managers", "settings",
