@@ -9,7 +9,8 @@
   Остальные провайдеры (`bananapro`, `sunburst`, `flare`, `flux2`, `qwen`) не трогаются. `/banana` (2.1) остаётся и после миграции выбирается явно.
 - `banana3` — первым в `IMAGE_PROVIDERS` (порядок в `/imagemodels` и меню `/settings`), справки и подсказки называют `/banana3` первой.
 - Env `BANANA_MODEL` действует только на ключ `banana` (2.1), на `banana3` — нет: если на сервере в `.env` стоит `BANANA_MODEL=gemini-3.1-flash-image`, после миграции это уже не важно.
-- Проверено: юнит-тест миграции (`scripts/test_image_providers.py::test_banana3_is_paid_default_and_migration_moves_banana`); живая генерация Banana 3 проверялась 2026-12-13 (v3.3.0).
+- Проверено: юнит-тест миграции (`scripts/test_image_providers.py::test_banana3_is_paid_default_and_migration_moves_banana`); стенд 2026-12-14 — миграция перевела 4 строки,
+  `/imagemodels` показывает Banana 3 первой, `/imagine` в тестовой группе рисует Nano Banana 3 (~12 с, $0.042 с наценкой). На проде до выкатки — 4 чата с `banana`, `BANANA_MODEL` не задан.
 
 ## v3.4.0 (2026-12-13): FLUX.2 [dev] и Qwen-Image через fal.ai — «мягкие» модели (ветка `feat/fal-images`)
 - **`IMAGE_PROVIDERS` + `flux2` (`/flux2`, `fal-ai/flux-2`) и `qwen` (`/qwen`, `fal-ai/qwen-image`)**, backend **`fal`**, ключ **`FAL_KEY`** (отдельные ключи прода и стенда; изменение `.env` → `--force-recreate`).
