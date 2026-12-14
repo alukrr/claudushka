@@ -24,7 +24,7 @@ db.py используется отовсюду, поэтому полная с�
 - `conversations.tg_message_id` (v2.26.0, миграция `ALTER TABLE` + индекс `(user_id, tg_message_id)`, NULL у старых строк и у ответов бота) — id сообщения Telegram у реплики пользователя в личном треде; `save_message(user_id, role, content, tg_message_id=None)`.
   Правка сообщения: `edit_group_message(chat_id, tg_message_id, content)` (только `is_bot=0`, `hidden` не меняет) и `edit_private_message(user_id, tg_message_id, content)` — `UPDATE … WHERE id = (SELECT … LIMIT 1)`, `rowcount > 0`; чтение — `get_group_human_row`, `get_private_user_row`. `docs/claude/group-chat.md` → «Правка сообщения и пересланное»
 - `chat_models` — `docs/claude/models-and-costs.md`
-- `chat_image_provider` — `docs/claude/images.md`
+- `chat_image_provider` — `docs/claude/images.md`; миграция `banana3_default` (`_mig_banana3_default`, 2026-12-14, после `pool_gone`): `banana` → `banana3`, SQL-дефолт `'banana3'`
 - `chat_search_mode` (`auto|haiku|tavily`; `claude` и `gpt` мигрированы в `auto`; `haiku` — поиск Claude Haiku через Claude API, не путать со старым `claude`) — `docs/claude/models-and-costs.md`, `docs/claude/native-search.md`.
   `chat_free_model` с v2.0.0 не читается и не создаётся (в free единственная модель — DEFAULT_MODEL_ID, Flash-Lite); в старых БД таблица осталась, не трогать
 - Миграция `no_anthropic_models` (`_mig_no_anthropic`, `_run_once`): `chat_models` Claude → Gemini, id заморожены в db.py — `docs/claude/models-and-costs.md`

@@ -9,11 +9,12 @@ logger = logging.getLogger(__name__)
 
 DB_PATH = Path("/app/data/claudushka.db")
 
-# Дефолтный провайдер картинок для ПЛАТНЫХ чатов, никогда не выставлявших /banana или
-# /bananapro (ТЗ v0.10, docs/claude/billing.md). В бесплатных чатах рисования нет (с 2026-12-11) —
+# Дефолтный провайдер картинок для ПЛАТНЫХ чатов, никогда не выбиравших провайдера
+# (ТЗ v0.10, docs/claude/billing.md). С 2026-12-14 — Nano Banana 3 (та же цена, что у 2.1; миграция banana3_default).
+# В бесплатных чатах рисования нет (с 2026-12-11) —
 # это решает bot.get_chat_image_provider по тарифу (None), а не эта константа. Строка в
 # chat_image_provider появляется только после явной команды.
-DEFAULT_IMAGE_PROVIDER = "banana"
+DEFAULT_IMAGE_PROVIDER = "banana3"
 
 # Баланс ниже порога считается нулевым (тариф free). Порог, а не «> 0», чтобы пыль от
 # float-сложений (1e-9) не оставляла чат в платном режиме на один лишний вызов.
@@ -105,6 +106,13 @@ def _mig_pool_gone(conn: sqlite3.Connection) -> None:
     logger.info(f"pool_gone: chat_image_provider gpt/flare/sunburst удалено: {n}")
     n = conn.execute("UPDATE chat_search_mode SET mode = 'auto' WHERE mode = 'gpt'").rowcount
     logger.info(f"pool_gone: chat_search_mode gpt -> auto: {n}")
+
+
+def _mig_banana3_default(conn: sqlite3.Connection) -> None:
+    """2026-12-14: дефолт картинок платного режима — Nano Banana 3 (цена как у 2.1, решение Алексея «везде замена, если стоит одинаково»).
+    chat_image_provider: banana (Nano Banana 2.1) → banana3. Точное сравнение; `/banana` после миграции по-прежнему можно выбрать явно. Счётчик — в лог."""
+    n = conn.execute("UPDATE chat_image_provider SET provider = 'banana3' WHERE provider = 'banana'").rowcount
+    logger.info(f"banana3_default: chat_image_provider banana -> banana3: {n}")
 
 
 def _mig_defaults(conn: sqlite3.Connection) -> None:
@@ -260,7 +268,7 @@ def init_db():
 
         CREATE TABLE IF NOT EXISTS chat_image_provider (
             chat_id INTEGER PRIMARY KEY,
-            provider TEXT NOT NULL DEFAULT 'banana'
+            provider TEXT NOT NULL DEFAULT 'banana3'
         );
 
         CREATE TABLE IF NOT EXISTS chat_persona (
@@ -479,6 +487,7 @@ def init_db():
     _run_once(conn, "lite_gone", _mig_lite_gone)   # строго ПОСЛЕ no_anthropic: тот пишет id Flash-Lite для бывших Haiku
     _run_once(conn, "flash_argon_gone", _mig_flash_argon_gone)   # строго ПОСЛЕ no_anthropic: тот пишет id Flash и Argon для бывших Sonnet/Opus
     _run_once(conn, "pool_gone", _mig_pool_gone)   # строго ПОСЛЕ flash_argon_gone: тот пишет gemini-4-carbon бывшим Flash
+    _run_once(conn, "banana3_default", _mig_banana3_default)
     # куда переехали нерешённые предложения старого дайджеста (для ответа /profile_ok со старым номером)
     conn.execute("CREATE TABLE IF NOT EXISTS profile_digest_moves (old_id INTEGER PRIMARY KEY, new_id INTEGER NOT NULL)")
     # daily_usage нужна только за сегодня; строки старше недели — мусор.
