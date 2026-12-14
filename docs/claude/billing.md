@@ -124,7 +124,7 @@ GPT Image 2.5 Flare/Sunburst (добавлены 2026-09-22, `docs/claude/images
   Исчерпан: на «нарисуй»/`/imagine` — ответ с лимитом и временем сброса, спонтанный `[[DRAW]]`
   — молча (`silent_limit=True`, маркер уже вырезан). Ежедневный обзор не шлётся.
 - **paid**: модель из `chat_models`, нет строки → Sonnet (`PAID_DEFAULT_MODEL_KEY`); картинки из
-  `chat_image_provider`, нет строки → banana (`db.DEFAULT_IMAGE_PROVIDER`); без дневного лимита
+  `chat_image_provider`, нет строки → banana3 (`db.DEFAULT_IMAGE_PROVIDER`, с 2026-12-14; до того banana); без дневного лимита
   картинок, `/ratelimit` действует; обзор.
 - Реестр `MODELS` больше не содержит `admin_only`: не-Haiku модели — «админ ИЛИ paid».
 - Сообщения о смене тарифа — один раз на переход (`TIER_FREE_MSG` из `_record_usage`,

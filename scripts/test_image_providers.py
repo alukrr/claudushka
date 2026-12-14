@@ -387,3 +387,24 @@ def test_generate_fal_routes_and_downgrades_2k_for_qwen(monkeypatch):
     image, err, provider, meta = run(bot.generate_image_with_error("a cat", 5, size="2K"))
     assert seen[-1] == ("flux2", "2K") and meta["size"] == "2K"
     assert recorded[-1][0][:3] == ("image", "flux2", "image_2k")
+
+
+def test_banana3_is_paid_default_and_migration_moves_banana(tmp_path, monkeypatch):
+    """2026-12-14: дефолт платного режима — Nano Banana 3; миграция banana3_default переносит строки banana → banana3, остальные не трогает,
+    повторный старт ничего не меняет (маркер в schema_migrations), /banana после миграции выбирается явно."""
+    import sqlite3
+    db = bot.db
+    assert db.DEFAULT_IMAGE_PROVIDER == "banana3" and list(bot.IMAGE_PROVIDERS)[0] == "banana3"
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "t.db")
+    db.init_db()
+    c = sqlite3.connect(db.DB_PATH)
+    c.execute("DELETE FROM schema_migrations WHERE name = 'banana3_default'")
+    c.executemany("INSERT INTO chat_image_provider (chat_id, provider) VALUES (?, ?)",
+                  [(1, "banana"), (2, "bananapro"), (3, "sunburst"), (4, "banana3")])
+    c.commit()
+    c.close()
+    db.init_db()
+    assert [db.get_chat_image_provider_db(i) for i in (1, 2, 3, 4, 5)] == ["banana3", "bananapro", "sunburst", "banana3", "banana3"]
+    db.set_chat_image_provider_db(1, "banana")
+    db.init_db()
+    assert db.get_chat_image_provider_db(1) == "banana"

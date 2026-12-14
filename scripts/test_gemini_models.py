@@ -402,7 +402,7 @@ def test_free_has_no_image_provider_and_paid_keeps_choice(monkeypatch):
     assert bot.get_chat_image_provider(1) is None
     monkeypatch.setattr(bot, "chat_tier", lambda c: "paid")
     monkeypatch.setattr(bot.db, "get_chat_image_provider_db", lambda c: "gpt")          # провайдер пула из старой БД — дефолт платного (flare/sunburst с 2026-12-13 снова живые: GPT Image 2.6 напрямую)
-    assert bot.get_chat_image_provider(1) == bot.db.DEFAULT_IMAGE_PROVIDER == "banana"
+    assert bot.get_chat_image_provider(1) == bot.db.DEFAULT_IMAGE_PROVIDER == "banana3"   # с 2026-12-14 дефолт — Nano Banana 3
     monkeypatch.setattr(bot.db, "get_chat_image_provider_db", lambda c: "bananapro")
     assert bot.get_chat_image_provider(1) == "bananapro"
     assert set(bot.IMAGE_PROVIDERS) == {"banana", "bananapro", "banana3", "sunburst", "flare", "flux2", "qwen"}

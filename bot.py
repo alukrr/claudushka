@@ -2054,12 +2054,13 @@ FAL_IMAGE_PRICING = {"fal-ai/flux-2": 0.012, "fal-ai/qwen-image": 0.02}   # $ з
 # все команды здесь и по всему боту должны быть уникальны (см. assert ниже).
 # restricted — переключать в группе только админы чата и бота (дорогой провайдер).
 IMAGE_PROVIDERS = {
+    # banana3 — дефолт платного режима с 2026-12-14 (db.DEFAULT_IMAGE_PROVIDER, миграция banana3_default); порядок словаря = порядок в /imagemodels и меню.
+    "banana3":  {"label": "Nano Banana 3",       "cmds": ["banana3"],         "backend": "gemini", "model_id": BANANA3_MODEL,
+                 "thinking": True, "default_size": "1K"},
     "banana":   {"label": "Nano Banana 2.1",     "cmds": ["banana"],          "backend": "gemini", "model_id": BANANA_MODEL,
                  "thinking": True, "default_size": "1K"},
     "bananapro": {"label": "Nano Banana Pro",    "cmds": ["bananapro"],       "backend": "gemini", "model_id": BANANAPRO_MODEL,
                  "thinking": False, "default_size": "2K", "restricted": True},
-    "banana3":  {"label": "Nano Banana 3",       "cmds": ["banana3"],         "backend": "gemini", "model_id": BANANA3_MODEL,
-                 "thinking": True, "default_size": "1K"},
     "sunburst": {"label": "GPT Image 2.6 Sunburst", "cmds": ["sunburst"],     "backend": "openai", "model_id": "gpt-image-2.6-sunburst",
                  "default_size": "1K"},
     "flare":    {"label": "GPT Image 2.6 Flare", "cmds": ["flare"],           "backend": "openai", "model_id": "gpt-image-2.6-flare",
@@ -2071,14 +2072,13 @@ IMAGE_PROVIDERS = {
     "qwen":     {"label": "Qwen-Image",          "cmds": ["qwen"],            "backend": "fal", "model_id": "fal-ai/qwen-image",
                  "default_size": "1K", "sizes": ("1K",), "restricted": True, "soft": True},
 }
-# Дефолт — "gpt" (решение Алексея 2026-09-19: banana дороже, GPT дешевле — платит по
-# умолчанию бесплатный бюджет, а не более дорогой канал). Живёт в db.py
-# (`db.DEFAULT_IMAGE_PROVIDER`, схема chat_image_provider: provider DEFAULT 'gpt', плюс
+# Дефолт платного режима — "banana3" (Nano Banana 3, с 2026-12-14; до того banana, ещё раньше gpt пула). Живёт в db.py
+# (`db.DEFAULT_IMAGE_PROVIDER`, схема chat_image_provider: provider DEFAULT 'banana3', плюс
 # Python-фолбэк в get_chat_image_provider_db при отсутствии строки), НЕ дублируется
 # константой здесь — тот же паттерн, что у DEFAULT_MODEL_ID/chat_models: SQL-дефолт не
 # связан с константой в bot.py, потому что db.py ниже bot.py в зависимостях и не может
-# его импортировать. Явно выставленные строки (в любую сторону, через команды провайдеров)
-# эта смена дефолта НЕ трогает и не мигрирует.
+# его импортировать. Смена 2026-12-14 сопровождается миграцией banana3_default (строки banana → banana3, решение
+# Алексея «везде замена»); /banana после неё можно выбрать явно.
 
 # У каждого провайдера обязана быть цена — иначе KeyError в _record_usage ПОСЛЕ уже
 # оплаченной генерации (деньги списаны через пул/Google, а usage_log не записался).
@@ -7785,7 +7785,7 @@ SETTINGS: dict[str, ChatSetting] = {
         validate=lambda v: None if v in IMAGE_PROVIDERS else "Неизвестный провайдер.",
         texts={"foreign": _s(_FOREIGN_LONG), "free": _t_image_free, "restricted": _t_image_restricted},
         help="Чем бот рисует по /imagine и просьбам «нарисуй». Дорогой вариант в группе меняют только админы.",
-        cmd="/imagemodels — текущий; выбрать: /banana, /banana3, /bananapro, /sunburst, /flare, /flux2, /qwen", hint=_hint_image_price),
+        cmd="/imagemodels — текущий; выбрать: /banana3, /banana, /bananapro, /sunburst, /flare, /flux2, /qwen", hint=_hint_image_price),
     "persona": ChatSetting(
         key="persona", label="Характер чата", scope="both", kind="choice", get=_get_persona, who="chat_admin",
         free_policy="admin_saves", apply=_apply_persona,
@@ -7975,7 +7975,7 @@ async def cmd_pool_model_gone(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def cmd_pool_image_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/gptimage /gpt25f /gpt25s — заглушка: пул закрылся (2026-12-11). /flare и /sunburst с 2026-12-13 — снова живые (GPT Image 2.6 напрямую в OpenAI)."""
     await update.effective_message.reply_text(
-        "Этот провайдер картинок больше недоступен — поставщик закрылся. Рисую через Nano Banana (/banana, /banana3, /bananapro), "
+        "Этот провайдер картинок больше недоступен — поставщик закрылся. Рисую через Nano Banana (/banana3, /banana, /bananapro), "
         "GPT Image 2.6 (/sunburst, /flare) или FLUX.2 / Qwen (/flux2, /qwen); платный режим, в бесплатном рисования нет.")
 
 
@@ -8327,7 +8327,7 @@ async def cmd_imagemodels(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         lines.append("Платный режим: стоимость картинки списывается с баланса (/cost).")
     if admin:
-        lines.append("Переключить чужой чат: /banana <chat_id>")
+        lines.append("Переключить чужой чат: /banana3 <chat_id>")
     await update.effective_message.reply_text("\n".join(lines))
 
 
@@ -8372,7 +8372,7 @@ USER_HELP = """\
   /luna /carbon  — этих моделей больше нет (поставщик закрылся): отвечают подсказкой выбрать другую
   /searchmode    — откуда брать данные для поиска: auto|haiku|tavily (платный режим; без аргумента — текущий)
   /imagemodels   — какой провайдер картинок сейчас у чата
-  /banana /banana3 /bananapro — рисовать через Nano Banana 2.1 / 3 / Pro (платный режим; Pro — 2K, в группе админам)
+  /banana3 /banana /bananapro — рисовать через Nano Banana 3 / 2.1 / Pro (платный режим; 3 — дефолт; Pro — 2K, в группе админам)
   /sunburst /flare — рисовать через GPT Image 2.6 (OpenAI, ~$0.05; Flare быстрее)
   /flux2 /qwen   — FLUX.2 / Qwen-Image без отказов по известным персонажам (~$0.013 / ~$0.022; в группе — админам)
   /gptimage /gpt25f /gpt25s — этих провайдеров картинок больше нет (поставщик закрылся); в бесплатном режиме картинок нет вовсе
@@ -8440,9 +8440,9 @@ ADMIN_HELP = """\
 
 Провайдер картинок (без аргумента — текущий чат; с chat_id — любой, только админу):
   /imagemodels [chat_id]   — текущий провайдер картинок чата
-  /banana [chat_id]        — Nano Banana 2.1 (~$0.034 за 1K, $0.05 за 2K; дефолт платного режима)
+  /banana3 [chat_id]       — Nano Banana 3 (~$0.034 за 1K, $0.05 за 2K; дефолт платного режима)
+  /banana [chat_id]        — Nano Banana 2.1 (~$0.034 за 1K, $0.05 за 2K, платный режим)
   /bananapro [chat_id]     — Nano Banana Pro (~$0.134 за 2K, платный режим; в группе — админам чата и бота)
-  /banana3 [chat_id]       — Nano Banana 3 (~$0.034 за 1K, $0.05 за 2K, платный режим)
   /sunburst /flare [chat_id] — GPT Image 2.6 Sunburst / Flare напрямую в OpenAI (~$0.044 за 1K, ~$0.09 за 2K, платный режим)
   /flux2 [chat_id]         — FLUX.2 [dev] через fal.ai (~$0.012 за 1K, $0.048 за 2K; в группе — админам чата и бота)
   /qwen [chat_id]          — Qwen-Image через fal.ai (~$0.02 за 1K; в группе — админам чата и бота)
