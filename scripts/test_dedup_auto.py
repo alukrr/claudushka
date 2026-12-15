@@ -530,3 +530,58 @@ def test_forget_apply_clears_state_of_scope(env):
     db.forget_apply(U2, None)
     assert [k for k in states() if k[0] == U2] == []
     assert any(k[0] == U1 for k in states())
+
+
+# ---------------------------------------------------------------- сквозной путь (2026-12-15): настоящие sync_create / kwargs_for_model / цепочка,
+# подменён только HTTP-вызов полосы Google. Ловит то, что фейковый sync_create из env не видит: параметры, которые реально уходят в Google, и фолбэк.
+
+REAL_SYNC_CREATE = bot.sync_create
+
+
+def _real_lane(monkeypatch, fail_model=None):
+    seen = []
+
+    def fake_lane(retries, kw):
+        seen.append(dict(kw))
+        if fail_model and kw["model"] == fail_model:
+            r = httpx.Response(503, request=httpx.Request("POST", "http://google"), json={})
+            raise anthropic.InternalServerError("down", response=r, body={})
+        facts = json.loads(kw["messages"][0]["content"])
+        r = resp(facts[: len(facts) // 2])
+        r.model = kw["model"]
+        return r
+    monkeypatch.setattr(bot, "sync_create", REAL_SYNC_CREATE)
+    monkeypatch.setitem(bot._LANE_CREATE, "google", fake_lane)
+    monkeypatch.setattr(bot, "lane_ready", lambda m: True)
+    monkeypatch.setattr(bot, "_fallback_until", {})
+    monkeypatch.setattr(bot, "FALLBACK_PRIMARY_DELAYS", ())
+    return seen
+
+
+@pytest.fixture()
+def admin_ctx():
+    token = bot.usage_ctx.set((ADMIN, "private", ADMIN))     # как _dedup_auto_worker: расход — на личный чат админа
+    yield
+    bot.usage_ctx.reset(token)
+
+
+def test_real_path_sends_clean_google_kwargs(env, monkeypatch, admin_ctx):
+    seen = _real_lane(monkeypatch)
+    ins(U1, 20)
+    st = go(env)
+    assert st["applied"] == 1 and st["facts_after"] == 10
+    kw = seen[0]
+    assert kw["model"] == bot.DEDUP_AUTO_MODEL_ID == "google-direct/gemini-3.8-flash"
+    assert set(kw) == {"model", "system", "messages", "max_tokens"}      # без thinking/output_config/cache_control/label/max_hops
+    assert kw["max_tokens"] == dm.MAX_OUT_TOKENS + dm.THINKING_HEADROOM[bot.DEDUP_AUTO_MODEL_ID]
+    calls, cost = bot._dedup_auto_spent(ADMIN, 0)
+    assert calls == 1 and cost > 0
+
+
+def test_real_path_flash_down_goes_to_lite_only(env, monkeypatch, admin_ctx):
+    seen = _real_lane(monkeypatch, fail_model="google-direct/gemini-3.8-flash")
+    ins(U1, 20)
+    st = go(env)
+    assert [k["model"] for k in seen] == ["google-direct/gemini-3.8-flash", "google-direct/gemini-3.1-flash-lite"]   # max_hops=1: до Haiku не доходит
+    assert st["applied"] == 1 and st["errors"] == 0
+    assert db.usage_label_sum("memory_dedup_fallback", ADMIN, 0)[0] == 1
