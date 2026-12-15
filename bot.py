@@ -3836,7 +3836,7 @@ class _DedupClientShim:
     class _Messages:
         @staticmethod
         def create(**kw):
-            # max_hops=1: Hydrogen пула → Neon пула; слияние фактов GPT не поручаем
+            # max_hops=1: Flash у Google → Flash-Lite у Google (FALLBACK_CHAINS); слияние фактов Haiku не поручаем
             return sync_create(label="memory_dedup", max_hops=1, **aux_params(kw.get("model")), **kw)
     messages = _Messages()
 
@@ -3999,7 +3999,7 @@ def _dedup_auto_run_sync(budget: float, stop_event) -> dict:
                 continue
             res = got[0]
             results.append(res)
-            # Бюджет — по ФАКТИЧЕСКОМУ расходу (usage_log: при фолбэке на Google цена +10% к прайсу пула, который знает dm.PRICING);
+            # Бюджет — по ФАКТИЧЕСКОМУ расходу (usage_log: наценка +10% и ступени цены Google, которых нет в листе dm.PRICING);
             # накопленная оценка ядра — запасной вариант, если строк в usage_log нет.
             acc += res.cost or 0.0
             real = _dedup_auto_spent(pay_chat, since_ts)[1] if pay_chat is not None else 0.0
@@ -4013,8 +4013,8 @@ def _dedup_auto_run_sync(budget: float, stop_event) -> dict:
                 code = _dedup_http_code(res.error)
                 stats["error_list"].append(f"{_dedup_key_text(k, names)}: " + (f"HTTP {code}" if code else (res.error or 'ошибка').split(':')[0]))
                 if code == 402:
-                    # Кончились деньги у провайдера (баланс пула или кредиты Google): повторять бессмысленно и каждый вызов — впустую.
-                    stats["abort"] = ("провайдер ответил 402 — на счёте кончились деньги (кредиты Google AI Studio или баланс пула). "
+                    # Кончились деньги у провайдера (предоплата Google AI Studio): повторять бессмысленно и каждый вызов — впустую.
+                    stats["abort"] = ("провайдер ответил 402 — на счёте кончились деньги (предоплата Google AI Studio). "
                                       "Пополни счёт и запусти заново; применённое останется, остальные наборы без отметок")
                     stats["left"] = len(plan) - i - 1
                     break
