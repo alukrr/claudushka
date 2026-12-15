@@ -25,6 +25,7 @@
     a: текст                — тестер a пишет и ждёт ответ бота; `\\n` в тексте — перенос строки
     a!: текст               — пишет и НЕ ждёт (реплика в группе, не обращённая к боту)
     a reply: текст          — ответ реплаем на последнее сообщение бота в этом чате
+    a replyfile: текст      — ответ реплаем на последний файл/фото, отправленный тестером (любым) в этом чате (`a file:`)
     a click: Да             — нажать кнопку (по подстроке текста) на последнем сообщении бота с кнопками
     a file: путь | подпись  — отправить файл (путь — относительно каталога сценариев)
     a voice: путь.ogg       — отправить как голосовое
@@ -61,7 +62,7 @@ SCEN_DIR = Path(os.environ.get("TESTER_SCENARIOS", "/app/scenarios"))
 CONF_FILE = DATA_DIR / "tester.env"
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
 VAR_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
-ACT_RE = re.compile(r"^([a-z][a-z0-9_]{0,15})(!?)(?:\s+(reply|click|file|voice|rename|react|see|read|edit|forward|quote))?\s*:\s?(.*)$")
+ACT_RE = re.compile(r"^([a-z][a-z0-9_]{0,15})(!?)(?:\s+(replyfile|reply|click|file|voice|rename|react|see|read|edit|forward|quote))?\s*:\s?(.*)$")
 REACT_RE = re.compile(r"^(bot\s+)?(\d{1,3})\s+(\S+)$")      # `a react: [bot] N эмодзи|-`
 SEE_RE = re.compile(r"^(bot\s+)?(\d{1,3})$")                  # `a see: [bot] N`
 EDIT_RE = re.compile(r"^(\d{1,3})\s+(\S.*)$", re.S)          # `a edit: N новый текст`
@@ -165,7 +166,7 @@ def parse_scenario(text: str, conf: dict, strict: bool = True) -> list[Step]:
         else:
             if not body.strip():
                 raise ScenarioError(f"строка {n}: `{verb}` без аргумента")
-            if verb == "reply":
+            if verb in ("reply", "replyfile"):
                 body = body.replace("\\n", "\n")
             if verb == "see" and not SEE_RE.match(body.strip()):
                 raise ScenarioError(f"строка {n}: `see` ждёт «[bot] N», а не {body!r}")
@@ -265,6 +266,7 @@ class Runner:
         self.target = "bot"
         self.last_text = None             # ответ на последнее действие (для expect)
         self.last_bot_msg: dict = {}      # (who|None, target) -> id последнего сообщения бота
+        self.last_file_msg: dict = {}     # (who|None, target) -> id последнего файла/фото тестера (`a file:`), для `replyfile`
         self.last_sent_at = 0.0
         self.last_who = None              # от чьего имени смотреть `silent`
         self.passed = 0
@@ -513,6 +515,10 @@ class Runner:
             reply_to = self.last_bot_msg.get(self._key(st.who))
             if not reply_to:
                 raise ScenarioError(f"строка {st.line}: не на что отвечать — бот ещё ничего не прислал в этом чате")
+        if st.kind == "replyfile":
+            reply_to = self.last_file_msg.get(self._key(st.who))
+            if not reply_to:
+                raise ScenarioError(f"строка {st.line}: не на что отвечать — тестер ещё не отправлял файл в этом чате")
         quote_text = None
         if st.kind == "quote":
             qm = QUOTE_RE.match(st.arg)
@@ -534,6 +540,7 @@ class Runner:
                 raise ScenarioError(f"строка {st.line}: нет файла {path}")
             sent = await c.send_file(ent, str(path), caption=caption.strip() or None, voice_note=st.kind == "voice")
             self.log(f"{st.who} → [{st.kind}: {path.name}] {caption.strip()}".rstrip())
+            self.last_file_msg[self._key(st.who)] = sent.id
         elif quote_text is not None:
             from telethon import functions, types
             import random

@@ -326,6 +326,14 @@ def test_parse_quote():
             st.parse_scenario(bad, CONF)
 
 
+def test_parse_replyfile():
+    a = st.parse_scenario("a replyfile: что тут?\nb! replyfile: ок\na reply: текст", CONF)
+    assert [(x.kind, x.who, x.arg, x.wait) for x in a] == [
+        ("replyfile", "a", "что тут?", True), ("replyfile", "b", "ок", False), ("reply", "a", "текст", True)]
+    with pytest.raises(st.ScenarioError):
+        st.parse_scenario("a replyfile:", CONF)
+
+
 def test_run_edit_own_message_and_forward(monkeypatch):
     r, fc, clock, lines = make_runner(monkeypatch, [[], [], []])
     steps = st.parse_scenario("a!: раз\nb!: два\na! edit: 1 исправлено\na! forward: 1\na! forward: 2 -> -100777", CONF)
