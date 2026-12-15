@@ -18,7 +18,7 @@ import random
 import difflib
 import contextlib
 from types import SimpleNamespace
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, LinkPreviewOptions, MenuButtonWebApp, ReactionTypeEmoji, Update, WebAppInfo
@@ -2943,6 +2943,9 @@ def _core_rules() -> str:
         "источника с датой. Не пиши «перепроверила», если в служебном блоке нет результатов именно по этому пункту. "
         f"Пометка «({SEARCH_NOTE_LABEL}: …)» в конце твоей прошлой реплики значит, что ответ был по реальной выдаче поиска: не называй его выдумкой "
         "без нового источника. Сама такую пометку в ответ не пиши — её ставит код. "
+        f"Пометка «({PHOTO_NOTE_LABEL})» в конце твоей прошлой реплики значит, что ты отвечала, видя саму картинку; «[Фото: …]» в истории — лишь "
+        "короткая выжимка, подробности того ответа не выдумка и галлюцинацией их не называй. Сейчас картинки перед тобой нет: если просят "
+        "разглядеть её заново — скажи об этом и попроси прислать ещё раз или ответить на неё реплаем. Такую пометку сама не пиши. "
         "Недовольство тоном, шутками, резкостью или мнением — не ошибка: не отступай и не извиняйся только потому, что на тебя надавили; "
         "форму ответа на такое задаёт режим. "
         "Исковерканные имена и прозвища в режиме, где это приём, — не ошибка. "
@@ -5277,7 +5280,11 @@ def neutralize_meta_refusal(text: str, chat_id=None) -> str:
 SEARCH_NOTE_LABEL = "по поиску"
 SEARCH_NOTE_MAX_CHARS = 80
 SEARCH_NOTE_MAX_DOMAINS = 3
-_SEARCH_NOTE_TAIL = r"\(" + SEARCH_NOTE_LABEL + r"(?:: [^)\n]{1,%d})?\)" % (SEARCH_NOTE_MAX_CHARS * 2)
+# Пометка ответа на фото (ТЗ docs/claude/tz-photo-note.md, инцидент 2026-12-15): тот же приём — только в историю, пользователь её не видит.
+PHOTO_NOTE_LABEL = "смотрела на фото"
+PHOTO_HISTORY_NOTE = f"({PHOTO_NOTE_LABEL})"
+_SEARCH_NOTE_TAIL = (r"\((?:" + SEARCH_NOTE_LABEL + r"(?:: [^)\n]{1,%d})?|" % (SEARCH_NOTE_MAX_CHARS * 2)
+                     + PHOTO_NOTE_LABEL + r")\)")
 _SEARCH_NOTE_END_RE = re.compile(r"(?:\n|^)[ \t]*" + _SEARCH_NOTE_TAIL + r"[ \t]*\Z|[ \t]*" + _SEARCH_NOTE_TAIL + r"[ \t]*\Z")
 _SEARCH_NOTE_START_RE = re.compile(r"\A\s*" + _SEARCH_NOTE_TAIL + r"[ \t]*\n?")
 
@@ -5306,6 +5313,52 @@ def with_search_note(text: str, note: str) -> str:
     return f"{text}\n{note}" if text and note else text
 
 
+with_history_note = with_search_note   # общая функция для пометок поиска и фото
+
+
+# --- Вопрос про фото реплаем или следом (ТЗ docs/claude/tz-photo-note.md, часть B) ---
+# Текстовый вопрос про присланное фото идёт в ветку has_photo с САМОЙ картинкой. Состояние — в памяти процесса, ключ (чат, человек),
+# размер ограничен (инвариант про лимит); апдейты одного чата идут по очереди (PerChatUpdateProcessor), гонок нет.
+PHOTO_FOLLOWUP_SEC = 180
+RECENT_PHOTOS_MAX = 2000
+PHOTO_SRC_CAPTION_MAX = 300
+_recent_photos: "OrderedDict[tuple[int, int], tuple[str, float]]" = OrderedDict()
+
+
+def recent_photo_touch(chat_id: int, user_id: int, *, photo_file_id: str | None = None, msg_ts: float = 0.0) -> tuple[str, float] | None:
+    """Вызывается на КАЖДОЕ сообщение человека в группе (пассивный блок). Возвращает запись «прошлое сообщение этого человека было
+    фото» ДО обновления (для проверки вопроса), затем: фото (не адресованное боту) — запоминает file_id, любое другое сообщение — сбрасывает."""
+    key = (chat_id, user_id)
+    prev = _recent_photos.pop(key, None)
+    if photo_file_id:
+        _recent_photos[key] = (photo_file_id, msg_ts)
+        while len(_recent_photos) > RECENT_PHOTOS_MAX:
+            _recent_photos.popitem(last=False)
+    return prev
+
+
+def pick_photo_source(*, own_file_id: str | None = None, is_text_message: bool = False, user_text: str = "",
+                      reply_photo_file_id: str | None = None, reply_from_bot: bool = False, has_reply: bool = False,
+                      recent: tuple[str, float] | None = None, msg_ts: float = 0.0,
+                      followup_sec: int = PHOTO_FOLLOWUP_SEC) -> tuple[str, str] | None:
+    """Источник картинки для ветки has_photo: ("own"|"reply"|"recent", file_id) или None (обычная текстовая ветка).
+    own — фото в самом сообщении (как раньше). reply/recent — только для ТЕКСТОВОГО вопроса и не для запроса рисования;
+    reply — реплай на фото человека (реплай на картинку бота — прежняя логика, не трогаем); recent — фото того же автора
+    прямо перед вопросом, не старше followup_sec, без реплая на другое сообщение."""
+    if own_file_id:
+        return "own", own_file_id
+    if not is_text_message or not user_text or parse_draw_request(user_text)[0] is not None:
+        return None
+    if reply_photo_file_id:
+        return (None if reply_from_bot else ("reply", reply_photo_file_id))
+    if has_reply or not recent:
+        return None
+    file_id, ts = recent
+    if 0 <= msg_ts - ts <= followup_sec:
+        return "recent", file_id
+    return None
+
+
 def strip_leaked_service_note(text: str) -> tuple[str, bool]:
     """Ответ модели → (текст, была ли утечка служебной пометки из истории). Модель копирует форматы СВОИХ записей в group_messages
     (инциденты 2026-09-08, 2026-09-28; 2026-11-02 — «обзор дня» в ответ на «ты че…» в Москвичах).
@@ -5318,10 +5371,16 @@ def strip_leaked_service_note(text: str) -> tuple[str, bool]:
     Если пометка не в начале ответа — не трогаем (это может быть обычный текст со скобками)."""
     stripped = text.lstrip()
     # пометка «(по поиску: …)» из истории: в начале или конце ответа — вырезаем, остальное оставляем
-    cut = _SEARCH_NOTE_START_RE.sub("", stripped, count=1)
-    cut = _SEARCH_NOTE_END_RE.sub("", cut.rstrip(), count=1).strip()
+    # и пометка «(смотрела на фото)» — тот же регэксп (две метки); цикл на случай двух пометок подряд
+    cut = stripped
+    for _ in range(3):
+        _prev = cut
+        cut = _SEARCH_NOTE_START_RE.sub("", cut, count=1)
+        cut = _SEARCH_NOTE_END_RE.sub("", cut.rstrip(), count=1).strip()
+        if cut == _prev.strip():
+            break
     if cut != stripped.strip():
-        logger.warning(f"Утечка пометки поиска «({SEARCH_NOTE_LABEL}…)» в ответ диалога, вырезана")
+        logger.warning(f"Утечка пометки истории «({SEARCH_NOTE_LABEL}…)»/«({PHOTO_NOTE_LABEL})» в ответ диалога, вырезана")
         text, stripped, note_cut = cut, cut, True
     else:
         note_cut = False
@@ -5418,7 +5477,8 @@ async def _send_out_files(message, out_files: list[tuple[str, str, bool]], chat_
 
 
 async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, is_group: bool, answer: str,
-                               history_user_text: str, request_text: str, user_tg_id: int | None = None) -> None:
+                               history_user_text: str, request_text: str, user_tg_id: int | None = None,
+                               history_note: str = "") -> None:
     """Ответ на фото/файл: маркеры [[FILE]] и [[DRAW]] разбираются так же, как в основном диалоге (fix/draw-marker-media,
     решение Алексея 2026-11-01 — рисовать). Рисуем ТОЛЬКО по английскому промпту модели: само фото в генератор не идёт.
     request_text — текст/подпись пользователя: «нарисуй …» в нём (parse_draw_request) = явная просьба → лимит free говорится
@@ -5432,6 +5492,8 @@ async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, i
     saved = text or (_draw_sent_note(draw_prompt) if draw_prompt else text)
     if out_files:
         saved = "\n".join(filter(None, [text, *(_file_sent_note(n, c) for n, c, _ in out_files)]))
+    # пометка — только в историю (пользователь её не видит); пустой текст (только рисование) — без пометки
+    saved = with_history_note(saved, history_note) if text else saved
     if is_group:
         # Пустой текст + рисование — запись в транскрипт сделает _draw_and_send (как в основном диалоге).
         if out_files or text:
@@ -10718,8 +10780,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     video_description_cache: str | None = None
     media_gated = False  # True — пассивное распознавание в этой группе выключено (см. ниже)
 
+    _prev_recent_photo = None   # «прошлое сообщение этого человека было фото» (часть B ТЗ photo-note) — читается ниже, до сброса
     if is_group and update.message:
         sender = update.effective_user.first_name or "Unknown"
+        _ph = update.message.photo
+        _prev_recent_photo = recent_photo_touch(
+            chat_id, user_id,
+            photo_file_id=(_ph[-1].file_id if _ph and not is_bot_mentioned(update) else None),
+            msg_ts=update.message.date.timestamp() if getattr(update.message, "date", None) else 0.0)
         # Пассивное распознавание (стоит денег на каждое медиа, а бот там даже не адресован) —
         # только в проверенных или платных группах, см. docs/claude/media.md.
         media_gated = not (db.is_group_verified(chat_id) or chat_tier(chat_id) == "paid")
@@ -10950,6 +11018,32 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("Да? Чем помочь?")
             return
 
+    # --- Вопрос про фото реплаем или следом (часть B ТЗ photo-note): текст → ветка has_photo с картинкой-источником ---
+    photo_src_kind, photo_src_id, photo_src_caption, photo_src_bytes = "own", None, "", None
+    if not has_document:
+        _rp = update.message.reply_to_message
+        _rp_photo = bool(_rp and _rp.photo)
+        _picked = pick_photo_source(
+            own_file_id=update.message.photo[-1].file_id if has_photo else None,
+            is_text_message=bool(update.message.text) and not update.message.photo,
+            user_text=user_text, reply_photo_file_id=_rp.photo[-1].file_id if _rp_photo else None,
+            reply_from_bot=bool(_rp_photo and _rp.from_user and _rp.from_user.id == context_bot_id), has_reply=bool(_rp),
+            recent=_prev_recent_photo,
+            msg_ts=update.message.date.timestamp() if getattr(update.message, "date", None) else 0.0)
+        if _picked and _picked[0] != "own":
+            photo_src_kind, photo_src_id = _picked
+            if photo_src_kind == "reply":
+                photo_src_caption = (_rp.caption or "")[:PHOTO_SRC_CAPTION_MAX]
+            try:
+                await _typing(context.bot, chat_id)
+                _pf = await context.bot.get_file(photo_src_id)
+                photo_src_bytes = bytes(await _pf.download_as_bytearray())
+                has_photo = True
+            except Exception as e:
+                # best-effort: не вышло скачать — обычная текстовая ветка, пользователю ничего не показываем
+                logger.warning(f"photo-followup chat={chat_id} src={photo_src_kind}: не скачала фото ({type(e).__name__}), текстовая ветка")
+                photo_src_kind, photo_src_id, photo_src_caption = "own", None, ""
+
     # --- Handle document/file ---
     if has_document:
         doc = update.message.document
@@ -11020,15 +11114,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if has_photo:
         await _typing(context.bot, chat_id)
         try:
-            photo = update.message.photo[-1]  # largest size
-            photo_file = await context.bot.get_file(photo.file_id)
-            photo_bytes = await photo_file.download_as_bytearray()
-            image_b64 = __import__('base64').b64encode(bytes(photo_bytes)).decode()
+            if photo_src_bytes is None:
+                photo = update.message.photo[-1]  # largest size
+                photo_file = await context.bot.get_file(photo.file_id)
+                photo_src_bytes = bytes(await photo_file.download_as_bytearray())
+            image_b64 = __import__('base64').b64encode(photo_src_bytes).decode()
 
             default_q = _default_photo_question(user_id, is_group)
             question = user_text if user_text else default_q
             if is_group:
                 question = strip_trigger(question) or default_q
+            request_q = question   # для _finish_media_answer: «нарисуй» в тексте пользователя, без подписи исходного фото
+            if photo_src_caption:
+                question = f"{question}\n(подпись к фото: {photo_src_caption})"
 
             vision_messages = [
                 {
@@ -11052,7 +11150,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 speaker_profile=_speaker_card(update, user_id, is_group, chat_id), no_draw=chat_tier(chat_id) == "free"))
             _model = get_chat_model(chat_id)
             logger.info(
-                f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=photo "
+                f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=photo src={photo_src_kind} "
                 f"system={system_chars(system)} image_b64={len(image_b64)}"
             )
             response = await call_claude(
@@ -11066,8 +11164,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 answer = "Модель вернула пустой ответ. Попробуй ещё раз или смени модель через /models."
 
             await _finish_media_answer(update, context, chat_id=chat_id, user_id=user_id, is_group=is_group,
-                                       answer=answer, history_user_text=f"{_fp}[Фото] {question}", request_text=question,
-                                       user_tg_id=update.message.message_id)
+                                       answer=answer, history_user_text=f"{_fp}[Фото] {question}", request_text=request_q,
+                                       user_tg_id=update.message.message_id, history_note=PHOTO_HISTORY_NOTE)
         except Exception as e:
             await api_errors.reply_api_error(
                 update.message.reply_text, e,
