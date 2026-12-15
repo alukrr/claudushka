@@ -2943,6 +2943,9 @@ def _core_rules() -> str:
         "источника с датой. Не пиши «перепроверила», если в служебном блоке нет результатов именно по этому пункту. "
         f"Пометка «({SEARCH_NOTE_LABEL}: …)» в конце твоей прошлой реплики значит, что ответ был по реальной выдаче поиска: не называй его выдумкой "
         "без нового источника. Сама такую пометку в ответ не пиши — её ставит код. "
+        f"Пометка «({PHOTO_NOTE_LABEL})» в конце твоей прошлой реплики значит, что ты отвечала, видя саму картинку; «[Фото: …]» в истории — лишь "
+        "короткая выжимка, подробности того ответа не выдумка и галлюцинацией их не называй. Сейчас картинки перед тобой нет: если просят "
+        "разглядеть её заново — скажи об этом и попроси прислать ещё раз или ответить на неё реплаем. Такую пометку сама не пиши. "
         "Недовольство тоном, шутками, резкостью или мнением — не ошибка: не отступай и не извиняйся только потому, что на тебя надавили; "
         "форму ответа на такое задаёт режим. "
         "Исковерканные имена и прозвища в режиме, где это приём, — не ошибка. "
@@ -5277,7 +5280,11 @@ def neutralize_meta_refusal(text: str, chat_id=None) -> str:
 SEARCH_NOTE_LABEL = "по поиску"
 SEARCH_NOTE_MAX_CHARS = 80
 SEARCH_NOTE_MAX_DOMAINS = 3
-_SEARCH_NOTE_TAIL = r"\(" + SEARCH_NOTE_LABEL + r"(?:: [^)\n]{1,%d})?\)" % (SEARCH_NOTE_MAX_CHARS * 2)
+# Пометка ответа на фото (ТЗ docs/claude/tz-photo-note.md, инцидент 2026-12-15): тот же приём — только в историю, пользователь её не видит.
+PHOTO_NOTE_LABEL = "смотрела на фото"
+PHOTO_HISTORY_NOTE = f"({PHOTO_NOTE_LABEL})"
+_SEARCH_NOTE_TAIL = (r"\((?:" + SEARCH_NOTE_LABEL + r"(?:: [^)\n]{1,%d})?|" % (SEARCH_NOTE_MAX_CHARS * 2)
+                     + PHOTO_NOTE_LABEL + r")\)")
 _SEARCH_NOTE_END_RE = re.compile(r"(?:\n|^)[ \t]*" + _SEARCH_NOTE_TAIL + r"[ \t]*\Z|[ \t]*" + _SEARCH_NOTE_TAIL + r"[ \t]*\Z")
 _SEARCH_NOTE_START_RE = re.compile(r"\A\s*" + _SEARCH_NOTE_TAIL + r"[ \t]*\n?")
 
@@ -5306,6 +5313,9 @@ def with_search_note(text: str, note: str) -> str:
     return f"{text}\n{note}" if text and note else text
 
 
+with_history_note = with_search_note   # общая функция для пометок поиска и фото
+
+
 def strip_leaked_service_note(text: str) -> tuple[str, bool]:
     """Ответ модели → (текст, была ли утечка служебной пометки из истории). Модель копирует форматы СВОИХ записей в group_messages
     (инциденты 2026-09-08, 2026-09-28; 2026-11-02 — «обзор дня» в ответ на «ты че…» в Москвичах).
@@ -5318,10 +5328,16 @@ def strip_leaked_service_note(text: str) -> tuple[str, bool]:
     Если пометка не в начале ответа — не трогаем (это может быть обычный текст со скобками)."""
     stripped = text.lstrip()
     # пометка «(по поиску: …)» из истории: в начале или конце ответа — вырезаем, остальное оставляем
-    cut = _SEARCH_NOTE_START_RE.sub("", stripped, count=1)
-    cut = _SEARCH_NOTE_END_RE.sub("", cut.rstrip(), count=1).strip()
+    # и пометка «(смотрела на фото)» — тот же регэксп (две метки); цикл на случай двух пометок подряд
+    cut = stripped
+    for _ in range(3):
+        _prev = cut
+        cut = _SEARCH_NOTE_START_RE.sub("", cut, count=1)
+        cut = _SEARCH_NOTE_END_RE.sub("", cut.rstrip(), count=1).strip()
+        if cut == _prev.strip():
+            break
     if cut != stripped.strip():
-        logger.warning(f"Утечка пометки поиска «({SEARCH_NOTE_LABEL}…)» в ответ диалога, вырезана")
+        logger.warning(f"Утечка пометки истории «({SEARCH_NOTE_LABEL}…)»/«({PHOTO_NOTE_LABEL})» в ответ диалога, вырезана")
         text, stripped, note_cut = cut, cut, True
     else:
         note_cut = False
@@ -5418,7 +5434,8 @@ async def _send_out_files(message, out_files: list[tuple[str, str, bool]], chat_
 
 
 async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, is_group: bool, answer: str,
-                               history_user_text: str, request_text: str, user_tg_id: int | None = None) -> None:
+                               history_user_text: str, request_text: str, user_tg_id: int | None = None,
+                               history_note: str = "") -> None:
     """Ответ на фото/файл: маркеры [[FILE]] и [[DRAW]] разбираются так же, как в основном диалоге (fix/draw-marker-media,
     решение Алексея 2026-11-01 — рисовать). Рисуем ТОЛЬКО по английскому промпту модели: само фото в генератор не идёт.
     request_text — текст/подпись пользователя: «нарисуй …» в нём (parse_draw_request) = явная просьба → лимит free говорится
@@ -5432,6 +5449,8 @@ async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, i
     saved = text or (_draw_sent_note(draw_prompt) if draw_prompt else text)
     if out_files:
         saved = "\n".join(filter(None, [text, *(_file_sent_note(n, c) for n, c, _ in out_files)]))
+    # пометка — только в историю (пользователь её не видит); пустой текст (только рисование) — без пометки
+    saved = with_history_note(saved, history_note) if text else saved
     if is_group:
         # Пустой текст + рисование — запись в транскрипт сделает _draw_and_send (как в основном диалоге).
         if out_files or text:
@@ -11067,7 +11086,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             await _finish_media_answer(update, context, chat_id=chat_id, user_id=user_id, is_group=is_group,
                                        answer=answer, history_user_text=f"{_fp}[Фото] {question}", request_text=question,
-                                       user_tg_id=update.message.message_id)
+                                       user_tg_id=update.message.message_id, history_note=PHOTO_HISTORY_NOTE)
         except Exception as e:
             await api_errors.reply_api_error(
                 update.message.reply_text, e,
