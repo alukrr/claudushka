@@ -5324,6 +5324,11 @@ def with_search_note(text: str, note: str) -> str:
 with_history_note = with_search_note   # общая функция для пометок поиска и фото
 
 
+def photo_history_note(search_results: str = "", sources: list | None = None) -> str:
+    """Пометка истории ответа на фото: «(смотрела на фото)», а если был поиск — ещё строка «(по поиску: …)» (v3.5.2)."""
+    return "\n".join(filter(None, [PHOTO_HISTORY_NOTE, search_history_note(search_results, sources)]))
+
+
 # --- Вопрос про фото реплаем или следом (ТЗ docs/claude/tz-photo-note.md, часть B) ---
 # Текстовый вопрос про присланное фото идёт в ветку has_photo с САМОЙ картинкой. Состояние — в памяти процесса, ключ (чат, человек),
 # размер ограничен (инвариант про лимит); апдейты одного чата идут по очереди (PerChatUpdateProcessor), гонок нет.
@@ -5486,7 +5491,7 @@ async def _send_out_files(message, out_files: list[tuple[str, str, bool]], chat_
 
 async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, is_group: bool, answer: str,
                                history_user_text: str, request_text: str, user_tg_id: int | None = None,
-                               history_note: str = "") -> None:
+                               history_note: str = "", sources: list | None = None) -> None:
     """Ответ на фото/файл: маркеры [[FILE]] и [[DRAW]] разбираются так же, как в основном диалоге (fix/draw-marker-media,
     решение Алексея 2026-11-01 — рисовать). Рисуем ТОЛЬКО по английскому промпту модели: само фото в генератор не идёт.
     request_text — текст/подпись пользователя: «нарисуй …» в нём (parse_draw_request) = явная просьба → лимит free говорится
@@ -5512,13 +5517,25 @@ async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, i
         _maybe_extract_private_memory(user_id)
 
     _first_id = None
-    for i in range(0, len(text), 4096):
-        chunk = text[i:i + 4096]
+    # Источники поиска (ветка фото, v3.5.2) — строкой под последней частью ответа, только в Telegram (в истории — пометка «(по поиску…)»).
+    src_md, src_plain = sources_line(sources or []) if text else ("", "")
+    send_kw = {"link_preview_options": LinkPreviewOptions(is_disabled=True)} if src_md else {}
+    chunks = [text[i:i + 4096] for i in range(0, len(text), 4096)]
+    src_separate = bool(src_md) and bool(chunks) and len(chunks[-1]) + 2 + len(src_md) > 4096
+    for n, chunk in enumerate(chunks):
+        md_chunk = plain_chunk = chunk
+        if src_md and n == len(chunks) - 1 and not src_separate:
+            md_chunk, plain_chunk = f"{chunk}\n\n{src_md}", f"{chunk}\n\n{src_plain}"
         try:
-            _m = await update.message.reply_text(chunk, parse_mode="Markdown")
+            _m = await update.message.reply_text(md_chunk, parse_mode="Markdown", **send_kw)
         except Exception:
-            _m = await update.message.reply_text(chunk)
+            _m = await update.message.reply_text(plain_chunk, **send_kw)
         _first_id = _first_id or _sent_id(_m)
+    if src_separate:
+        try:
+            await update.message.reply_text(src_md, parse_mode="Markdown", **send_kw)
+        except Exception:
+            await update.message.reply_text(src_plain, **send_kw)
     if is_group:
         db.set_group_tg_id(_row_id, _first_id)
     await _send_out_files(update.message, out_files, chat_id)
@@ -11133,6 +11150,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if is_group:
                 question = strip_trigger(question) or default_q
             request_q = question   # для _finish_media_answer: «нарисуй» в тексте пользователя, без подписи исходного фото
+            # Поиск и в ветке фото (инцидент 2026-12-16, «Москвичи»: с v3.5.0 реплай на чужое фото и вопрос следом за своим уходят сюда,
+            # и поиск пропадал). Только по ТЕКСТУ пользователя (подпись/вопрос); фото без текста — без поиска. Картинку решение «искать?»
+            # не видит, подпись исходного фото идёт как цитата (<reply_to>).
+            ph_sq, ph_sr, ph_sources = "", "", []
+            if user_text and request_q != default_q:
+                ph_sq, ph_sr, ph_sources = await search_with_provider(
+                    update, user_id, chat_id, is_group, request_q, photo_src_caption,
+                    search_provider_for(chat_id, get_chat_model(chat_id)))
             if photo_src_caption:
                 question = f"{question}\n(подпись к фото: {photo_src_caption})"
 
@@ -11155,11 +11180,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             system = build_system(user_id, is_group, chat_id if is_group else None)
             vision_messages = with_service_block(vision_messages, service_block(
+                search_query=ph_sq, search_results=ph_sr,
                 speaker_profile=_speaker_card(update, user_id, is_group, chat_id), no_draw=chat_tier(chat_id) == "free"))
             _model = get_chat_model(chat_id)
             logger.info(
                 f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=photo src={photo_src_kind} "
-                f"system={system_chars(system)} image_b64={len(image_b64)}"
+                f"system={system_chars(system)} image_b64={len(image_b64)} search={len(ph_sr)}"
             )
             response = await call_claude(
                 context, chat_id, label=f"фото chat={chat_id}", usage_label="dialog",
@@ -11173,7 +11199,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             await _finish_media_answer(update, context, chat_id=chat_id, user_id=user_id, is_group=is_group,
                                        answer=answer, history_user_text=f"{_fp}[Фото] {question}", request_text=request_q,
-                                       user_tg_id=update.message.message_id, history_note=PHOTO_HISTORY_NOTE)
+                                       user_tg_id=update.message.message_id,
+                                       history_note=photo_history_note(ph_sr, ph_sources), sources=ph_sources)
         except Exception as e:
             await api_errors.reply_api_error(
                 update.message.reply_text, e,
