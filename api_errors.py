@@ -433,14 +433,25 @@ def parse_json_lenient(text: str, opener: str = "{", *, label: str = "json"):
 
 SEARCH_DECISION_MAX_LINE_CHARS = 80
 SEARCH_DECISION_SENTENCE_MIN_WORDS = 6
-# Служебный префикс запроса («Поисковый запрос: …», «Ищу — …»): срезается (Haiku 5.5 пишет его вопреки промпту, инцидент 2026-12-12).
-SEARCH_DECISION_PREFIXES = ("поисковый запрос", "запрос", "ищу", "search query", "query", "нужен_поиск", "нужен поиск")
+# Служебный префикс запроса («Поисковый запрос: …», «Ищу — …», «WEB_SEARCH: …»): срезается (Haiku 5.5 пишет его вопреки промпту,
+# инциденты 2026-12-12 и 2026-12-16).
+SEARCH_DECISION_PREFIXES = ("поисковый запрос", "запрос", "ищу", "search query", "query", "web_search", "web search",
+                            "нужен_поиск", "нужен поиск")
 # Ответ начинается с объявления решения («Поиск нужен. Пояснение… <пустая строка> запрос»): запрос — последняя непустая строка.
 SEARCH_DECISION_NEED_MARKERS = ("поиск нужен", "search needed", "нужен поиск")
 SEARCH_DECISION_NO_MARKERS = ("поиск не нужен", "search not needed", "не нужен поиск")
 _SD_NO_RE = re.compile(r"NO(?![^\W\d_])", re.IGNORECASE)   # «NO», «NO.», «NO, …», но не «Nobel prize 2026» / «NOAA»
 _SD_PREFIX_RE = re.compile(r"^(?:" + "|".join(SEARCH_DECISION_PREFIXES) + r")\s*[:\-—–]\s*", re.IGNORECASE)
 _SD_QUOTES = " \t'\"«»`"
+# Решение «искать» внутри рассуждения, не только в начале («Московское метро за 5 лет: поиск нужен, так как…», «…, поэтому нужен
+# поиск по текущим данным», «Нужен веб-поиск: да»). «не нужен поиск» сюда не попадает.
+_SD_NEED_ANY_RE = re.compile(r"поиск\s+нужен|(?<!не )нужен\s+(?:веб-|web-)?поиск|search\s+(?:is\s+)?needed", re.IGNORECASE)
+# NO последним словом ответа («…поэтому ответ: NO.») — только заглавными, чтобы не ловить «no» в английском запросе.
+_SD_NO_TAIL_RE = re.compile(r"(?<![^\W\d_])NO[.!]?[\"'»`]?\s*$")
+# Явный префикс запроса В СЕРЕДИНЕ строки («Поиск нужен. Запрос: …», «<имя> поиск: запрос — "…"»): берём текст после последнего.
+# Дефис как разделитель здесь не принимаем — «запрос-ответ» не префикс.
+_SD_INLINE_RE = re.compile(r"(?<![^\W\d_])(?:поисковый запрос|запрос|search query|query|web_search|web search)\s*[:—–]\s*",
+                           re.IGNORECASE)
 
 
 def _sd_clean(line: str) -> str:
@@ -449,10 +460,26 @@ def _sd_clean(line: str) -> str:
     return _SD_PREFIX_RE.sub("", line, count=1).strip(_SD_QUOTES)
 
 
+def _sd_inline(line: str) -> str:
+    """Текст после ПОСЛЕДНЕГО явного префикса запроса в строке («… Запрос: X» → X); префикса нет — ''."""
+    found = list(_SD_INLINE_RE.finditer(line))
+    return line[found[-1].end():].strip(_SD_QUOTES) if found else ""
+
+
 def _sd_marker(line: str, markers: tuple) -> bool:
     """Строка начинается с одного из markers как с целого слова (без учёта регистра)."""
     low = line.lower().lstrip(_SD_QUOTES)
     return any(low.startswith(m) and not (len(low) > len(m) and low[len(m)].isalpha()) for m in markers)
+
+
+def _sd_says_no(text: str, first: str) -> bool:
+    """Модель решила «не искать» — в первой строке, в рассуждении или в конце («ответ: NO»)."""
+    if _SD_NO_RE.match(first) or _sd_marker(first, SEARCH_DECISION_NO_MARKERS):
+        return True
+    low_no = re.search(r"поиск[^.!?\n]{0,60}?\sне\s+(?:нужен|требуется)|не\s+(?:нужен|требуется)\s+(?:веб-|web-)?поиск"
+                       r"|search\s+(?:is\s+)?not\s+needed", text, re.IGNORECASE)
+    tail_no = re.search(r"(?:ответ|answer|решение)\s*[:\-—–]?\s*[\"'«`]?(?-i:NO)(?![^\W\d_])", text, re.IGNORECASE)
+    return bool(low_no or tail_no or _SD_NO_TAIL_RE.search(text))
 
 
 def parse_search_decision(raw: str, *, label: str = "should_search") -> str | None:
@@ -463,35 +490,48 @@ def parse_search_decision(raw: str, *, label: str = "should_search") -> str | No
     что вы делитесь своим опытом…" или "NO" + пустая строка + "Я не могу рисовать…") — раньше код
     сравнивал только `result.upper() == "NO"`, и любой такой текст целиком уходил в
     Tavily как поисковый запрос, а затем в ответ пользователю как "результаты поиска".
-    С v3.0.0 решение принимает Haiku 5.5 и нарушает формат иначе (инцидент 2026-12-12): пишет «Поиск нужен: …пояснение…»
-    и запрос последней строкой либо приписывает префикс «Поисковый запрос:» / «Ищу:».
+    С v3.0.0 решение принимает Haiku 5.5 и нарушает формат иначе (инциденты 2026-12-12 и 2026-12-16): пишет рассуждение, где
+    решение «поиск нужен» стоит в начале ИЛИ в середине строки, а запрос — последней строкой, иногда с префиксом «Запрос:»,
+    «WEB_SEARCH:», в Markdown «**Запрос:**»; «не искать» тоже бывает рассуждением («…для этого запроса не нужен», «ответ: NO.»).
 
-    1. Первая непустая строка (без кавычек) начинается с NO (отдельное слово, без учёта регистра) или «Поиск не нужен» → поиска нет
-       (даже если дальше что-то дописано — решение уже принято верно, варнинг не нужен).
-    2. Начинается с «Поиск нужен» / «Search needed» / «Нужен поиск»: запрос — ПОСЛЕДНЯЯ непустая строка, если строк больше одной;
-       одна строка — это пояснение без запроса, невалидно.
-    3. Иначе кандидат — первая строка; ответ из нескольких строк — невалиден (болтовня).
+    0. Markdown-выделение (** и __) снимается.
+    1. Решение «не искать» (`_sd_says_no`): первая строка — NO (отдельное слово) или «Поиск не нужен»; «поиск … не нужен / не
+       требуется» в любом месте; «ответ: NO» или NO последним словом → поиска нет, варнинг не нужен (решение принято верно).
+    2. Одна строка. Начинается с «Поиск нужен» / «Search needed» / «Нужен поиск»: запрос — только после явного префикса в той же
+       строке («Поиск нужен. Запрос: X»), иначе это пояснение без запроса — невалидно. Без объявления — запрос после явного
+       префикса в середине строки, иначе вся строка.
+    3. Несколько строк: если в первой строке или в рассуждении (все строки, кроме последней) есть решение «поиск нужен», либо
+       последняя строка начинается с префикса запроса — запрос из ПОСЛЕДНЕЙ строки. Иначе — болтовня, невалидно.
     4. Кандидат (после среза префикса SEARCH_DECISION_PREFIXES) обязан быть ПОХОЖ на поисковый запрос: не пустой, не длиннее
        SEARCH_DECISION_MAX_LINE_CHARS, не похож на законченное предложение (длиннее SEARCH_DECISION_SENTENCE_MIN_WORDS
        слов и заканчивается на . ! ? …). Не прошло — невалидный ответ, поиска нет, warning с первыми 100 символами сырого ответа.
     """
-    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    text = raw.replace("**", "").replace("__", "")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:
         return None
     first = lines[0].strip(_SD_QUOTES)
-    if _SD_NO_RE.match(first) or _sd_marker(first, SEARCH_DECISION_NO_MARKERS):
+    if _sd_says_no(text, first):
         return None
-    if _sd_marker(first, SEARCH_DECISION_NEED_MARKERS):
-        candidate = _sd_clean(lines[-1]) if len(lines) > 1 else ""
-        multi = False
+    multi = False
+    if len(lines) == 1:
+        if _sd_marker(first, SEARCH_DECISION_NEED_MARKERS):
+            candidate = _sd_inline(first)
+        else:
+            candidate = _sd_inline(first) or _sd_clean(first)
     else:
-        candidate = _sd_clean(first)
-        multi = len(lines) > 1
+        last = lines[-1].strip(_SD_QUOTES)
+        decided = (_sd_marker(first, SEARCH_DECISION_NEED_MARKERS) or _SD_NEED_ANY_RE.search("\n".join(lines[:-1]))
+                   or _SD_PREFIX_RE.match(last))
+        if decided:
+            candidate = _sd_inline(last) or _sd_clean(last)
+        else:
+            candidate, multi = _sd_clean(first), True
     looks_like_sentence = (
         bool(candidate) and candidate[-1] in ".!?…" and len(candidate.split()) > SEARCH_DECISION_SENTENCE_MIN_WORDS
     )
     if (not candidate or len(candidate) > SEARCH_DECISION_MAX_LINE_CHARS or multi or looks_like_sentence
-            or _sd_marker(candidate, SEARCH_DECISION_NEED_MARKERS)):
+            or _sd_marker(candidate, SEARCH_DECISION_NEED_MARKERS) or _SD_NEED_ANY_RE.search(candidate)):
         logger.warning(f"[{label}] невалидный ответ модели, поиск отменён: {raw[:100]!r}")
         return None
     return candidate
