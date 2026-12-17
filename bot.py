@@ -10984,7 +10984,7 @@ def _default_photo_question(user_id: int, is_group: bool) -> str:
         return PHOTO_DEFAULT_QUESTION
     try:
         for row in reversed(db.get_conversation(user_id, 10)):
-            if row["role"] == "user" and not row["content"].startswith("[Фото]"):
+            if row["role"] == "user" and not row["content"].startswith(("[Фото]", "[Альбом:")):
                 sample = _foreign_sample(row["content"])
                 if sample:
                     return (f"{PHOTO_DEFAULT_QUESTION} Ответь на том же языке, на котором пользователь пишет "
