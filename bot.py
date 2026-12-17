@@ -5338,7 +5338,18 @@ PHOTO_SRC_CAPTION_MAX = 300
 _recent_photos: "OrderedDict[tuple[int, int], tuple[str, float]]" = OrderedDict()
 
 
-def recent_photo_touch(chat_id: int, user_id: int, *, photo_file_id: str | None = None, msg_ts: float = 0.0) -> tuple[str, float] | None:
+_recent_albums: "OrderedDict[tuple[int, int], tuple[str, list[str]]]" = OrderedDict()   # (чат, человек) -> (media_group_id, file_id всех фото альбома)
+
+
+def recent_album_ids(chat_id: int, user_id: int) -> list[str]:
+    """file_id фото последнего альбома человека (≥ 2 — альбом; пусто — запоминалось одиночное фото или ничего). НЕ меняет состояние:
+    звать до recent_photo_touch того же сообщения (часть 2 ТЗ photo-album: вопрос следом за альбомом получает все его картинки)."""
+    rec = _recent_albums.get((chat_id, user_id))
+    return list(rec[1]) if rec else []
+
+
+def recent_photo_touch(chat_id: int, user_id: int, *, photo_file_id: str | None = None, msg_ts: float = 0.0,
+                       media_group_id: str | None = None) -> tuple[str, float] | None:
     """Вызывается на КАЖДОЕ сообщение человека в группе (пассивный блок). Возвращает запись «прошлое сообщение этого человека было
     фото» ДО обновления (для проверки вопроса), затем: фото (не адресованное боту) — запоминает file_id, любое другое сообщение — сбрасывает."""
     key = (chat_id, user_id)
@@ -5347,6 +5358,13 @@ def recent_photo_touch(chat_id: int, user_id: int, *, photo_file_id: str | None 
         _recent_photos[key] = (photo_file_id, msg_ts)
         while len(_recent_photos) > RECENT_PHOTOS_MAX:
             _recent_photos.popitem(last=False)
+    # Альбом: элементы одного media_group_id ДОПИСЫВАЮТСЯ (до PHOTO_ALBUM_MAX), а не затирают друг друга; всё прочее сбрасывает.
+    old_album = _recent_albums.pop(key, None)
+    if photo_file_id and media_group_id:
+        ids = old_album[1] if old_album and old_album[0] == str(media_group_id) else []
+        _recent_albums[key] = (str(media_group_id), (ids + [photo_file_id])[-PHOTO_ALBUM_MAX:])
+        while len(_recent_albums) > RECENT_PHOTOS_MAX:
+            _recent_albums.popitem(last=False)
     return prev
 
 
@@ -11140,14 +11158,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _pa_key = photo_batch_key(chat_id, user_id, update.message.media_group_id, bool(update.message.caption),
                                   (chat_id, "burst", user_id) in _photo_albums)
 
+    _prev_recent_album: list[str] = []   # file_id альбома, присланного этим человеком перед сообщением (часть 2 ТЗ photo-album)
     _prev_recent_photo = None   # «прошлое сообщение этого человека было фото» (часть B ТЗ photo-note) — читается ниже, до сброса
     if is_group and update.message:
         sender = update.effective_user.first_name or "Unknown"
         _ph = update.message.photo
+        _mg = str(update.message.media_group_id) if _ph and update.message.media_group_id else None
+        _prev_recent_album = recent_album_ids(chat_id, user_id)   # до touch: альбом, который человек прислал перед этим сообщением
+        # Элементы альбома помним ВСЕ (в т.ч. адресованные: ответ на альбом общий, а вопрос следом должен видеть все картинки);
+        # одиночное фото — только не адресованное боту, как раньше.
+        _best = pick_album_photo(_ph) if _mg else (_ph[-1] if _ph else None)
         _prev_recent_photo = recent_photo_touch(
             chat_id, user_id,
-            photo_file_id=(_ph[-1].file_id if _ph and not is_bot_mentioned(update) else None),
-            msg_ts=update.message.date.timestamp() if getattr(update.message, "date", None) else 0.0)
+            photo_file_id=(_best.file_id if _best and (_mg or not is_bot_mentioned(update)) else None),
+            msg_ts=update.message.date.timestamp() if getattr(update.message, "date", None) else 0.0,
+            media_group_id=_mg)
         # Пассивное распознавание (стоит денег на каждое медиа, а бот там даже не адресован) —
         # только в проверенных или платных группах, см. docs/claude/media.md.
         media_gated = not (db.is_group_verified(chat_id) or chat_tier(chat_id) == "paid")
@@ -11388,6 +11413,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # --- Вопрос про фото реплаем или следом (часть B ТЗ photo-note): текст → ветка has_photo с картинкой-источником ---
     photo_src_kind, photo_src_id, photo_src_caption, photo_src_bytes = "own", None, "", None
+    photo_src_album: list[bytes] = []   # байты всех картинок альбома, если вопрос следом за альбомом (src=recent)
     if not has_document:
         _rp = update.message.reply_to_message
         _rp_photo = bool(_rp and _rp.photo)
@@ -11404,8 +11430,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 photo_src_caption = (_rp.caption or "")[:PHOTO_SRC_CAPTION_MAX]
             try:
                 await _typing(context.bot, chat_id)
-                _pf = await context.bot.get_file(photo_src_id)
-                photo_src_bytes = bytes(await _pf.download_as_bytearray())
+                if photo_src_kind == "recent" and len(_prev_recent_album) > 1 and _prev_recent_album[-1] == photo_src_id:
+                    # вопрос следом за АЛЬБОМОМ — все картинки альбома (не нашлось ни одной → исключение → текстовая ветка)
+                    async def _dl_one(_fid):
+                        return bytes(await (await context.bot.get_file(_fid)).download_as_bytearray())
+                    _got = await asyncio.gather(*[_dl_one(f) for f in _prev_recent_album[-PHOTO_ALBUM_MAX:]], return_exceptions=True)
+                    photo_src_album = [g for g in _got if isinstance(g, bytes)]
+                    if not photo_src_album:
+                        raise next(g for g in _got if isinstance(g, Exception))
+                    photo_src_bytes = photo_src_album[-1]
+                else:
+                    _pf = await context.bot.get_file(photo_src_id)
+                    photo_src_bytes = bytes(await _pf.download_as_bytearray())
                 has_photo = True
             except Exception as e:
                 # best-effort: не вышло скачать — обычная текстовая ветка, пользователю ничего не показываем
@@ -11495,6 +11531,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 context_label=f"фото chat={chat_id} uid={user_id}",
                 default="Не смогла обработать фото.",
             )
+            return
+        if photo_src_album:
+            _b64 = __import__('base64').b64encode
+            _imgs = trim_album_images([_b64(b).decode() for b in photo_src_album])
+            await _answer_photos(update, context, images_b64=_imgs, user_text=user_text, fp=_fp, photo_src_kind="recent",
+                                 album_total=max(len(_prev_recent_album[-PHOTO_ALBUM_MAX:]), len(_imgs)))
             return
         await _answer_photos(update, context, images_b64=[image_b64], user_text=user_text, fp=_fp,
                              photo_src_kind=photo_src_kind, photo_src_caption=photo_src_caption)

@@ -437,3 +437,53 @@ def test_handle_message_wiring():
     assert "search_with_provider(" not in src[src.index("# --- Handle photo/image ---"):src.index("# Check for draw request")]
     reg = src.index("_photo_album_add(")
     assert reg < src.index("check_group_rate_limit") and reg < src.index("_check_message_limit")   # якорь/выход — до гейтов
+
+
+# --- часть 2: вопрос следом за альбомом получает все его картинки -------------------------------------------------
+
+@pytest.fixture
+def _clean_recent():
+    bot._recent_photos.clear()
+    bot._recent_albums.clear()
+    yield
+    bot._recent_photos.clear()
+    bot._recent_albums.clear()
+
+
+def test_recent_album_elements_are_appended(_clean_recent):
+    for i, fid in enumerate(("p1", "p2", "p3")):
+        bot.recent_photo_touch(-1, 5, photo_file_id=fid, msg_ts=900.0 + i, media_group_id="g1")
+    assert bot.recent_album_ids(-1, 5) == ["p1", "p2", "p3"]
+    assert bot._recent_photos[(-1, 5)] == ("p3", 902.0)          # одиночная запись — последний элемент, как раньше
+    assert bot.recent_album_ids(-1, 5) == ["p1", "p2", "p3"]     # чтение состояние не меняет
+    prev = bot.recent_photo_touch(-1, 5, msg_ts=950.0)           # вопрос
+    assert prev == ("p3", 902.0)
+    assert bot.pick_photo_source(is_text_message=True, user_text="что на них?", recent=prev, msg_ts=950.0) == ("recent", "p3")
+    assert bot.recent_album_ids(-1, 5) == []                      # и запись сброшена
+
+
+def test_recent_album_replaced_by_other_group_or_single_photo(_clean_recent):
+    bot.recent_photo_touch(-1, 5, photo_file_id="p1", msg_ts=1.0, media_group_id="g1")
+    bot.recent_photo_touch(-1, 5, photo_file_id="q1", msg_ts=2.0, media_group_id="g2")
+    assert bot.recent_album_ids(-1, 5) == ["q1"]
+    bot.recent_photo_touch(-1, 5, photo_file_id="s1", msg_ts=3.0)                      # одиночное фото — не альбом
+    assert bot.recent_album_ids(-1, 5) == [] and bot._recent_photos[(-1, 5)] == ("s1", 3.0)
+
+
+def test_recent_album_isolated_and_limited(_clean_recent, monkeypatch):
+    bot.recent_photo_touch(-1, 5, photo_file_id="p1", msg_ts=1.0, media_group_id="g1")
+    assert bot.recent_album_ids(-1, 6) == [] and bot.recent_album_ids(-2, 5) == []
+    for i in range(14):
+        bot.recent_photo_touch(-1, 5, photo_file_id=f"x{i}", msg_ts=2.0 + i, media_group_id="g1")
+    assert len(bot.recent_album_ids(-1, 5)) == bot.PHOTO_ALBUM_MAX
+    monkeypatch.setattr(bot, "RECENT_PHOTOS_MAX", 2)
+    for uid in range(5):
+        bot.recent_photo_touch(-1, 100 + uid, photo_file_id="z", msg_ts=1.0, media_group_id="g")
+    assert len(bot._recent_albums) == 2
+
+
+def test_followup_wiring_downloads_all_album_pictures():
+    src = inspect.getsource(bot.handle_message)
+    assert "recent_album_ids(chat_id, user_id)" in src and "photo_src_album" in src
+    assert src.index("recent_album_ids(chat_id, user_id)") < src.index("recent_photo_touch(")      # прочитать ДО сброса
+    assert "album_total=max(len(_prev_recent_album" in src
