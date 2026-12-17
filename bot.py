@@ -2784,7 +2784,7 @@ def _extract_video_frames(video_bytes: bytes, count: int = VIDEO_FRAME_COUNT, du
     return frames
 
 
-async def _describe_media(images_b64: list[str], hint: str) -> str | None:
+async def _describe_media(images_b64: list[str], hint: str, max_tokens: int = MEDIA_DESCRIPTION_MAX_TOKENS) -> str | None:
     """Короткое описание фото/кадров видео — ВСЕГДА Haiku, не модель чата (фоновое
     распознавание не должно платить по цене Opus/Fable). Не реплаит пользователю —
     поэтому aux_create без keep-alive индикатора."""
@@ -2800,7 +2800,7 @@ async def _describe_media(images_b64: list[str], hint: str) -> str | None:
             label="media_describe",
             model=DEFAULT_MODEL_ID,
             **aux_params(),
-            max_tokens=out_tokens(DEFAULT_MODEL_ID, MEDIA_DESCRIPTION_MAX_TOKENS),
+            max_tokens=out_tokens(DEFAULT_MODEL_ID, max_tokens),
             system=(
                 "Опиши коротко, 1-2 предложения, только суть — это уйдёт в контекст "
                 "группового чата и будет копироваться в каждый следующий промпт, не пользователю напрямую."
@@ -5370,6 +5370,112 @@ def pick_photo_source(*, own_file_id: str | None = None, is_text_message: bool =
     if 0 <= msg_ts - ts <= followup_sec:
         return "recent", file_id
     return None
+
+
+# --- Пачка картинок — один ответ (ТЗ docs/claude/tz-photo-album.md, инцидент 2026-12-17, «Москвичи») ---
+# Альбом (общий media_group_id) или серия фото одного человека подряд собирается в запись `_photo_albums`; ожидание остальных —
+# ТОЛЬКО фоновой задачей (хендлер не спит, очередь чата не стоит); один vision-вызов на все картинки, один общий короткий ответ.
+# Состояние в памяти процесса, ключ по чату, размер ограничен (инвариант про лимит).
+PHOTO_ALBUM_WAIT_SEC = float(os.environ.get("PHOTO_ALBUM_WAIT_SEC", "2.0") or 2.0)   # тишина после ПОСЛЕДНЕГО элемента
+PHOTO_ALBUM_GATE_WAIT_SEC = 3.0         # сколько сброс ждёт хендлера, ещё проходящего гейты (потолок, не задержка)
+PHOTO_ALBUM_MAX = 10                    # лимит Telegram на альбом
+PHOTO_ALBUM_STATE_MAX = 200
+PHOTO_ALBUM_SIDE_MAX = 1600             # сторона картинки пачки, px
+PHOTO_ALBUM_MAX_B64 = 12_000_000        # суммарный размер base64 всех картинок запроса
+PHOTO_ALBUM_DEFAULT_QUESTION = "Оцени эти картинки вместе: что на них в целом? Ответь коротко."
+_photo_albums: "OrderedDict[tuple, dict]" = OrderedDict()
+
+
+def pick_album_photo(sizes, side_max: int = PHOTO_ALBUM_SIDE_MAX):
+    """PhotoSize для пачки: самый большой со стороной ≤ side_max; таких нет — самый маленький из имеющихся (None — пусто)."""
+    sizes = [s for s in (sizes or []) if s is not None]
+    if not sizes:
+        return None
+    def side(s): return max(getattr(s, "width", 0) or 0, getattr(s, "height", 0) or 0)
+    fit = [s for s in sizes if side(s) <= side_max]
+    return max(fit, key=side) if fit else min(sizes, key=side)
+
+
+def photo_batch_key(chat_id: int, user_id: int, media_group_id, has_caption: bool, burst_open: bool) -> tuple | None:
+    """Ключ пачки для фото: альбом — по media_group_id; без него — серия человека («burst»): открывает только фото БЕЗ подписи,
+    пока серия открыта — дописываются любые фото этого человека. None — фото одиночное, отвечаем сразу, как раньше."""
+    if media_group_id:
+        return (chat_id, "mg", str(media_group_id))
+    if burst_open or not has_caption:
+        return (chat_id, "burst", user_id)
+    return None
+
+
+def ru_pictures(n: int) -> str:
+    """«2 картинки», «5 картинок», «21 картинка»."""
+    if 11 <= n % 100 <= 14:
+        return f"{n} картинок"
+    return f"{n} " + {1: "картинка", 2: "картинки", 3: "картинки", 4: "картинки"}.get(n % 10, "картинок")
+
+
+def album_question(question: str, n_total: int, n_shown: int) -> str:
+    """Вопрос для пачки: текст пользователя + всегда пометка про альбом (общий короткий ответ, по каждой — только если просят)."""
+    note = (f"({ru_pictures(n_total)} одним альбомом — оцени их вместе и ответь одним коротким сообщением; "
+            "по каждой отдельно — только если об этом просят)")
+    if n_shown < n_total:
+        note += f" (показаны {n_shown} из {n_total})"
+    return f"{question}\n{note}"
+
+
+def trim_album_images(images_b64: list[str], max_b64: int = PHOTO_ALBUM_MAX_B64) -> list[str]:
+    """Картинки с головы, пока суммарный base64 ≤ max_b64 (хвост отбрасывается); хотя бы одна остаётся всегда."""
+    kept, total = [], 0
+    for img in images_b64:
+        if kept and total + len(img) > max_b64:
+            break
+        kept.append(img)
+        total += len(img)
+    return kept
+
+
+_ALBUM_LINE_RE = re.compile(r"^\s*(\d{1,2})\s*[.)]\s*(.*\S)\s*$")
+
+
+def parse_album_descriptions(text: str, n: int) -> list:
+    """Ответ Haiku «1. …\\n2. …» → список из n описаний (None — строки с таким номером нет). n == 1: весь текст (без «1.»).
+    Продолжение строки на следующей строке без номера приклеивается к предыдущему пункту; чужие номера (> n, 0) игнорируются."""
+    out: list = [None] * n
+    text = (text or "").strip()
+    if not text or n <= 0:
+        return out
+    if n == 1:
+        m = _ALBUM_LINE_RE.match(text.split("\n", 1)[0])
+        out[0] = (" ".join(l.strip() for l in text.splitlines() if l.strip()) if not m else
+                  " ".join([m.group(2)] + [l.strip() for l in text.splitlines()[1:] if l.strip()])) or None
+        return out
+    cur = None
+    for line in text.splitlines():
+        m = _ALBUM_LINE_RE.match(line)
+        if m:
+            k = int(m.group(1))
+            cur = k - 1 if 1 <= k <= n and out[k - 1] is None else None
+            if cur is not None:
+                out[cur] = m.group(2).strip()
+        elif line.strip() and cur is not None:
+            out[cur] += " " + line.strip()
+    return out
+
+
+def album_row_text(pos: int, total: int, description: str | None, caption: str) -> str:
+    """Строка group_messages для элемента пачки (pos с 1): «[Фото k/N: описание] подпись»; без описания — «[Фото] подпись»."""
+    if not description:
+        tag = "[Фото]"
+    elif total <= 1:
+        tag = f"[Фото: {description}]"
+    else:
+        tag = f"[Фото {pos}/{total}: {description}]"
+    return f"{tag} {caption}".strip()
+
+
+def strip_trigger_for_album(captions: list[str], is_group: bool) -> str:
+    """Подписи элементов пачки → один текст вопроса (через пробел; в группе — без обращения к боту)."""
+    parts = [(strip_trigger(c) if is_group else c).strip() for c in captions if c]
+    return " ".join(p for p in parts if p)
 
 
 def strip_leaked_service_note(text: str) -> tuple[str, bool]:
@@ -10621,6 +10727,229 @@ async def cmd_ws(update: Update, context: ContextTypes.DEFAULT_TYPE):
 PHOTO_DEFAULT_QUESTION = "Что на этом изображении? Опиши подробно."
 
 
+# --- Пачка картинок: регистрация, сброс, общий ответ (хелперы чистые — выше, рядом с pick_photo_source) ---
+
+def _photo_album_trim_state() -> None:
+    while len(_photo_albums) > PHOTO_ALBUM_STATE_MAX:
+        _k, _old = _photo_albums.popitem(last=False)
+        if _old.get("task") is not None:
+            _old["task"].cancel()
+        logger.warning(f"photo-album chat={_k[0]}: запись вытеснена лимитом PHOTO_ALBUM_STATE_MAX, пачка без сброса")
+
+
+def _photo_album_launch(key: tuple, context) -> None:
+    """Сбросить запись СЕЙЧАС (полная пачка): забрать из состояния синхронно и запустить сброс фоном."""
+    st = _photo_albums.pop(key, None)
+    if st is None:
+        return
+    if st.get("task") is not None:
+        st["task"].cancel()
+    st["task"] = _spawn_background_task(_photo_album_run(key, st, context))
+
+
+async def _photo_album_timer(key: tuple, st: dict, context) -> None:
+    """Через PHOTO_ALBUM_WAIT_SEC после ПОСЛЕДНЕГО элемента — сброс. Каждый новый элемент отменяет предыдущий таймер. Если хендлер
+    адресованного элемента ещё проходит гейты (st["gating"]) — ждём его, но не дольше PHOTO_ALBUM_GATE_WAIT_SEC."""
+    try:
+        await asyncio.sleep(PHOTO_ALBUM_WAIT_SEC)
+        waited = 0.0
+        while st.get("gating") and waited < PHOTO_ALBUM_GATE_WAIT_SEC:
+            await asyncio.sleep(0.1)
+            waited += 0.1
+    except asyncio.CancelledError:
+        return
+    if _photo_albums.get(key) is not st:
+        return
+    _photo_albums.pop(key, None)
+    await _photo_album_run(key, st, context)
+
+
+def _photo_album_add(key: tuple, update, context, *, is_group: bool, media_gated: bool, fp: str, sender: str,
+                     addressed: bool) -> bool:
+    """Добавить фото в пачку и перезапустить таймер. Синхронная (без await) — решение «у пачки уже есть якорь» принимается до
+    любых переключений. True — у пачки уже есть якорь (адресованный элемент, прошедший гейты): хендлер выходит сразу."""
+    msg = update.message
+    st = _photo_albums.get(key)
+    if st is not None and len(st["items"]) >= PHOTO_ALBUM_MAX:
+        _photo_album_launch(key, context)      # пачка полна — отправляем, новый элемент откроет следующую запись
+        st = None
+    if st is None:
+        st = _photo_albums[key] = {"items": [], "anchor": None, "context": context, "is_group": is_group,
+                                   "media_gated": media_gated, "fp": "", "gating": False, "task": None}
+        _photo_album_trim_state()
+    else:
+        _photo_albums.move_to_end(key)
+    best = pick_album_photo(msg.photo)
+    st["items"].append({"tg_id": msg.message_id, "file_id": best.file_id if best else None, "caption": msg.caption or "",
+                        "user_id": update.effective_user.id, "sender": sender, "fp": fp})
+    anchored = st["anchor"] is not None
+    if not anchored and addressed:
+        st["gating"] = True
+    if anchored and len(st["items"]) >= PHOTO_ALBUM_MAX:
+        _photo_album_launch(key, context)
+        return True
+    if st["task"] is not None:
+        st["task"].cancel()
+    st["task"] = _spawn_background_task(_photo_album_timer(key, st, context))
+    return anchored
+
+
+def _photo_album_set_anchor(key: tuple, update, context, fp: str) -> bool:
+    """Адресованный элемент прошёл гейты — он якорь пачки: общий ответ уйдёт реплаем на него. False — записи уже нет (сброшена
+    раньше, гейты были долгими): хендлер отвечает на это фото сам, как на одиночное."""
+    st = _photo_albums.get(key)
+    if st is None:
+        return False
+    if st["anchor"] is None:
+        st["anchor"], st["context"], st["fp"] = update, context, fp
+    st["gating"] = False
+    return True
+
+
+async def _photo_album_describe(chat_id: int, items: list[dict], idxs: list[int], images_b64: list[str]) -> None:
+    """ОДИН вызов Haiku (media_describe) на всю пачку → строки group_messages «[Фото k/N: описание] подпись» по tg_message_id."""
+    total, n = len(items), len(images_b64)
+    if n == 1 and total == 1:
+        hint = "Опиши коротко что на этом фото."
+    else:
+        hint = (f"Это {ru_pictures(n)}. Опиши каждую одним коротким предложением, строго по строке на картинку в формате "
+                "«1. описание», «2. описание» и т.д., в порядке показа.")
+    text = await _describe_media(images_b64, hint, max_tokens=MEDIA_DESCRIPTION_MAX_TOKENS + 80 * (n - 1))
+    descs = parse_album_descriptions(text or "", n)
+    for k, d in enumerate(descs):
+        if not d:
+            continue
+        item = items[idxs[k]]
+        try:
+            await asyncio.to_thread(db.edit_group_message, chat_id, item["tg_id"],
+                                    item["fp"] + album_row_text(idxs[k] + 1, total, d, item["caption"]))
+        except Exception as e:
+            logger.warning(f"photo-album chat={chat_id}: не обновила строку транскрипта ({type(e).__name__})")
+
+
+async def _photo_album_run(key: tuple, st: dict, context) -> None:
+    """Сброс пачки (фоновая задача, вне замка чата): скачать картинки → параллельно описание (Haiku, один вызов) и общий ответ."""
+    chat_id, items, anchor, is_group = key[0], st["items"], st["anchor"], st["is_group"]
+    try:
+        # контекст задачи — копия контекста апдейта, создавшего её (тот же чат); ставим явно — расход идёт на счёт чата
+        usage_ctx.set((chat_id, "group" if is_group else "private", items[-1]["user_id"]))
+        ctx = st.get("context") or context
+
+        async def _dl(item):
+            raw = await _download_telegram_file(ctx, item["file_id"])
+            return __import__("base64").b64encode(raw).decode()
+
+        got = await asyncio.gather(*[_dl(it) for it in items if it["file_id"]], return_exceptions=True)
+        pos = [i for i, it in enumerate(items) if it["file_id"]]
+        ok = [(pos[j], r) for j, r in enumerate(got) if isinstance(r, str)]
+        for j, r in enumerate(got):
+            if not isinstance(r, str):
+                logger.warning(f"photo-album chat={chat_id}: фото {pos[j] + 1}/{len(items)} не скачалось ({type(r).__name__})")
+        if not ok:
+            if anchor is not None:
+                err = next((r for r in got if isinstance(r, Exception)), RuntimeError("no photos"))
+                await api_errors.reply_api_error(anchor.message.reply_text, err, context_label=f"альбом chat={chat_id}",
+                                                 default="Не смогла скачать фото из Telegram — попробуй отправить ещё раз.")
+            return
+        kept = trim_album_images([b for _, b in ok])
+        idxs = [i for i, _ in ok][:len(kept)]
+        if len(kept) < len(ok):
+            logger.warning(f"photo-album chat={chat_id}: лимит размера, показано {len(kept)} из {len(items)}")
+        jobs = []
+        if is_group and not st["media_gated"]:
+            jobs.append(_photo_album_describe(chat_id, items, idxs, kept))
+        if anchor is not None:
+            captions = [it["caption"] for it in items]
+            jobs.append(_answer_photos(
+                anchor, st.get("context") or context, images_b64=kept, user_text=strip_trigger_for_album(captions, is_group),
+                fp=st["fp"], album_total=len(items) if len(items) > 1 or len(kept) < len(items) else 0))
+        res = await asyncio.gather(*jobs, return_exceptions=True)
+        for r in res:
+            if isinstance(r, Exception):
+                logger.error(f"photo-album chat={chat_id}: сбой {type(r).__name__}: {r}")
+    except Exception:
+        logger.exception(f"photo-album chat={chat_id}: сбой сброса пачки")
+
+
+async def _answer_photos(update, context, *, images_b64: list[str], user_text: str, fp: str, photo_src_kind: str = "own",
+                         photo_src_caption: str = "", album_total: int = 0) -> None:
+    """Ответ модели чата на ОДНУ или несколько картинок (тело ветки has_photo; одиночное фото — список из одной). album_total > 0 —
+    пачка из album_total фото одним запросом (показано len(images_b64)): подписи — в user_text, вопрос по умолчанию — общий,
+    в историю уходит «[Альбом: N фото] вопрос». Ошибки — реплаем на update.message (для пачки — на якорь)."""
+    user_id, chat_id = update.effective_user.id, update.effective_chat.id
+    is_group = update.effective_chat.type in ("group", "supergroup")
+    _fp = fp
+    await _typing(context.bot, chat_id)
+    try:
+        default_q = PHOTO_ALBUM_DEFAULT_QUESTION if album_total else _default_photo_question(user_id, is_group)
+        question = user_text if user_text else default_q
+        if is_group:
+            question = strip_trigger(question) or default_q
+        request_q = question   # для _finish_media_answer: «нарисуй» в тексте пользователя, без подписи исходного фото
+        # Поиск и в ветке фото (инцидент 2026-12-16, «Москвичи»: с v3.5.0 реплай на чужое фото и вопрос следом за своим фото уходят сюда,
+        # и поиск пропадал). Только по ТЕКСТУ пользователя (подпись/вопрос); фото без текста — без поиска. Картинку решение «искать?»
+        # не видит, подпись исходного фото идёт как цитата (<reply_to>).
+        ph_sq, ph_sr, ph_sources = "", "", []
+        if user_text and request_q != default_q:
+            ph_sq, ph_sr, ph_sources = await search_with_provider(
+                update, user_id, chat_id, is_group, request_q, photo_src_caption,
+                search_provider_for(chat_id, get_chat_model(chat_id)))
+        if photo_src_caption:
+            question = f"{question}\n(подпись к фото: {photo_src_caption})"
+        hist_q = question
+        if album_total:
+            question = album_question(question, album_total, len(images_b64))
+
+        vision_messages = [
+            {
+                "role": "user",
+                "content": [
+                    *({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}}
+                      for b64 in images_b64),
+                    {"type": "text", "text": _fp + question},
+                ],
+            }
+        ]
+
+        system = build_system(user_id, is_group, chat_id if is_group else None)
+        vision_messages = with_service_block(vision_messages, service_block(
+            search_query=ph_sq, search_results=ph_sr,
+            speaker_profile=_speaker_card(update, user_id, is_group, chat_id), no_draw=chat_tier(chat_id) == "free"))
+        _model = get_chat_model(chat_id)
+        _b64_len = sum(len(b) for b in images_b64)
+        if album_total:
+            logger.info(
+                f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=photo_batch n={len(images_b64)} "
+                f"system={system_chars(system)} image_b64={_b64_len} search={len(ph_sr)}"
+            )
+        else:
+            logger.info(
+                f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=photo src={photo_src_kind} "
+                f"system={system_chars(system)} image_b64={_b64_len} search={len(ph_sr)}"
+            )
+        response = await call_claude(
+            context, chat_id, label=f"фото chat={chat_id}", usage_label="dialog",
+            model=_model, **dialog_params(_model), max_tokens=out_tokens(_model, 2048), system=system, messages=vision_messages,
+        )
+        answer = response_text(response)
+        _count_reply(user_id, chat_id)
+        if not answer:
+            logger.warning(f"Пустой ответ модели (фото): {api_errors.response_debug(response)}")
+            answer = "Модель вернула пустой ответ. Попробуй ещё раз или смени модель через /models."
+
+        history_user_text = f"{_fp}[Альбом: {album_total} фото] {hist_q}" if album_total else f"{_fp}[Фото] {hist_q}"
+        await _finish_media_answer(update, context, chat_id=chat_id, user_id=user_id, is_group=is_group,
+                                   answer=answer, history_user_text=history_user_text, request_text=request_q,
+                                   user_tg_id=update.message.message_id,
+                                   history_note=photo_history_note(ph_sr, ph_sources), sources=ph_sources)
+    except Exception as e:
+        await api_errors.reply_api_error(
+            update.message.reply_text, e,
+            context_label=f"фото chat={chat_id} uid={user_id}",
+            default="Не смогла обработать фото.",
+        )
+
+
 def _foreign_sample(text: str) -> str | None:
     """Начало текста, если он написан не по-русски (кириллицы < половины букв), иначе None."""
     letters = [c for c in text if c.isalpha()]
@@ -10805,6 +11134,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     video_description_cache: str | None = None
     media_gated = False  # True — пассивное распознавание в этой группе выключено (см. ниже)
 
+    # Пачка картинок (ТЗ photo-album): ключ альбома/серии или None (одиночное фото — как раньше). Регистрация — ниже, после пассивного блока.
+    _pa_key = None
+    if update.message.photo:
+        _pa_key = photo_batch_key(chat_id, user_id, update.message.media_group_id, bool(update.message.caption),
+                                  (chat_id, "burst", user_id) in _photo_albums)
+
     _prev_recent_photo = None   # «прошлое сообщение этого человека было фото» (часть B ТЗ photo-note) — читается ниже, до сброса
     if is_group and update.message:
         sender = update.effective_user.first_name or "Unknown"
@@ -10832,7 +11167,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # "до меня прилетело просто «Фото»"). Двойной Haiku-вызов на адресованное фото —
             # приемлемая цена за то, что тег в транскрипте всегда содержит правду.
             caption = update.message.caption or ""
-            if media_gated:
+            if _pa_key is not None or media_gated:
+                # пачка: строка сразу, без ожидания модели; описание одним вызовом на всю пачку допишет _photo_album_describe
                 _save_row(f"[Фото] {caption}".strip())
             else:
                 _save_row(await _passive_photo_row(context, update.message.photo[-1], caption))
@@ -10897,9 +11233,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _reaction_new_lines[chat_id] = 0
             _spawn_background_task(_reaction_task(context.bot, chat_id, user_id))
 
+    if _pa_key is not None:
+        # Регистрация элемента пачки (синхронно, без await): у пачки уже есть якорь — выходим до гейтов, активности и автоигнора.
+        if _photo_album_add(_pa_key, update, context, is_group=is_group, media_gated=media_gated, fp=_fp,
+                            sender=update.effective_user.first_name or "Unknown",
+                            addressed=(not is_group) or is_bot_mentioned(update)):
+            return
+
     if is_group and not is_bot_mentioned(update):
         # Активность: бот не звали — иногда вставляет реплику сам (фоном; хендлер не ждёт). docs/claude/group-chat.md
-        if update.message:
+        if update.message and _pa_key is None:   # элементы пачки активность не запускают — их судит общий ответ
             _act_text = (update.message.text or update.message.caption or voice_transcript_cache
                          or video_description_cache or video_note_description_cache or "")
             if activity_should_check(chat_id, user_id, _act_text):
@@ -11137,6 +11480,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # --- Handle photo/image ---
     if has_photo:
+        if _pa_key is not None and photo_src_kind == "own" and _photo_album_set_anchor(_pa_key, update, context, _fp):
+            return   # пачка: общий ответ отправит фоновый сброс (_photo_album_run → _answer_photos), гейты пройдены один раз
         await _typing(context.bot, chat_id)
         try:
             if photo_src_bytes is None:
@@ -11144,69 +11489,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 photo_file = await context.bot.get_file(photo.file_id)
                 photo_src_bytes = bytes(await photo_file.download_as_bytearray())
             image_b64 = __import__('base64').b64encode(photo_src_bytes).decode()
-
-            default_q = _default_photo_question(user_id, is_group)
-            question = user_text if user_text else default_q
-            if is_group:
-                question = strip_trigger(question) or default_q
-            request_q = question   # для _finish_media_answer: «нарисуй» в тексте пользователя, без подписи исходного фото
-            # Поиск и в ветке фото (инцидент 2026-12-16, «Москвичи»: с v3.5.0 реплай на чужое фото и вопрос следом за своим уходят сюда,
-            # и поиск пропадал). Только по ТЕКСТУ пользователя (подпись/вопрос); фото без текста — без поиска. Картинку решение «искать?»
-            # не видит, подпись исходного фото идёт как цитата (<reply_to>).
-            ph_sq, ph_sr, ph_sources = "", "", []
-            if user_text and request_q != default_q:
-                ph_sq, ph_sr, ph_sources = await search_with_provider(
-                    update, user_id, chat_id, is_group, request_q, photo_src_caption,
-                    search_provider_for(chat_id, get_chat_model(chat_id)))
-            if photo_src_caption:
-                question = f"{question}\n(подпись к фото: {photo_src_caption})"
-
-            vision_messages = [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": "image/jpeg",
-                                "data": image_b64,
-                            },
-                        },
-                        {"type": "text", "text": _fp + question},
-                    ],
-                }
-            ]
-
-            system = build_system(user_id, is_group, chat_id if is_group else None)
-            vision_messages = with_service_block(vision_messages, service_block(
-                search_query=ph_sq, search_results=ph_sr,
-                speaker_profile=_speaker_card(update, user_id, is_group, chat_id), no_draw=chat_tier(chat_id) == "free"))
-            _model = get_chat_model(chat_id)
-            logger.info(
-                f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=photo src={photo_src_kind} "
-                f"system={system_chars(system)} image_b64={len(image_b64)} search={len(ph_sr)}"
-            )
-            response = await call_claude(
-                context, chat_id, label=f"фото chat={chat_id}", usage_label="dialog",
-                model=_model, **dialog_params(_model), max_tokens=out_tokens(_model, 2048), system=system, messages=vision_messages,
-            )
-            answer = response_text(response)
-            _count_reply(user_id, chat_id)
-            if not answer:
-                logger.warning(f"Пустой ответ модели (фото): {api_errors.response_debug(response)}")
-                answer = "Модель вернула пустой ответ. Попробуй ещё раз или смени модель через /models."
-
-            await _finish_media_answer(update, context, chat_id=chat_id, user_id=user_id, is_group=is_group,
-                                       answer=answer, history_user_text=f"{_fp}[Фото] {question}", request_text=request_q,
-                                       user_tg_id=update.message.message_id,
-                                       history_note=photo_history_note(ph_sr, ph_sources), sources=ph_sources)
         except Exception as e:
             await api_errors.reply_api_error(
                 update.message.reply_text, e,
                 context_label=f"фото chat={chat_id} uid={user_id}",
                 default="Не смогла обработать фото.",
             )
+            return
+        await _answer_photos(update, context, images_b64=[image_b64], user_text=user_text, fp=_fp,
+                             photo_src_kind=photo_src_kind, photo_src_caption=photo_src_caption)
         return
 
     # Check for draw request: literal (в кавычках) — сразу в генератор; intent — через диалог (ниже).
