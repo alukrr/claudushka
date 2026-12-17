@@ -71,7 +71,7 @@ def test_both_notes_leaked_are_stripped():
 
 def test_photo_branch_calls_search_with_user_text_only():
     src = inspect.getsource(bot.handle_message)
-    branch = src[src.index("# --- Handle photo/image ---"):src.index("# Check for draw request")]
+    branch = inspect.getsource(bot._answer_photos)
     assert "search_with_provider(" in branch
     assert "request_q != default_q" in branch          # фото без текста — без поиска
     assert "search_query=ph_sq, search_results=ph_sr" in branch

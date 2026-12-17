@@ -28,6 +28,8 @@
     a replyfile: текст      — ответ реплаем на последний файл/фото, отправленный тестером (любым) в этом чате (`a file:`)
     a click: Да             — нажать кнопку (по подстроке текста) на последнем сообщении бота с кнопками
     a file: путь | подпись  — отправить файл (путь — относительно каталога сценариев)
+    a album: п1, п2, п3 | подпись — отправить 2–10 картинок ОДНИМ альбомом (пути через запятую; подпись — к первой, необязательна)
+    a replyalbum: п1, п2 | подпись — то же, но альбом — реплаем на последнее сообщение бота в этом чате (как `a reply:`)
     a voice: путь.ogg       — отправить как голосовое
     a rename: Тест          — сменить отображаемое имя аккаунта (first_name, фамилия пустая) — тёзки и смена ника; прежнее
                               имя возвращается САМО в конце прогона (и при ошибке)
@@ -62,7 +64,7 @@ SCEN_DIR = Path(os.environ.get("TESTER_SCENARIOS", "/app/scenarios"))
 CONF_FILE = DATA_DIR / "tester.env"
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,15}$")
 VAR_RE = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
-ACT_RE = re.compile(r"^([a-z][a-z0-9_]{0,15})(!?)(?:\s+(replyfile|reply|click|file|voice|rename|react|see|read|edit|forward|quote))?\s*:\s?(.*)$")
+ACT_RE = re.compile(r"^([a-z][a-z0-9_]{0,15})(!?)(?:\s+(replyfile|replyalbum|reply|click|file|album|voice|rename|react|see|read|edit|forward|quote))?\s*:\s?(.*)$")
 REACT_RE = re.compile(r"^(bot\s+)?(\d{1,3})\s+(\S+)$")      # `a react: [bot] N эмодзи|-`
 SEE_RE = re.compile(r"^(bot\s+)?(\d{1,3})$")                  # `a see: [bot] N`
 EDIT_RE = re.compile(r"^(\d{1,3})\s+(\S.*)$", re.S)          # `a edit: N новый текст`
@@ -166,6 +168,8 @@ def parse_scenario(text: str, conf: dict, strict: bool = True) -> list[Step]:
         else:
             if not body.strip():
                 raise ScenarioError(f"строка {n}: `{verb}` без аргумента")
+            if verb in ("album", "replyalbum") and not 2 <= len([x for x in body.partition("|")[0].split(",") if x.strip()]) <= 10:
+                raise ScenarioError(f"строка {n}: `{verb}` ждёт 2–10 путей через запятую, а не {body!r}")
             if verb in ("reply", "replyfile"):
                 body = body.replace("\\n", "\n")
             if verb == "see" and not SEE_RE.match(body.strip()):
@@ -531,7 +535,27 @@ class Runner:
             if len(lines) < qn:
                 raise ScenarioError(f"строка {st.line}: в последнем сообщении бота {len(lines)} непустых строк, а нужна {qn}-я")
             quote_text = lines[qn - 1]
-        if st.kind in ("file", "voice"):
+        if st.kind in ("album", "replyalbum"):
+            paths_s, _, caption = st.arg.partition("|")
+            paths = []
+            for part in (x.strip() for x in paths_s.split(",") if x.strip()):
+                path = Path(part)
+                if not path.is_absolute():
+                    path = SCEN_DIR / path
+                if not path.exists():
+                    raise ScenarioError(f"строка {st.line}: нет файла {path}")
+                paths.append(str(path))
+            alb_reply = None
+            if st.kind == "replyalbum":
+                alb_reply = self.last_bot_msg.get(self._key(st.who))
+                if not alb_reply:
+                    raise ScenarioError(f"строка {st.line}: не на что отвечать — бот ещё ничего не прислал в этом чате")
+            sent_list = await c.send_file(ent, paths, caption=caption.strip() or None, reply_to=alb_reply)   # список файлов = альбом
+            sent_list = sent_list if isinstance(sent_list, list) else [sent_list]
+            sent = sent_list[0]   # ответ бота ищем после ПЕРВОГО элемента альбома
+            self.log(f"{st.who} → {'↩ ' if alb_reply else ''}[альбом: {', '.join(Path(x).name for x in paths)}] {caption.strip()}".rstrip())
+            self.last_file_msg[self._key(st.who)] = sent_list[-1].id
+        elif st.kind in ("file", "voice"):
             path_s, _, caption = st.arg.partition("|")
             path = Path(path_s.strip())
             if not path.is_absolute():

@@ -1,0 +1,30 @@
+# ТЗ docs/claude/tz-photo-album.md, чек-лист docs/claude/staging-checklist-photo-album.md.
+# Группа — TESTER_GROUP_1 (платная, бот админ). Картинки: shapes-grid.png (4 красных круга, 5 синих квадратов), two-color.png, edit-photo.png.
+# Число вызовов модели и «один ответ» проверять по логу стенда: grep "PROMPT" | grep -E "kind=photo(_batch)?" — в Telegram видно только ответы.
+# Тратит ≈ $0.20 (несколько вызовов Argon с картинками + Haiku-описания).
+to ${TESTER_GROUP_1}
+timeout 120
+settle 8
+
+# Шаг 1: альбом из 3 картинок реплаем на сообщение бота — ОДИН ответ, kind=photo_batch n=3 (один раз в логе)
+a: Клодушка, привет
+a replyalbum: files/shapes-grid.png, files/two-color.png, files/edit-photo.png
+expect: .
+
+# Шаг 2: альбом с подписью-обращением: подпись = вопрос, один ответ по всем картинкам
+a album: files/shapes-grid.png, files/two-color.png | Клодушка, на какой из двух картинок есть синие квадраты? Ответь одной фразой.
+expect: .
+
+# Шаг 3: альбом БЕЗ обращения и без реплая — бот молчит (пассивные строки + одно описание)
+a! album: files/shapes-grid.png, files/two-color.png
+silent 12
+
+# Шаг 4 (часть 2 ТЗ, отдельный коммит): вопрос следом за альбомом (≤ 180 с, тот же автор) — ответ по всем картинкам альбома
+a! album: files/shapes-grid.png, files/two-color.png
+sleep 6
+a: Клодушка, сколько всего красных кругов на этих картинках? Только число.
+expect: \d
+
+# Шаг 5: одиночное фото с подписью-обращением — отвечается сразу, как раньше (kind=photo src=own)
+a file: files/shapes-grid.png | Клодушка, сколько красных кругов? Только число.
+expect: 4|четыре
