@@ -152,4 +152,5 @@ def test_cooldown_constant_and_prefix_passed(monkeypatch):
     monkeypatch.setattr(bot, "collect_review_entries", lambda cid: ([], 0))
     upd, _ = _upd(42)
     asyncio.run(bot.cmd_review(upd, SimpleNamespace(bot=SimpleNamespace())))
-    assert seen == [PFX]
+    # v3.7.0: кулдаун дневного /review считается по ОБОИМ префиксам (дневной и недельный обзор)
+    assert seen == [PFX, f"({bot.REVIEW_WEEK_LABEL}"]
