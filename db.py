@@ -1483,12 +1483,13 @@ def forget_scope(user_id: int, context: str | None, chat_id=None) -> dict:
 
 
 def forget_apply(user_id: int, context: str | None, chat_id=None, keep_ids=(), clear_thread: bool = False,
-                 snapshot: dict | None = None) -> int:
+                 snapshot: dict | None = None, clear_dev: bool = False) -> int:
     """/forget: ОДНА транзакция — удаляет РОВНО то, что было в снимке `snapshot` (результат `forget_scope`, он же ушёл в
     файл-копию), кроме фактов `keep_ids`: факты по `id`, поля профиля по ключу и `updated_at`, предложения по `id`. Строки,
     появившиеся после снимка (между снимком и удалением идёт запрос к модели — секунды), остаются: их нет в копии, значит,
     стирать их нельзя. `snapshot=None` — снимок берётся тут же, в этой транзакции. Личный тред — по флагу (в копию не пишется).
     Оставленные строки не меняются (срок жизни medium прежний). Возвращает число удалённых ФАКТОВ.
+    `clear_dev` — ещё и тред режима разработчика (`dev_messages`; только `/forget all`, #21; файлы workspace чистит бот).
     Инвариант «удаляешь память — чисти профиль» соблюдён здесь так же, как в `clear_memory`."""
     _forget_where(context, chat_id)   # неизвестная область — ValueError до любой записи
     keep = {int(i) for i in keep_ids}
@@ -1526,6 +1527,8 @@ def forget_apply(user_id: int, context: str | None, chat_id=None, keep_ids=(), c
                 (user_id, *_args))
             if clear_thread:
                 conn.execute("DELETE FROM conversations WHERE user_id = ?", (user_id,))
+            if clear_dev:
+                conn.execute("DELETE FROM dev_messages WHERE user_id = ?", (user_id,))
             conn.commit()
         except BaseException:
             conn.rollback()
@@ -2992,6 +2995,14 @@ def get_dev_message_rows(user_id: int, limit: int) -> list[dict]:
         (user_id, limit)).fetchall()
     conn.close()
     return [{"id": r["id"], "role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
+
+def count_dev_messages(user_id: int) -> int:
+    """Сколько сообщений в треде режима разработчика (для предупреждения `/forget all`)."""
+    conn = get_conn()
+    n = conn.execute("SELECT COUNT(*) FROM dev_messages WHERE user_id = ?", (user_id,)).fetchone()[0]
+    conn.close()
+    return n
 
 
 def clear_dev_messages(user_id: int) -> int:
