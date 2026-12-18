@@ -2064,11 +2064,11 @@ FAL_IMAGE_PRICING = {"fal-ai/flux-2": 0.012, "fal-ai/qwen-image": 0.02}   # $ з
 IMAGE_PROVIDERS = {
     # banana3 — дефолт платного режима с 2026-12-14 (db.DEFAULT_IMAGE_PROVIDER, миграция banana3_default); порядок словаря = порядок в /imagemodels и меню.
     "banana3":  {"label": "Nano Banana 3",       "cmds": ["banana3"],         "backend": "gemini", "model_id": BANANA3_MODEL,
-                 "thinking": True, "default_size": "1K"},
+                 "thinking": True, "default_size": "1K", "ref_images": True},
     "banana":   {"label": "Nano Banana 2.1",     "cmds": ["banana"],          "backend": "gemini", "model_id": BANANA_MODEL,
-                 "thinking": True, "default_size": "1K"},
+                 "thinking": True, "default_size": "1K", "ref_images": True},
     "bananapro": {"label": "Nano Banana Pro",    "cmds": ["bananapro"],       "backend": "gemini", "model_id": BANANAPRO_MODEL,
-                 "thinking": False, "default_size": "2K", "restricted": True},
+                 "thinking": False, "default_size": "2K", "restricted": True, "ref_images": True},
     "sunburst": {"label": "GPT Image 2.6 Sunburst", "cmds": ["sunburst"],     "backend": "openai", "model_id": "gpt-image-2.6-sunburst",
                  "default_size": "1K"},
     "flare":    {"label": "GPT Image 2.6 Flare", "cmds": ["flare"],           "backend": "openai", "model_id": "gpt-image-2.6-flare",
@@ -2096,6 +2096,103 @@ assert all(
     or (m["backend"] == "fal" and m["model_id"] in FAL_IMAGE_PRICING)
     for k, m in IMAGE_PROVIDERS.items()
 ), "У каждого провайдера картинок должна быть цена: gemini — GEMINI_IMAGE_PRICING, openai — OPENAI_IMAGE_PRICING, fal — FAL_IMAGE_PRICING (по model_id)"
+
+
+# --- Рисование по фото-референсу (v3.8.0, ТЗ docs/claude/tz-draw-reference.md, issue #15) ---
+# Правило одно: рисование запускается из сообщения с картинкой или реплаем на картинку — эта картинка уходит генератору референсом,
+# если провайдер чата это умеет (поле реестра `ref_images`; ТОЛЬКО оно, не `backend`). refs везде — список (mime, base64).
+DRAW_REF_MAX = 3                       # картинок-референсов на запрос (с головы пачки)
+DRAW_REF_MAX_B64 = 12_000_000          # суммарный base64 референсов (Gemini принимает до 20 МБ inline на весь запрос)
+DRAW_REF_DOC_MAX_BYTES = 8 * 1024 * 1024   # картинка-документ в реплае (2K-картинки бота уходят документом)
+DRAW_REF_DOC_MIMES = ("image/jpeg", "image/png", "image/webp")
+DRAW_REF_PREFIX = ("Use the attached image(s) as the reference: keep the subjects, faces and composition recognizable "
+                   "unless asked to change them. ")
+DRAW_REF_TRANSLATE_SYSTEM = (
+    "Convert the user's request into a short English instruction for an image model that edits/redraws the attached "
+    "reference image. Return ONLY the instruction."
+)
+DRAW_REF_UNSUPPORTED_MSG = ("{label} по фото рисовать не умеет — только по описанию. По фото рисуют /banana3, /banana и "
+                            "/bananapro (в группе модель меняют админы). Или опиши словами, что нарисовать.")
+
+
+def image_supports_refs(provider_key: str | None) -> bool:
+    """Умеет ли провайдер рисовать по картинке-референсу — ТОЛЬКО по полю реестра `ref_images` (не по backend)."""
+    return bool(provider_key and IMAGE_PROVIDERS.get(provider_key, {}).get("ref_images"))
+
+
+def draw_ref_unsupported_text(provider_key: str | None) -> str:
+    """Отказ явной просьбе «нарисуй по фото» у провайдера без референсов (одна строка, без сырых текстов)."""
+    label = IMAGE_PROVIDERS.get(provider_key or "", {}).get("label", "Этот провайдер")
+    return DRAW_REF_UNSUPPORTED_MSG.format(label=label)
+
+
+async def reply_draw_ref_unsupported(update, chat_id: int, is_group: bool, user_id: int,
+                                     history_user_text: str | None = None) -> bool:
+    """Явная просьба «нарисуй по этой картинке», а провайдер чата без `ref_images` — отказ ДО вызова модели (ревью v3.8.0: иначе
+    платный вызов диалога пишет «сейчас нарисую», а следом приходит отказ). True — отказ отправлен, вызывающему выйти.
+    Группа — строка бота в транскрипт; личка — пара user/assistant (чередование ролей), если передан history_user_text."""
+    pk = get_chat_image_provider(chat_id)
+    if image_supports_refs(pk):
+        return False
+    msg = draw_ref_unsupported_text(pk)
+    await update.message.reply_text(msg)
+    if is_group:
+        db.save_group_message(chat_id, context_bot_id, "Клодушка", msg, is_bot=True)
+    elif history_user_text is not None:
+        db.save_message(user_id, "user", history_user_text, tg_message_id=update.message.message_id)
+        db.save_message(user_id, "assistant", msg)
+    return True
+
+
+def trim_draw_refs(refs: list, max_b64: int = DRAW_REF_MAX_B64, max_n: int = DRAW_REF_MAX) -> list:
+    """refs [(mime, base64)] с головы: не больше max_n и суммарный base64 ≤ max_b64 (хвост отбрасывается, одна остаётся всегда)."""
+    kept, total = [], 0
+    for mime, b64 in refs:
+        if len(kept) >= max_n or (kept and total + len(b64) > max_b64):
+            break
+        kept.append((mime, b64))
+        total += len(b64)
+    return kept
+
+
+def pick_draw_refs(message, album_file_ids: list[str] | None = None) -> list[tuple[str, str]]:
+    """Источники референса для рисования: [(file_id, mime)], не больше DRAW_REF_MAX; пусто — референса нет. Чистая функция, без скачивания.
+    1) картинки самого сообщения: фото (`message.photo[-1]`) или album_file_ids (все фото пачки, с головы);
+    2) иначе картинка сообщения, на которое ответили: фото (`reply_to_message.photo[-1]`) ИЛИ документ-картинка jpeg/png/webp
+       не больше DRAW_REF_DOC_MAX_BYTES (2K-картинки бота уходят документом). Размер документа неизвестен — не берём.
+    Больше нигде: «вопрос следом» (recent) референс НЕ даёт, стикеры/GIF/видео — не референс."""
+    if album_file_ids:
+        return [(fid, "image/jpeg") for fid in album_file_ids[:DRAW_REF_MAX]]
+    own = getattr(message, "photo", None)
+    if own:
+        return [(own[-1].file_id, "image/jpeg")]
+    reply = getattr(message, "reply_to_message", None)
+    if reply is None:
+        return []
+    photo = getattr(reply, "photo", None)
+    if photo:
+        return [(photo[-1].file_id, "image/jpeg")]
+    doc = getattr(reply, "document", None)
+    if doc is not None and not getattr(reply, "animation", None):
+        size = getattr(doc, "file_size", None)
+        mime = (getattr(doc, "mime_type", None) or "").lower()
+        if mime in DRAW_REF_DOC_MIMES and size is not None and size <= DRAW_REF_DOC_MAX_BYTES:
+            return [(doc.file_id, mime)]
+    return []
+
+
+async def download_draw_refs(context, picks: list[tuple[str, str]], chat_id: int = 0) -> list[tuple[str, str]]:
+    """Лениво скачать референсы → [(mime, base64)] (с лимитом DRAW_REF_MAX_B64). Сбой скачивания — логируем и рисуем без референса
+    (пользователю ошибку не показываем, как best-effort в pick_photo_source); часть картинок не скачалась — рисуем по остальным."""
+    out: list[tuple[str, str]] = []
+    for file_id, mime in picks[:DRAW_REF_MAX]:
+        try:
+            raw = await _download_telegram_file(context, file_id)
+        except Exception as e:
+            logger.warning(f"draw-ref chat={chat_id}: референс не скачался ({type(e).__name__}), рисую без него")
+            continue
+        out.append((mime, __import__("base64").b64encode(raw).decode()))
+    return trim_draw_refs(out)
 
 
 def gemini_image_cost(model_id: str, size: str, usage: dict) -> float:
@@ -2169,9 +2266,11 @@ def _gemini_thinking_level(model_id: str) -> str:
     return level
 
 
-async def _try_gemini_image(prompt: str, *, provider_key: str, size: str = "1K"):
+async def _try_gemini_image(prompt: str, *, provider_key: str, size: str = "1K", refs: list | None = None):
     """Прямой Google API generateContent. Возвращает (image, error, label, info): info — dict
-    {size, ext, cost, prompt_tokens, thoughts} при успехе (cost — по usageMetadata, см. gemini_image_cost)."""
+    {size, ext, cost, prompt_tokens, thoughts} при успехе (cost — по usageMetadata, см. gemini_image_cost).
+    refs — [(mime, base64)] картинки-референсы (v3.8.0): части inline_data ПЕРЕД текстом, текст = DRAW_REF_PREFIX + промпт, без
+    «A picture of» (промпт — инструкция к правке, а не описание с нуля). Без refs запрос байт в байт как раньше."""
     import base64
     if not GEMINI_API_KEY:
         return None, None, None, None
@@ -2185,7 +2284,9 @@ async def _try_gemini_image(prompt: str, *, provider_key: str, size: str = "1K")
         "a photo", "a picture", "a painting", "an image", "an illustration",
         "photo of", "picture of", "illustration of", "painting of",
     )
-    if not any(lower.startswith(s) for s in action_starters):
+    if refs:
+        normalized = DRAW_REF_PREFIX + prompt.strip()
+    elif not any(lower.startswith(s) for s in action_starters):
         normalized = f"A picture of {normalized}"
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
@@ -2195,7 +2296,9 @@ async def _try_gemini_image(prompt: str, *, provider_key: str, size: str = "1K")
     gen_cfg: dict = {"responseModalities": ["TEXT", "IMAGE"], "imageConfig": {"imageSize": size}}
     if meta.get("thinking"):
         gen_cfg["thinkingConfig"] = {"thinkingLevel": _gemini_thinking_level(model_id)}
-    payload = {"contents": [{"parts": [{"text": normalized}]}], "generationConfig": gen_cfg}
+    parts: list = [{"inline_data": {"mime_type": m, "data": b64}} for m, b64 in (refs or [])]
+    parts.append({"text": normalized})
+    payload = {"contents": [{"parts": parts}], "generationConfig": gen_cfg}
     headers = {"x-goog-api-key": GEMINI_API_KEY}
 
     last_error_msg: str | None = None
@@ -2229,7 +2332,7 @@ async def _try_gemini_image(prompt: str, *, provider_key: str, size: str = "1K")
                             "prompt_tokens": usage.get("promptTokenCount", 0) or 0,
                             "thoughts": usage.get("thoughtsTokenCount", 0) or 0}
                     logger.info(f"Image generated via {label} {size} (attempt {attempt}): thoughts={info['thoughts']} "
-                                f"prompt={info['prompt_tokens']} cost=${cost:.4f}")
+                                f"prompt={info['prompt_tokens']} cost=${cost:.4f} refs={len(refs or [])}")
                     return base64.b64decode(part["inlineData"]["data"]), None, label, info
                 if "text" in part:
                     text_parts.append(part["text"])
@@ -2548,7 +2651,8 @@ async def _rewrite_prompt(prompt: str) -> str | None:
         return None
 
 
-async def generate_image_with_error(prompt: str, chat_id: int, size: str | None = None):
+async def generate_image_with_error(prompt: str, chat_id: int, size: str | None = None, refs: list | None = None,
+                                    ref_explicit: bool = False):
     """Провайдер выбирается per-chat (IMAGE_PROVIDERS/chat_image_provider). Между собой НЕ
     фоллбечат: разный провайдер — разный счёт (gemini не трогает баланс пула, pool тратит
     его), молча подменять один другим при отказе значило бы незаметно для чата начать
@@ -2557,18 +2661,24 @@ async def generate_image_with_error(prompt: str, chat_id: int, size: str | None 
 
     size — "2K" по запросу (маркер [[DRAW 2K: ...]], «2к», /imagine 2k); None — дефолт провайдера
     (1K, у bananapro 2K).
+    refs — [(mime, base64)] картинки-референсы (v3.8.0): уходят только провайдеру с `ref_images`. Провайдер без поддержки:
+    ref_explicit (явная просьба) — отказ DRAW_REF_UNSUPPORTED_MSG без запроса и без трат; иначе refs отбрасываются, рисуем по тексту.
     Возвращает (image, error, provider_label, imeta); imeta = {"size": "1K"|"2K", "ext": "jpg"|"png"}.
     """
     provider_key = get_chat_image_provider(chat_id)
     if provider_key is None:   # free: рисования нет (вызывающие отказывают раньше — _image_limit_blocked; это страховка)
         return None, FREE_NO_IMAGES_MSG, None, {}
+    if refs and not image_supports_refs(provider_key):
+        if ref_explicit:
+            return None, draw_ref_unsupported_text(provider_key), None, {}
+        refs = None
     meta = IMAGE_PROVIDERS[provider_key]
     provider_label = meta["label"]
     backend = meta["backend"]
 
     if backend == "gemini":
         eff_size = size if size in IMAGE_SIZES else meta.get("default_size", "1K")
-        try_fn = functools.partial(_try_gemini_image, provider_key=provider_key, size=eff_size)
+        try_fn = functools.partial(_try_gemini_image, provider_key=provider_key, size=eff_size, **({"refs": refs} if refs else {}))
     elif backend == "openai":
         eff_size = size if size in IMAGE_SIZES else meta.get("default_size", "1K")
         try_fn = functools.partial(_try_openai_image, provider_key=provider_key, size=eff_size)
@@ -2655,14 +2765,17 @@ def _utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def _photo_caption(draw_prompt: str, author: str | None, provider: str) -> str:
+DRAW_REF_CAPTION_MARK = " · по фото"   # пометка в подписи, когда картинка нарисована по референсу (v3.8.0)
+
+
+def _photo_caption(draw_prompt: str, author: str | None, provider: str, by_ref: bool = False) -> str:
     """Подпись к картинке, гарантированно в лимите Telegram: режется промпт, не хвост.
 
     В ветке [[DRAW: ...]] draw_prompt — английский промпт, который написала модель; у
     Opus 5.5 он бывает длиннее 1024 символов, и reply_photo падал с «Message caption is
     too long» ПОСЛЕ оплаченной генерации (прод, 2026-09-23, docs/claude/incidents.md).
     """
-    tail = (f"\n\nАвтор запроса: {author}" if author else "") + f"\nМодель: {provider}"
+    tail = (f"\n\nАвтор запроса: {author}" if author else "") + f"\nМодель: {provider}" + (DRAW_REF_CAPTION_MARK if by_ref else "")
     room = max(TG_CAPTION_LIMIT - _utf16_len('🎨 ""' + tail), 0)
     prompt = draw_prompt
     if _utf16_len(prompt) > room:
@@ -2675,20 +2788,27 @@ def _photo_caption(draw_prompt: str, author: str | None, provider: str) -> str:
 
 async def _draw_and_send(update, context, chat_id: int, is_group: bool,
                          draw_prompt: str, en_prompt: str = None, author: str = None,
-                         silent_limit: bool = False, size: str | None = None) -> bool:
+                         silent_limit: bool = False, size: str | None = None,
+                         refs: list | None = None, ref_picks: list | None = None) -> bool:
     """Рисует и отправляет (см. _draw_and_send_impl); реакцию ✍, поставленную внутри, снимает на любом
     исходе — картинка ушла, не получилась или упало исключение."""
     try:
         return await _draw_and_send_impl(update, context, chat_id, is_group, draw_prompt,
-                                         en_prompt, author, silent_limit, size)
+                                         en_prompt, author, silent_limit, size, refs, ref_picks)
     finally:
         unreact(update.message)
 
 
 async def _draw_and_send_impl(update, context, chat_id: int, is_group: bool,
                               draw_prompt: str, en_prompt: str = None, author: str = None,
-                              silent_limit: bool = False, size: str | None = None) -> bool:
+                              silent_limit: bool = False, size: str | None = None,
+                              refs: list | None = None, ref_picks: list | None = None) -> bool:
     """Генерирует картинку и отправляет в чат. Возвращает True при успехе.
+
+    refs — готовые референсы [(mime, base64)] (ветка фото: картинки уже скачаны); ref_picks — [(file_id, mime)] из pick_draw_refs,
+    скачиваются лениво — только когда рисование реально началось (после проверки free и поддержки провайдером). refs=None и
+    ref_picks=None — поведение как раньше. Явная просьба (silent_limit=False) + провайдер без `ref_images` + есть референс —
+    отказ DRAW_REF_UNSUPPORTED_MSG без генерации и трат; спонтанное рисование — молча по тексту, как раньше.
 
     Первым делом — проверка free (до перевода промпта и генерации: рисования в free нет);
     silent_limit=True для спонтанного [[DRAW]]: в free не рисуем без единого слова.
@@ -2700,7 +2820,21 @@ async def _draw_and_send_impl(update, context, chat_id: int, is_group: bool,
     if await _image_limit_blocked(update, chat_id, is_group, update.effective_user.id, silent_limit):
         return False
 
+    if refs or ref_picks:
+        _pk = get_chat_image_provider(chat_id)
+        if not image_supports_refs(_pk):
+            if not silent_limit:
+                _msg = draw_ref_unsupported_text(_pk)
+                await update.message.reply_text(_msg)
+                if is_group:
+                    db.save_group_message(chat_id, context_bot_id, "Клодушка", _msg, is_bot=True)
+                return False
+            refs = ref_picks = None   # спонтанное рисование: молча по тексту, как раньше
+
     react(update.message, REACTION_DRAW)
+
+    if not refs and ref_picks:
+        refs = await download_draw_refs(context, ref_picks, chat_id) or None
 
     if en_prompt is None:
         try:
@@ -2709,7 +2843,7 @@ async def _draw_and_send_impl(update, context, chat_id: int, is_group: bool,
                 model=DEFAULT_MODEL_ID,
                 **aux_params(),
                 max_tokens=out_tokens(DEFAULT_MODEL_ID, 200),
-                system=(
+                system=(DRAW_REF_TRANSLATE_SYSTEM if refs else
                     "Convert the user's image request to a direct English image-generation prompt. "
                     "Always start with 'Create a picture of ' or 'A photo of ' or 'An illustration of '. "
                     "Be concise and concrete. Return ONLY the final prompt, no explanations."
@@ -2725,7 +2859,8 @@ async def _draw_and_send_impl(update, context, chat_id: int, is_group: bool,
     stop_event = asyncio.Event()
     keepalive_task = asyncio.create_task(_keep_chat_action(context.bot, chat_id, "upload_photo", stop_event))
     try:
-        image_data, error_msg, provider, imeta = await generate_image_with_error(en_prompt, chat_id, size)
+        image_data, error_msg, provider, imeta = await generate_image_with_error(
+            en_prompt, chat_id, size, **({"refs": refs, "ref_explicit": not silent_limit} if refs else {}))
     finally:
         stop_event.set()
         try:
@@ -2735,8 +2870,8 @@ async def _draw_and_send_impl(update, context, chat_id: int, is_group: bool,
 
     if image_data:
         # Картинка уже сгенерирована и оплачена — не терять её из-за подписи (short_caption). 2K — документом.
-        _img_msg = await _send_image(update.message, image_data, imeta, _photo_caption(draw_prompt, author, provider),
-                                     short_caption=f"🎨 Модель: {provider}")
+        _img_msg = await _send_image(update.message, image_data, imeta, _photo_caption(draw_prompt, author, provider, by_ref=bool(refs)),
+                                     short_caption=f"🎨 Модель: {provider}" + (DRAW_REF_CAPTION_MARK if refs else ""))
         if is_group:
             # НЕ использовать слово "нарисовала" и квадратные скобки — модель имитирует
             # ЭТОТ формат в собственных живых ответах (см. LEAKED_DRAW_NOTE_RE/
@@ -3267,7 +3402,7 @@ def service_block(*, reply_context: str = "", search_query: str = "", search_res
                   topup_hint: bool = False, draw_intent: bool = False, draw_size: str | None = None,
                   spontaneous: bool = False, trigger: str = "", image_reply: bool = False,
                   speaker_profile: str = "", participants_note: str = "", reactions_note: str = "",
-                  no_draw: bool = False) -> str:
+                  no_draw: bool = False, draw_ref: bool | str = False) -> str:
     """Изменчивый контекст запроса (время, reply, результаты поиска) — в хвост, в последний
     user-turn, а не в system: иначе он ломает префикс кэша. В БД НЕ сохраняется (в
     conversations/group_messages идёт только текст пользователя). reply_context передавать
@@ -3304,6 +3439,14 @@ def service_block(*, reply_context: str = "", search_query: str = "", search_res
             "или нарисовать заново — добавь маркер [[DRAW: …]] (промпт по-английски) прямо в ЭТОМ ответе. Не пиши "
             "«перерисую» или «сейчас исправлю» без маркера: другого хода у тебя не будет, картинка не появится. "
             "Если перерисовывать не просят — просто ответь."
+        )
+    if draw_ref and not no_draw:
+        # Рисование по фото-референсу (v3.8.0): дополняет строки draw_intent/image_reply, не заменяет; только хвост (не system).
+        # "photo" — картинка в самом сообщении (ветка фото), True — картинка, на которую ответил пользователь.
+        src = "из сообщения пользователя" if draw_ref == "photo" else "на которую ответил пользователь"
+        lines.append(
+            f"К рисованию будет приложена картинка, {src}: генератор её увидит. В маркере [[DRAW: …]] пиши по-английски, "
+            "ЧТО сделать с этой картинкой (сохранить, изменить, в каком стиле), а не описывай её заново."
         )
     if speaker_profile and not spontaneous:
         lines.append(speaker_profile[:PROFILE_SPEAKER_MAX_CHARS])   # карточка автора (группа), docs/claude/profile.md
@@ -5615,9 +5758,10 @@ async def _send_out_files(message, out_files: list[tuple[str, str, bool]], chat_
 
 async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, is_group: bool, answer: str,
                                history_user_text: str, request_text: str, user_tg_id: int | None = None,
-                               history_note: str = "", sources: list | None = None) -> None:
+                               history_note: str = "", sources: list | None = None, draw_refs: list | None = None) -> None:
     """Ответ на фото/файл: маркеры [[FILE]] и [[DRAW]] разбираются так же, как в основном диалоге (fix/draw-marker-media,
-    решение Алексея 2026-11-01 — рисовать). Рисуем ТОЛЬКО по английскому промпту модели: само фото в генератор не идёт.
+    решение Алексея 2026-11-01 — рисовать). Само фото уходит генератору референсом ТОЛЬКО если передан draw_refs ([(mime, base64)],
+    v3.8.0: фото/альбом сообщения или реплай на фото) и провайдер чата это умеет (`ref_images`); иначе — только английский промпт модели.
     request_text — текст/подпись пользователя: «нарисуй …» в нём (parse_draw_request) = явная просьба → лимит free говорится
     вслух и в подписи автор; иначе спонтанное рисование — молча, как в диалоге."""
     out_files: list[tuple[str, str, bool]] = []
@@ -5668,7 +5812,7 @@ async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, i
         explicit = parse_draw_request(request_text)[0] is not None
         author = (update.effective_user.first_name or update.effective_user.username or "Unknown") if explicit else None
         await _draw_and_send(update, context, chat_id, is_group, draw_prompt, en_prompt=draw_prompt,
-                             author=author, silent_limit=not explicit, size=draw_size)
+                             author=author, silent_limit=not explicit, size=draw_size, refs=draw_refs or None)
 
 
 def is_bot_mentioned(update: Update) -> bool:
@@ -8168,7 +8312,7 @@ SETTINGS: dict[str, ChatSetting] = {
         restricted_values=lambda: {k for k, m in IMAGE_PROVIDERS.items() if m.get("restricted")},
         validate=lambda v: None if v in IMAGE_PROVIDERS else "Неизвестный провайдер.",
         texts={"foreign": _s(_FOREIGN_LONG), "free": _t_image_free, "restricted": _t_image_restricted},
-        help="Чем бот рисует по /imagine и просьбам «нарисуй». Дорогой вариант в группе меняют только админы.",
+        help="Чем бот рисует по /imagine и просьбам «нарисуй». Дорогой вариант в группе меняют только админы. По фото рисует только Banana.",
         cmd="/imagemodels — текущий; выбрать: /banana3, /banana, /bananapro, /sunburst, /flare, /flux2, /qwen", hint=_hint_image_price),
     "persona": ChatSetting(
         key="persona", label="Характер чата", scope="both", kind="choice", get=_get_persona, who="chat_admin",
@@ -8750,6 +8894,7 @@ USER_HELP = """\
   /search <q>    — веб-поиск
   /imagine <q>   — генерация изображения (/imagine 2k <q> — в 2K, документом)
                    или «нарисуй "…"» — дословно; без кавычек Клодушка сама придумает картинку
+                   ответь на фото «нарисуй …» (или /imagine …) — нарисую по нему (Nano Banana; GPT Image и FLUX по фото не умеют)
   /models        — модели, режим (платный/бесплатный) и что сейчас у чата
   /argon_g       — Gemini 4 Argon напрямую у Google (платный режим, дефолт; цены — в /models); /argon — то же
   /neon_g /flash_g /lite — Neon, Flash и Gemini 3.1 Flash-Lite напрямую у Google (платный режим); /neon и /flash — то же, что /neon_g и /flash_g
@@ -9143,13 +9288,23 @@ async def cmd_imagine(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     if await _image_limit_blocked(update, chat_id, is_group, user_id):
         return
+    # Реплай на картинку (v3.8.0): она уходит референсом; провайдер без `ref_images` — явный отказ без генерации и трат.
+    ref_picks = pick_draw_refs(update.message)
+    if ref_picks and not image_supports_refs(get_chat_image_provider(chat_id)):
+        _msg = draw_ref_unsupported_text(get_chat_image_provider(chat_id))
+        await update.message.reply_text(_msg)
+        if is_group:
+            db.save_group_message(chat_id, context_bot_id, "Клодушка", _msg, is_bot=True)
+        return
     # Реакция вместо текста; без неё (REACTIONS=0 или нет сообщения) — текст, как раньше.
     msg = None if react(update.message, REACTION_DRAW) else await update.message.reply_text("Рисую... это может занять пару минут.")
+    refs = await download_draw_refs(context, ref_picks, chat_id) if ref_picks else []
 
     stop_event = asyncio.Event()
     keepalive_task = asyncio.create_task(_keep_chat_action(context.bot, chat_id, "upload_photo", stop_event))
     try:
-        image_data, error_msg, provider, imeta = await generate_image_with_error(prompt, chat_id, size)
+        image_data, error_msg, provider, imeta = await generate_image_with_error(
+            prompt, chat_id, size, **({"refs": refs, "ref_explicit": True} if refs else {}))
     except BaseException:
         unreact(update.message)
         raise
@@ -9162,7 +9317,7 @@ async def cmd_imagine(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if image_data:
         author = update.effective_user.first_name or update.effective_user.username or "Unknown"
-        caption = f"🎨 \"{prompt}\"\n\nАвтор запроса: {author}\nМодель: {provider}"
+        caption = f"🎨 \"{prompt}\"\n\nАвтор запроса: {author}\nМодель: {provider}" + (DRAW_REF_CAPTION_MARK if refs else "")
         try:
             if msg:
                 await msg.delete()
@@ -11130,9 +11285,15 @@ async def _answer_photos(update, context, *, images_b64: list[str], user_text: s
         ]
 
         system = build_system(user_id, is_group, chat_id if is_group else None)
+        # Референсы рисования (v3.8.0): свои картинки сообщения / фото, на которое ответили; «вопрос следом» (recent) референс не даёт.
+        # Скачивать нечего — картинки уже в images_b64. Строка draw_ref в хвосте — только при явной просьбе «нарисуй» и если провайдер умеет.
+        draw_refs = (trim_draw_refs([("image/jpeg", b) for b in images_b64]) if photo_src_kind in ("own", "reply") else [])
+        draw_ref_hint = ("photo" if draw_refs and parse_draw_request(request_q)[0] is not None
+                         and image_supports_refs(get_chat_image_provider(chat_id)) else False)
         vision_messages = with_service_block(vision_messages, service_block(
             search_query=ph_sq, search_results=ph_sr,
-            speaker_profile=_speaker_card(update, user_id, is_group, chat_id), no_draw=chat_tier(chat_id) == "free"))
+            speaker_profile=_speaker_card(update, user_id, is_group, chat_id), no_draw=chat_tier(chat_id) == "free",
+            draw_ref=draw_ref_hint))
         _model = get_chat_model(chat_id)
         _b64_len = sum(len(b) for b in images_b64)
         if album_total:
@@ -11159,7 +11320,7 @@ async def _answer_photos(update, context, *, images_b64: list[str], user_text: s
         await _finish_media_answer(update, context, chat_id=chat_id, user_id=user_id, is_group=is_group,
                                    answer=answer, history_user_text=history_user_text, request_text=request_q,
                                    user_tg_id=update.message.message_id,
-                                   history_note=photo_history_note(ph_sr, ph_sources), sources=ph_sources)
+                                   history_note=photo_history_note(ph_sr, ph_sources), sources=ph_sources, draw_refs=draw_refs)
     except Exception as e:
         await api_errors.reply_api_error(
             update.message.reply_text, e,
@@ -11719,6 +11880,26 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if has_photo:
         if _pa_key is not None and photo_src_kind == "own" and _photo_album_set_anchor(_pa_key, update, context, _fp):
             return   # пачка: общий ответ отправит фоновый сброс (_photo_album_run → _answer_photos), гейты пройдены один раз
+        # Одиночное своё фото с подписью-literal («нарисуй "в стиле аниме"») — сразу в генератор с этим фото референсом, без vision-вызова
+        # модели (v3.8.0, ТЗ draw-reference 5б); скачивание — лениво внутри _draw_and_send (в free и при провайдере без референсов его нет).
+        if photo_src_kind == "own" and not photo_src_album and update.message.photo:
+            _lit_mode, _lit_text, _lit_size = parse_draw_request(user_text)
+            if _lit_mode == "literal" and _lit_text:
+                _ok = await _draw_and_send(update, context, chat_id, is_group, _lit_text,
+                                           author=update.effective_user.first_name or update.effective_user.username or "Unknown",
+                                           size=_lit_size, ref_picks=pick_draw_refs(update.message))
+                if _ok:
+                    _count_reply(user_id, chat_id)
+                if not is_group:
+                    db.save_message(user_id, "user", f"{_fp}[Фото] {user_text}", tg_message_id=update.message.message_id)
+                    db.save_message(user_id, "assistant", _draw_sent_note(_lit_text) if _ok else "(попытка нарисовать картинку не удалась)")
+                    _maybe_extract_private_memory(user_id)
+                return
+            # Подпись-intent («нарисуй меня рыцарем») у провайдера без референсов — отказ до vision-вызова (free отказывает _draw_and_send
+            # позже, как раньше: там «Рисую только в платном режиме» после ответа на фото не меняем).
+            if _lit_mode == "intent" and chat_tier(chat_id) != "free" and await reply_draw_ref_unsupported(
+                    update, chat_id, is_group, user_id, f"{_fp}[Фото] {user_text}"):
+                return
         await _typing(context.bot, chat_id)
         try:
             if photo_src_bytes is None:
@@ -11757,7 +11938,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         author = update.effective_user.first_name or update.effective_user.username or "Unknown"
-        success = await _draw_and_send(update, context, chat_id, is_group, draw_prompt, author=author, size=draw_size)
+        # Реплаем на картинку (чью угодно, в т.ч. бота — документом 2K) — она уходит референсом (v3.8.0); скачивание лениво.
+        success = await _draw_and_send(update, context, chat_id, is_group, draw_prompt, author=author, size=draw_size,
+                                       ref_picks=pick_draw_refs(update.message))
         if success:
             # Ответ картинкой — тоже «реальный ответ»: считаем в дневной лимит непроверенных
             # (обычные ответы считает _record_usage по метке dialog; здесь LLM-вызова нет).
@@ -11778,10 +11961,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 db.save_message(user_id, "assistant", "(попытка нарисовать картинку не удалась)")
             _maybe_extract_private_memory(user_id)
         return
+    # Референс рисования из реплая (v3.8.0): только источники, скачивание — лениво в _draw_and_send, когда маркер найден.
+    draw_ref_picks = pick_draw_refs(update.message)
     if draw_intent:
         # Free проверяем ДО вызова модели (как /imagine): рисования нет — отказ уже отправлен, в историю ничего.
         if await _image_limit_blocked(update, chat_id, is_group, user_id):
             return
+        # Явно просят рисовать по картинке, а провайдер по фото не умеет — отказ тоже до платного вызова модели.
+        if draw_ref_picks and await reply_draw_ref_unsupported(update, chat_id, is_group, user_id, _fp + user_text):
+            return
+    draw_ref_hint = bool(draw_ref_picks) and (draw_intent or reply_to_own_image) \
+        and image_supports_refs(get_chat_image_provider(chat_id))
 
     # Main conversation
     try:
@@ -11819,7 +12009,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 search_query=sq, search_results=sr, topup_hint=topup_hint,
                 draw_intent=draw_intent, draw_size=intent_size, image_reply=reply_to_own_image,
                 speaker_profile=speaker_card, participants_note=group_note, reactions_note=group_reactions,
-                no_draw=chat_tier(chat_id) == "free",
+                no_draw=chat_tier(chat_id) == "free", draw_ref=draw_ref_hint,
             )))
 
         messages = compose(search_query, search_results)
@@ -12010,7 +12200,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _author = (update.effective_user.first_name or update.effective_user.username or "Unknown") if draw_intent else None
             await _draw_and_send(update, context, chat_id, is_group, draw_en_prompt,
                                  en_prompt=draw_en_prompt, author=_author,
-                                 silent_limit=not draw_intent, size=draw_size)
+                                 silent_limit=not draw_intent, size=draw_size, ref_picks=draw_ref_picks)
         elif draw_intent:
             logger.warning(f"draw_intent без маркера chat={chat_id} uid={user_id}")
 
