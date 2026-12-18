@@ -187,6 +187,7 @@
 факт ограничен `db.MEMORY_FACT_MAX` (500). Устройство, эндпоинты и права — `docs/claude/miniapp.md` → «Экран „Память“».
 
 ## `/forget`: подтверждение, область, «сувениры» (v2.13.0)
+/forget счётчики активности `/stats` (`chat_activity_daily`) не трогает: там только числа, текста нет (v3.7.0).
 ТЗ — `docs/claude/tz-forget-confirm.md`, чек-лист стенда — `docs/claude/staging-checklist-forget-confirm.md`.
 - **Область = там, где вызвана.** Группа: факты человека этого чата (`context='group'`, этот `chat_id`) + его профиль и предложения профиля этого чата.
   Личка: личные факты (`context='private'`, `chat_id IS NULL`), личный профиль и предложения (`chat_id=0`) и личный тред (`conversations`);

@@ -1,0 +1,13 @@
+# /stats — счётчики активности (docs/claude/staging-checklist-activity-stats.md). Модель не вызывается.
+# Нужно: a — админ группы TESTER_GROUP (платной), b — обычный участник (TESTER_B_ID в tester.env).
+to group
+a: раз два три четыре
+b: пять шесть
+b: /stats
+expect: Активность за 7 дней
+expect: По дням
+expect_not: \$|Траты
+a: /stats 30
+expect: По неделям: KW
+a: /stats abc
+expect: Формат: /stats или /stats 30

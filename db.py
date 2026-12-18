@@ -384,6 +384,17 @@ def init_db():
             PRIMARY KEY (day, chat_id, user_id)
         );
 
+        -- v3.7.0: дневные счётчики активности участников группы (/stats, docs/claude/tz-activity-stats.md); day — по BERLIN_TZ, считает bot.py
+        CREATE TABLE IF NOT EXISTS chat_activity_daily (
+            chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            day TEXT NOT NULL,
+            msgs INTEGER NOT NULL DEFAULT 0,
+            words INTEGER NOT NULL DEFAULT 0,
+            media INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (chat_id, day, user_id)
+        );
+
         CREATE TABLE IF NOT EXISTS schema_migrations (
             name TEXT PRIMARY KEY,
             applied_at INTEGER NOT NULL
@@ -2498,7 +2509,7 @@ def usage_count(kind: str, since_ts: int, chat_id: int, user_id: int = None, bil
     return n
 
 
-_USAGE_GROUP_COLS = {"kind", "chat_type", "model", "label", "chat_id"}
+_USAGE_GROUP_COLS = {"kind", "chat_type", "model", "label", "chat_id", "user_id"}
 
 
 def usage_grouped(since_ts: int, until_ts: int, cols: tuple = (), *, chat_id: int = None,
@@ -2530,6 +2541,108 @@ def usage_grouped(since_ts: int, until_ts: int, cols: tuple = (), *, chat_id: in
     rows = conn.execute(sql, params).fetchall()
     conn.close()
     return [dict(r) for r in rows if r["cost"] is not None]
+
+
+# --- Счётчики активности участников группы (/stats, docs/claude/tz-activity-stats.md) ---
+
+def activity_bump(day: str, chat_id: int, user_id: int, words: int, media: int) -> None:
+    """Одно сообщение человека: msgs+1, words+=words, media+=media (upsert по (chat_id, day, user_id))."""
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO chat_activity_daily (chat_id, user_id, day, msgs, words, media) VALUES (?, ?, ?, 1, ?, ?) "
+        "ON CONFLICT(chat_id, day, user_id) DO UPDATE SET msgs = msgs + 1, words = words + excluded.words, "
+        "media = media + excluded.media",
+        (chat_id, user_id, day, int(words), int(media)))
+    conn.commit()
+    conn.close()
+
+
+def activity_by_user(chat_id: int, day_from: str, day_to: str) -> list[dict]:
+    """[{user_id, msgs, words, media}] за дни [day_from, day_to] включительно, msgs DESC, words DESC."""
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT user_id, SUM(msgs) AS msgs, SUM(words) AS words, SUM(media) AS media FROM chat_activity_daily "
+        "WHERE chat_id = ? AND day >= ? AND day <= ? GROUP BY user_id ORDER BY msgs DESC, words DESC, user_id",
+        (chat_id, day_from, day_to)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def activity_by_day(chat_id: int, day_from: str, day_to: str) -> list[dict]:
+    """[{day, msgs, words}] по возрастанию дня, дни включительно."""
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT day, SUM(msgs) AS msgs, SUM(words) AS words FROM chat_activity_daily "
+        "WHERE chat_id = ? AND day >= ? AND day <= ? GROUP BY day ORDER BY day",
+        (chat_id, day_from, day_to)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def activity_first_day(chat_id: int) -> str | None:
+    conn = get_conn()
+    v = conn.execute("SELECT MIN(day) FROM chat_activity_daily WHERE chat_id = ?", (chat_id,)).fetchone()[0]
+    conn.close()
+    return v
+
+
+def activity_names(chat_id: int, user_ids: list[int]) -> dict:
+    """{user_id: имя}: последний sender_name человека в group_messages этого чата (is_bot=0; hidden не фильтруем — это не промпт),
+    иначе users.full_name, иначе users.username, иначе None."""
+    out: dict = {}
+    conn = get_conn()
+    for uid in user_ids:
+        r = conn.execute(
+            "SELECT sender_name FROM group_messages WHERE chat_id = ? AND user_id = ? AND is_bot = 0 "
+            "AND sender_name IS NOT NULL AND sender_name != '' ORDER BY id DESC LIMIT 1", (chat_id, uid)).fetchone()
+        name = r["sender_name"] if r else None
+        if not name:
+            u = conn.execute("SELECT full_name, username FROM users WHERE telegram_id = ?", (uid,)).fetchone()
+            if u:
+                name = u["full_name"] or u["username"] or None
+        out[uid] = name
+    conn.close()
+    return out
+
+
+def activity_seed(day_of_ts) -> None:
+    """Разовый посев chat_activity_daily из group_messages (миграция `activity_seed`, `_run_once`). day_of_ts: ts -> 'YYYY-MM-DD'
+    по BERLIN_TZ (живёт в bot.py, поэтому вызывается из post_init). Только is_bot=0 AND user_id IS NOT NULL. По content:
+    «[Переслано…» — msgs, без слов; иная «[…» (медиа-тег) — msgs+media, без слов; иначе msgs + слова."""
+    def _seed(conn: sqlite3.Connection) -> None:
+        acc: dict = {}
+        rows = 0
+        for r in conn.execute("SELECT chat_id, user_id, content, timestamp FROM group_messages "
+                              "WHERE is_bot = 0 AND user_id IS NOT NULL"):
+            content = r["content"] or ""
+            words = media = 0
+            if content.startswith("[Переслано"):
+                pass
+            elif content.startswith("["):
+                media = 1
+            else:
+                words = activity_words(content)
+            a = acc.setdefault((r["chat_id"], day_of_ts(r["timestamp"]), r["user_id"]), [0, 0, 0])
+            a[0] += 1
+            a[1] += words
+            a[2] += media
+            rows += 1
+        conn.executemany(
+            "INSERT INTO chat_activity_daily (chat_id, user_id, day, msgs, words, media) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(chat_id, day, user_id) DO UPDATE SET msgs = msgs + excluded.msgs, words = words + excluded.words, "
+            "media = media + excluded.media",
+            [(c, u, d, v[0], v[1], v[2]) for (c, d, u), v in acc.items()])
+        logger.info(f"activity_seed: строк {rows}, чатов {len({k[0] for k in acc})}, ячеек {len(acc)}")
+    conn = get_conn()
+    try:
+        _run_once(conn, "activity_seed", _seed)
+    finally:
+        conn.close()
+
+
+def activity_words(text: str | None) -> int:
+    """Слова в тексте: число \\w+-токенов (эмодзи и знаки не считаются). Чистая функция; живёт в db.py, bot.py берёт её отсюда."""
+    return len(re.findall(r"\w+", text or ""))
 
 
 def credits_sum(kind: str, since_ts: int, until_ts: int, chat_id: int = None) -> float:
