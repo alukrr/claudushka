@@ -1,4 +1,4 @@
-"""Юнит-тесты рисования по фото-референсу (v3.7.0, ТЗ docs/claude/tz-draw-reference.md, issue #15). Без сети: http_requests.post подменён.
+"""Юнит-тесты рисования по фото-референсу (v3.8.0, ТЗ docs/claude/tz-draw-reference.md, issue #15). Без сети: http_requests.post подменён.
 Запуск из корня:
     TELEGRAM_BOT_TOKEN=x ANTHROPIC_API_KEY=x python -m pytest scripts/test_draw_reference.py -q
 """
@@ -385,7 +385,7 @@ def test_finish_media_answer_passes_draw_refs(monkeypatch):
     assert calls[0]["refs"] is None
 
 
-# ---------- reply_draw_ref_unsupported: отказ явной просьбе ДО вызова модели (ревью v3.7.0) ----------
+# ---------- reply_draw_ref_unsupported: отказ явной просьбе ДО вызова модели (ревью v3.8.0) ----------
 
 def test_reply_draw_ref_unsupported(monkeypatch):
     sent, grp, priv = [], [], []

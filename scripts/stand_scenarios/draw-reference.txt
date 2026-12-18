@@ -1,4 +1,4 @@
-# ТЗ docs/claude/tz-draw-reference.md (v3.7.0), чек-лист docs/claude/staging-checklist-draw-reference.md.
+# ТЗ docs/claude/tz-draw-reference.md (v3.8.0), чек-лист docs/claude/staging-checklist-draw-reference.md.
 # Группа — TESTER_GROUP_1 (платная, бот админ; a — админ группы, провайдер картинок banana3). Нужен GEMINI_API_KEY; для шага 8 — FAL_KEY в .env.test.
 # refs=N, «по фото» и отсутствие генерации проверять по логу стенда: grep -E "Image generated|draw-ref|refs=" — в Telegram видна только подпись «· по фото».
 # Шаг 1 (живой запрос к Google, scripts/probe_draw_reference.py) и шаг 9 (free) — вручную, сценарием не покрываются. Тратит ≈ $0.35.

@@ -1,4 +1,4 @@
-# Чек-лист стенда: рисование по фото-референсу (v3.7.0, ТЗ `docs/claude/tz-draw-reference.md`, issue #15)
+# Чек-лист стенда: рисование по фото-референсу (v3.8.0, ТЗ `docs/claude/tz-draw-reference.md`, issue #15)
 
 Прогон — с согласия Алексея, только тестовый бот и тестовые группы, платный тариф стенда, бот админ в группе. В отчёт — только `a`/`b`, без текстов.
 Подготовка: `git checkout --detach origin/claude/project-thread-fqjonx`, `docker compose -f docker-compose.test.yml up -d --force-recreate claudushka`;
