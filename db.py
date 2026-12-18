@@ -116,6 +116,14 @@ def _mig_banana3_default(conn: sqlite3.Connection) -> None:
     logger.info(f"banana3_default: chat_image_provider banana -> banana3: {n}")
 
 
+def _mig_flash_to_helium(conn: sqlite3.Connection) -> None:
+    """2026-12-18: Flash 3.8 у Google убран из выбора, везде заменён Gemini Helium (решение Алексея; цена Helium = цена Flash с 2027-01-01).
+    chat_models: google-direct/gemini-3.8-flash → google-direct/gemini-helium. Точное сравнение; идентификаторы заморожены на момент
+    миграции. Обратного пути нет (`/flash` и `/flash_g` теперь тоже выбирают Helium). Счётчик — в лог."""
+    n = conn.execute("UPDATE chat_models SET model = 'google-direct/gemini-helium' WHERE model = 'google-direct/gemini-3.8-flash'").rowcount
+    logger.info(f"flash_to_helium: chat_models google-direct/gemini-3.8-flash -> google-direct/gemini-helium: {n}")
+
+
 def _mig_weekly_review_flag(conn: sqlite3.Connection) -> None:
     """v3.9.0: недельный обзор наследует выбор дневного — кто выключил дневной (/review_off), не получит недельный молча.
     Новые чаты после миграции получают DEFAULT 1."""
@@ -525,6 +533,7 @@ def init_db():
     _run_once(conn, "flash_argon_gone", _mig_flash_argon_gone)   # строго ПОСЛЕ no_anthropic: тот пишет id Flash и Argon для бывших Sonnet/Opus
     _run_once(conn, "pool_gone", _mig_pool_gone)   # строго ПОСЛЕ flash_argon_gone: тот пишет gemini-4-carbon бывшим Flash
     _run_once(conn, "banana3_default", _mig_banana3_default)
+    _run_once(conn, "flash_to_helium", _mig_flash_to_helium)
     _run_once(conn, "weekly_review_flag", _mig_weekly_review_flag)   # строго ПОСЛЕ ALTER колонки (список миграций выше)
     # куда переехали нерешённые предложения старого дайджеста (для ответа /profile_ok со старым номером)
     conn.execute("CREATE TABLE IF NOT EXISTS profile_digest_moves (old_id INTEGER PRIMARY KEY, new_id INTEGER NOT NULL)")

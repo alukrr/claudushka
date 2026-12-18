@@ -1,5 +1,21 @@
 # Модели per-chat (реестр MODELS: Gemini Carbon/Neon и GPT-6 Luna + нативные Google; с 2026-12-02 Carbon — дефолт paid, Flash/Argon пула убраны, v2.30.0)
 
+## Helium вместо Flash 3.8 (v3.10.0, 2026-12-18) — этот раздел важнее всех ниже там, где они говорят про `flash_g`
+- **Что вышло.** Google выпустил Gemini Helium (18.12.2026, замена Hydrogen). API-id `gemini-helium` (НЕ `gemini-4-helium`) — страница цен AI Studio (`aistudio.google.com/docs/pricing`) и Google Cloud docs; доступна в Gemini API напрямую (на стенде ответила с первого запроса). $1.50 вход / $7.50 выход за 1M, кэшированный вход $0.075 (5%), батч — половина, ступеней цены нет, окно 1M, выход до 65 536. Уровни рассуждений `minimal/low/medium/high/xhigh`, по умолчанию HIGH; `thinking_budget` даёт HTTP 400.
+- **Что сделано.** `MODELS["helium"]` (`id google-direct/gemini-helium`, `api_model gemini-helium`, `thinking_level: "low"`, `thinking_headroom` 4000); `flash_g` из `MODELS` убран, его id `google-direct/gemini-3.8-flash` — в `LEGACY_PRICES` (подпись и цена старых строк `usage_log`, ступень 2027-01-01 сохранена). `google_native_payload` кладёт `generationConfig.thinkingConfig.thinkingLevel` из поля `thinking_level` модели вызова (у остальных моделей поля нет — запросы как раньше). `/helium` — выбор; `/flash` и `/flash_g` выбирают Helium с пояснением (`FLASH_GONE_NOTE`). Миграция `flash_to_helium` переводит `chat_models` с Flash на Helium. Цепочки фолбэка и `DEDUP_AUTO_MODEL_ID`, `dedup_memory.py` (`MODEL_ALIASES["helium"]`, дефолт `--model helium`), `dedup_tui.py` — Helium. `WA_MODEL` в `whatsapp.py` (голый id пула, сервис на паузе) не трогали.
+- **Почему low.** Бот раньше не слал Gemini настроек рассуждений, а Helium по умолчанию думает на HIGH. Замер на стенде (`claudushka-test`, dry-run автодедупа, 12 групп по 8–70 фактов, прод не трогали; список цен Google без наценки):
+
+  | Модель | 12 групп | медиана на группу | сохранено слов исходных фактов* | осталось фактов |
+  |---|---|---|---|---|
+  | Flash-Lite | $0.008 | 1.4 с | 0.54 (+11% новых слов) | 45% |
+  | Flash 3.8 | $0.117 (цена 2026), $0.234 (2027) | 13 с | 0.76 | 49% |
+  | Helium high (умолчание) | $0.331 | 9.6 с | 0.87 | 71% |
+  | Helium **low** | **$0.078** | **2.4 с** | 0.85 | 73% |
+  | Helium medium | $0.214 | 6.8 с | 0.87 | 69% |
+
+  *Грубая метрика (пересечение основ слов 5+ букв), не оценка смысла; вручную сверена одна группа. Flash сворачивает факты по темам (33 → 15 длинных пунктов) и теряет детали, Helium склеивает настоящие дубли и почти не трогает остальное (на группах с множеством дублей результаты совпали: 12 → 4, 26 → 12). Побочный эффект: после Helium фактов остаётся больше, чем после Flash, — память в промпте сжимается слабее. Заявленная Google экономия токенов («−40% к Hydrogen») к Flash не относится: на high выходных токенов у Helium больше, чем у Flash. Стенд потратил ≈ $0.75 (три прогона + проба).
+- **Не проверено.** Helium в диалоге платных чатов (выбор модели чата): только автодедуп; `thinkingLevel` `low` в диалоге с длинной историей на живом чате не прогонялся. Сравнения с Neon/Argon по качеству нет (у Google Helium — «быстрый исполнитель», Neon/Argon — для планирования). Страница цен у исполнителя была из кэша инструмента: перед ценовыми решениями сверить с живой.
+
 
 ## Замер служебки: Haiku 5.5 против Flash-Lite (2026-12-14) — итог: служебка остаётся на Haiku
 Вопрос Алексея: перевести служебные вызовы на Gemini 3.1 Flash-Lite у Google («хорошо и быстро работал в дедупе»). Скрипт `scripts/bench_service.py`
@@ -22,7 +38,7 @@
 ## v3.1.0 (2026-12-11): Haiku 5.5 выбирается и в платном чате
 `/haiku` — обычная модель чата (`_set_chat_model(…, "haiku")`, запись `chat_models`), есть в `/models` (группа «Claude напрямую»), в реестре настроек и мини-приложении; платный дефолт — по-прежнему `argon_g`. Флага `chat_selectable` больше нет.
 В free модель всегда Haiku (`FREE_MODEL_KEYS`): `/haiku` там — «я и так на Haiku». Проба перед записью — у ВСЕХ моделей платного чата, Haiku тоже (мёртвый ключ или пустой баланс Claude Console дадут отказ с причиной, а не залипший выбор); в free пробы нет.
-Фолбэк выбранной Haiku — тот же (`haiku → lite → flash_g`). Пункты ниже («в чате не выбирается», `chat_selectable=False`) — состояние v3.0.0. `/sonnet /opus /fable` — заглушки (`cmd_claude_gone`).
+Фолбэк выбранной Haiku — тот же (`haiku → lite → helium`, с v3.10.0). Пункты ниже («в чате не выбирается», `chat_selectable=False`) — состояние v3.0.0. `/sonnet /opus /fable` — заглушки (`cmd_claude_gone`).
 
 ## ЧАСТЬ 2 (v3.0.0, 2026-12-11, ТЗ `docs/claude/tz-pool-gone.md`): полоса Claude API, Haiku 5.5, наценка +10%
 Этот блок важнее блока «ПУЛ ЗАКРЫТ» ниже там, где они расходятся.
@@ -35,7 +51,7 @@
   `kwargs_for_model`: Claude → Claude оставляет параметры вызывающего; Google → Claude — диалоговые; Claude → Google — снимает; sampling для Claude снимает; `cache_control` для Claude СОХРАНЯЕТ (минимум 512 токенов префикса, docs prompt-caching), для Google снимает.
 - **Ступень > 100k:** `calc_llm_cost` — при `input + cache write + cache read > 100 000` ВСЕ ставки ×5 (`tier_threshold`, `tier_mult`; множители кэша те же). Защита: `fit_prompt_to_tier` в `kwargs_for_model` урезает историю с начала до
   `CLAUDE_TIER_GUARD_TOKENS` (95 000, оценка ≈ 2.2 симв./токен, картинка ≈ 1600), факт — `warning claude_tier_guard`. Лимит по РАЗМЕРУ — инвариант.
-- **Цепочки (`FALLBACK_CHAINS`):** `haiku → lite → flash_g`; `argon_g → neon_g → haiku`; `neon_g → argon_g → haiku`; `flash_g → lite → haiku`; `lite → haiku`. Звено без ключа своей полосы пропускается (`lane_ready`). Отказ Haiku (`stop_reason="refusal"`, повтор даёт то же) —
+- **Цепочки (`FALLBACK_CHAINS`):** `haiku → lite → helium`; `argon_g → neon_g → haiku`; `neon_g → argon_g → haiku`; `helium → lite → haiku`; `lite → haiku`. Звено без ключа своей полосы пропускается (`lane_ready`). Отказ Haiku (`stop_reason="refusal"`, повтор даёт то же) —
   ОДИН переход на следующее звено (`_FallbackRun.advance_refusal`), без липкого окна и алерта; сам отказ — строка `usage_log` `<метка>_refused`. Подробности — `docs/claude/model-fallback.md`.
 - **Наценка +10%:** `PRICE_MARKUP = 1.10` умножает КАЖДУЮ запись `usage_log` при вставке (`_record_usage`: LLM, картинки, поиск, голос); цены Google в `MODELS` — теперь ЛИСТ (`_gprice`/`GOOGLE_NATIVE_MARKUP` удалены, иначе ×1.21); пользователь видит
   лист × наценка один раз (`display_price`, `image_price_text`). Старые строки не пересчитываются; оценка подписки берёт деньги из `usage_log` и наценку второй раз не умножает. `dedup_memory.PRICING` — лист без наценки.

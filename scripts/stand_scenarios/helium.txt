@@ -1,0 +1,23 @@
+# Gemini Helium вместо Flash (v3.10.0, docs/claude/staging-checklist-helium.md).
+# Нужно: TESTER_GROUP платная (баланс > 0), тестер `a` — админ группы, на стенде GEMINI_API_KEY. Тратит копейки (один ответ Helium low).
+# После прогона сверить в БД стенда: usage_log model='google-direct/gemini-helium' (input/output; output не должен быть тысячами токенов на «привет»),
+# chat_models группы — снова argon_g (сценарий возвращает дефолт).
+to group
+timeout 120
+a: /models
+expect: /helium
+expect: Gemini Helium
+expect_not: /flash_g
+a: /flash
+expect: Flash убран
+expect: Helium
+a: /models
+expect: ▸ /helium
+a: ${TESTER_BOT} привет, как дела? Коротко, одной строкой.
+expect: .{5,}
+expect_not: Traceback|Exception|ошибк
+a: /helium
+expect: Helium
+expect_not: Flash убран
+a: /argon_g
+expect: Argon

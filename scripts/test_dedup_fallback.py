@@ -58,12 +58,12 @@ def groups(n=2):
                      ["Любит котов", "Обожает котов"], None) for i in range(1, n + 1)]
 
 
-FLASH = "google-direct/gemini-3.8-flash"
+FLASH = "google-direct/gemini-helium"
 NEON = "google-direct/gemini-4-neon"
 
 
 def test_aliases_and_prices():
-    assert dm.MODEL_ALIASES == {"flash_g": FLASH, "argon_g": "google-direct/gemini-4-argon", "neon_g": NEON,
+    assert dm.MODEL_ALIASES == {"helium": FLASH, "argon_g": "google-direct/gemini-4-argon", "neon_g": NEON,
                                 "lite": "google-direct/gemini-3.1-flash-lite"}
     assert dm.NATIVE_ALIASES == dm.MODEL_ALIASES
     assert dm.NATIVE_FALLBACK == {}                                      # пары через пул убраны
@@ -112,4 +112,4 @@ def test_run_file_name_has_no_slash(tmp_path):
     res = dm.GroupResult(dm.GroupKey(1, "private", None, "long"), [1, 2], ["a", "b"], ["a"], None, "ok")
     path = dm.save_run(FLASH, [res], runs_dir=tmp_path / "runs")
     assert path is not None and path.exists() and path.parent == tmp_path / "runs" and "/" not in path.name
-    assert "google-direct_gemini-3.8-flash" in path.name
+    assert "google-direct_gemini-helium" in path.name

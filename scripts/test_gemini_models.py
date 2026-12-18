@@ -21,7 +21,7 @@ from test_model_fallback import make_exc  # noqa: E402  (импортирует 
 import bot  # noqa: E402
 import db  # noqa: E402
 
-ARGON_G, NEON_G, FLASH_G, LITE = (bot.MODELS[k]["id"] for k in ("argon_g", "neon_g", "flash_g", "lite"))
+ARGON_G, NEON_G, HELIUM, LITE = (bot.MODELS[k]["id"] for k in ("argon_g", "neon_g", "helium", "lite"))
 HAIKU = bot.MODELS["haiku"]["id"]
 # id убранных моделей — только строки старых данных (миграции, usage_log)
 CARBON, NEON, LUNA, HYDROGEN = "gemini-4-carbon", "gemini-4-neon", "gpt-6-luna", "gemini-4-hydrogen"
@@ -34,9 +34,9 @@ def run(coro):
 
 
 def test_registry_google_native_and_claude_haiku():
-    assert set(bot.MODELS) == {"haiku", "argon_g", "neon_g", "flash_g", "lite"}
+    assert set(bot.MODELS) == {"haiku", "argon_g", "neon_g", "helium", "lite"}
     assert bot.SERVICE_MODELS == {}                                       # служебная Hydrogen пула убрана
-    for key in ("argon_g", "neon_g", "flash_g", "lite"):
+    for key in ("argon_g", "neon_g", "helium", "lite"):
         m = bot.MODELS[key]
         assert m["native"] and m["lane"] == "google" and m["provider"] == "gemini" and m["id"].startswith("google-direct/")
         assert bot.dialog_params(m["id"]) == {} and bot.aux_params(m["id"]) == {}
@@ -52,9 +52,9 @@ def test_registry_google_native_and_claude_haiku():
     assert bot.FREE_MODEL_KEYS == ("haiku",) and HAIKU in bot._CHAT_MODEL_IDS      # Haiku — модель free и (с v3.1.0) на выбор в платном чате
     assert bot.DAILY_REVIEW_MODEL_ID == ARGON_G
     assert bot.FALLBACK_CHAINS[bot.DAILY_REVIEW_MODEL_ID][0] == NEON_G
-    assert bot.DEDUP_AUTO_MODEL_ID == FLASH_G and bot.FORGET_PICK_MODEL_ID == ARGON_G
+    assert bot.DEDUP_AUTO_MODEL_ID == HELIUM and bot.FORGET_PICK_MODEL_ID == ARGON_G
     assert bot.model_provider("claude-opus-5-5") == "anthropic" and bot.model_provider(LITE_OLD) == "gemini"
-    assert not {ARGON_G, NEON_G, FLASH_G, LITE} & bot.LEGACY_PRICES.keys()   # одна цена на строку
+    assert not {ARGON_G, NEON_G, HELIUM, LITE} & bot.LEGACY_PRICES.keys()   # одна цена на строку
 
 
 def test_removed_pool_models_keep_label_and_price():
@@ -86,7 +86,7 @@ def test_get_chat_model(monkeypatch):
     assert bot.get_chat_model(1) == NEON_G
     monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None: HAIKU)       # выбранная в платном чате Haiku — действует
     assert bot.get_chat_model(1) == HAIKU
-    for dead in ("claude-sonnet-5-5", FLASH, ARGON, CARBON, NEON, LUNA, HYDROGEN):   # не из реестра / убраны — дефолт платного (Argon у Google)
+    for dead in ("claude-sonnet-5-5", FLASH, "google-direct/gemini-3.8-flash", ARGON, CARBON, NEON, LUNA, HYDROGEN):   # не из реестра / убраны — дефолт платного (Argon у Google)
         monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None, dead=dead: dead)
         assert bot.get_chat_model(1) == ARGON_G, dead
     monkeypatch.setattr(bot.db, "get_chat_model_db", lambda c, d=None: d)
@@ -177,15 +177,17 @@ def test_pool_gone_commands_stubs_and_neon_switches(monkeypatch):
     run(bot.cmd_argon_g(upd, None))
     run(bot.cmd_flash_g(upd, None))
     run(bot.cmd_neon_g(upd, None))
-    assert seen == [("neon_g", True), ("argon_g", True), ("flash_g", True), ("lite", False), ("argon_g", False),
-                    ("flash_g", False), ("neon_g", False)]
+    run(bot.cmd_helium(upd, None))
+    assert seen == [("neon_g", True), ("argon_g", True), ("helium", True), ("lite", False), ("argon_g", False),
+                    ("helium", True), ("neon_g", False), ("helium", False)]   # /flash и /flash_g выбирают Helium с пояснением, /helium — без
     assert not hasattr(bot, "cmd_carbon") and not hasattr(bot, "cmd_luna")
     src = Path(bot.__file__).read_text(encoding="utf-8")
     assert 'CommandHandler(["carbon", "luna"], cmd_pool_model_gone)' in src
     assert 'CommandHandler(["gptimage", "gpt25f", "gpt25s"], cmd_pool_image_gone)' in src
 
 
-@pytest.mark.parametrize("cmd,key,mid", [("cmd_flash", "flash_g", "google-direct/gemini-3.8-flash"),
+@pytest.mark.parametrize("cmd,key,mid", [("cmd_flash", "helium", "google-direct/gemini-helium"),
+                                         ("cmd_flash_g", "helium", "google-direct/gemini-helium"),
                                          ("cmd_argon", "argon_g", "google-direct/gemini-4-argon"),
                                          ("cmd_neon", "neon_g", "google-direct/gemini-4-neon")])
 def test_gone_pool_commands_select_google_model_with_note(monkeypatch, cmd, key, mid):
@@ -198,13 +200,16 @@ def test_gone_pool_commands_select_google_model_with_note(monkeypatch, cmd, key,
     upd, m = make_update()
     run(getattr(bot, cmd)(upd, SimpleNamespace(args=[], bot=None)))
     assert writes == [mid]
-    assert "Пул закрылся" in m.sent[-1] and "Google напрямую" in m.sent[-1]
+    if key == "helium":    # Flash заменён Helium (2026-12-18)
+        assert "Flash убран" in m.sent[-1] and "Helium" in m.sent[-1]
+    else:
+        assert "Пул закрылся" in m.sent[-1] and "Google напрямую" in m.sent[-1]
     assert bot.MODELS[key]["id"] == mid
 
 
 def test_removed_models_are_not_selectable_in_chat():
     choices = dict(bot.SETTINGS["model"].choices(0))
-    assert set(choices) == {"haiku", "argon_g", "neon_g", "flash_g", "lite"}
+    assert set(choices) == {"haiku", "argon_g", "neon_g", "helium", "lite"}
     assert bot.SETTINGS["model"].validate("haiku") is None and bot.SETTINGS["model"].validate("sonnet") is not None
     for dead in ("carbon", "neon", "luna", "hydrogen"):
         assert bot.SETTINGS["model"].validate(dead) is not None
@@ -234,7 +239,7 @@ def test_models_listing_google_only(monkeypatch):
     upd, m = make_update()
     run(bot.cmd_models(upd, SimpleNamespace(args=[], bot=None)))
     text = m.sent[0]
-    assert text.index("Gemini напрямую у Google") < text.index("/argon_g") < text.index("/neon_g") < text.index("/flash_g") < text.index("/lite")
+    assert text.index("Gemini напрямую у Google") < text.index("/argon_g") < text.index("/neon_g") < text.index("/helium") < text.index("/lite")
     assert "▸ /haiku" in text and "Haiku 5.5" in text.splitlines()[0] and "▸ /lite" not in text and "$0.275/$1.65" in text and "$0.11/$0.55" in text
     assert text.index("Claude напрямую") < text.index("/haiku") < text.index("Gemini напрямую у Google")
     for gone in ("/carbon", "/luna", "/gptimage", "hydrogen", "gpt (", "через пул"):
@@ -244,8 +249,9 @@ def test_models_listing_google_only(monkeypatch):
 
 def test_help_texts_have_no_dead_models():
     for text in (bot.USER_HELP, bot.ADMIN_HELP):
-        assert "/argon_g" in text and "/flash_g" in text and "/lite" in text and "/neon_g" in text
-    assert "haiku → lite → flash_g" in bot.ADMIN_HELP and "argon_g → neon_g → haiku" in bot.ADMIN_HELP
+        assert "/argon_g" in text and "/helium" in text and "/lite" in text and "/neon_g" in text
+        assert "Gemini 3.8 Flash напрямую" not in text
+    assert "haiku → lite → helium" in bot.ADMIN_HELP and "argon_g → neon_g → haiku" in bot.ADMIN_HELP
     for text in (bot.USER_HELP, bot.ADMIN_HELP):
         assert "GPT-6 Luna (единственная" not in text and "Gemini 4 Carbon —" not in text
         assert "/gptimage" not in text.replace("/gptimage /gpt25f /gpt25s", "")     # убранные команды — только в строке про «больше нет»
@@ -480,7 +486,7 @@ def test_transcribe_skips_thoughts_end_to_end(monkeypatch):
 
 def test_dedup_uses_google_native_only():
     import dedup_memory as dm
-    assert "luna" not in dm.MODEL_ALIASES and "hydrogen" not in dm.MODEL_ALIASES and set(dm.MODEL_ALIASES) == {"flash_g", "argon_g", "neon_g", "lite"}
+    assert "luna" not in dm.MODEL_ALIASES and "hydrogen" not in dm.MODEL_ALIASES and set(dm.MODEL_ALIASES) == {"helium", "argon_g", "neon_g", "lite"}
 
 
 def test_default_photo_question_follows_user_language(monkeypatch):
@@ -494,3 +500,24 @@ def test_default_photo_question_follows_user_language(monkeypatch):
     assert bot._default_photo_question(1, False) == bot.PHOTO_DEFAULT_QUESTION          # русский — как раньше
     monkeypatch.setattr(bot.db, "get_conversation", lambda u, n: [])
     assert bot._default_photo_question(1, False) == bot.PHOTO_DEFAULT_QUESTION
+
+
+def test_migration_flash_to_helium():
+    """flash_to_helium (2026-12-18): чаты на Flash у Google переезжают на Helium; точное сравнение, чужое не трогает, идемпотентна."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at INTEGER);
+        CREATE TABLE chat_models (chat_id INTEGER PRIMARY KEY, model TEXT NOT NULL);
+    """)
+    conn.executemany("INSERT INTO chat_models VALUES (?, ?)", [
+        (1, "google-direct/gemini-3.8-flash"), (2, "google-direct/gemini-3.8-flash-x"), (3, "google-direct/gemini-4-argon"),
+        (4, "google-direct/gemini-3.1-flash-lite"), (5, "claude-haiku-5-5"), (6, "gemini-3.8-flash")])
+    conn.commit()
+    conn.isolation_level = None
+    db._run_once(conn, "flash_to_helium", db._mig_flash_to_helium)
+    got = dict(conn.execute("SELECT chat_id, model FROM chat_models").fetchall())
+    assert got == {1: "google-direct/gemini-helium", 2: "google-direct/gemini-3.8-flash-x", 3: "google-direct/gemini-4-argon",
+                   4: "google-direct/gemini-3.1-flash-lite", 5: "claude-haiku-5-5", 6: "gemini-3.8-flash"}
+    conn.execute("INSERT INTO chat_models VALUES (7, 'google-direct/gemini-3.8-flash')")
+    db._run_once(conn, "flash_to_helium", db._mig_flash_to_helium)               # второй раз не запускается
+    assert conn.execute("SELECT model FROM chat_models WHERE chat_id = 7").fetchone()[0] == "google-direct/gemini-3.8-flash"

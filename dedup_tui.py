@@ -72,7 +72,7 @@ class Row:
 
 
 class App:
-    def __init__(self, scr, model_alias="flash_g"):
+    def __init__(self, scr, model_alias="helium"):
         self.scr = scr
         self.model = dm.MODEL_ALIASES.get(model_alias, model_alias)
         self.screen = "main"
@@ -1136,7 +1136,7 @@ class App:
                  f"(×1.25); у Haiku — ступень >100k токенов; потолок ответа {dm.MAX_OUT_TOKENS}, 'по частям' — группы, "
                  "которые не влезают в один ответ: идут по частям (куски + слияние, вызовов больше — оценка грубая). "
                  "Время — только из калибровки. Gemini: оценка ПРИБЛИЗИТЕЛЬНАЯ — рассуждения идут в вывод "
-                 f"(+{dm.THINKING_EST['google-direct/gemini-3.8-flash']} токенов на вызов, замер единичный)."]
+                 f"(+{dm.THINKING_EST['google-direct/gemini-helium']} токенов на вызов, замер единичный)."]
         for i, ln in enumerate(textwrap.wrap(notes[0], w - 2)):
             self.put(9 + i, 1, ln)
         self.fbar(h, w, [("Enter", "Сделать текущей"), ("x", "Сбросить калибровку"), ("Esc", "Назад")])
@@ -1740,7 +1740,7 @@ def _main(scr, model_alias):
         raise
 
 
-def run(model_alias="flash_g") -> int:
+def run(model_alias="helium") -> int:
     """Точка входа из dedup_memory.py. 2 — не TTY."""
     import sys
     if not (sys.stdin.isatty() and sys.stdout.isatty()):

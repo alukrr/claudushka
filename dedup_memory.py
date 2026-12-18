@@ -30,8 +30,8 @@ data/dedup_runs/, калибровка оценок — data/dedup_calibration.j
                  формулировке (например "Поделился фото" / "Поделился фото в чате" /
                  "Отправил фото в чат" -> один факт). Один вызов модели на группу
                  (user_id, context, chat_id, tier) — СТОИТ ДЕНЕГ, задаётся --model
-                 (короткое имя flash_g / argon_g / neon_g / lite — Gemini напрямую у Google, GEMINI_API_KEY, только в контейнере;
-                 те же имена, что команды бота; дефолт flash_g, либо полная API-строка google-direct/…; выбор вручную. Пул закрыт
+                 (короткое имя helium / argon_g / neon_g / lite — Gemini напрямую у Google, GEMINI_API_KEY, только в контейнере;
+                 те же имена, что команды бота; дефолт helium, либо полная API-строка google-direct/…; выбор вручную. Пул закрыт
                  2026-12-11, собственного фолбэка у дедупа нет;
                  оценка цены приблизительна: рассуждения идут в вывод). Старые записи группы удаляются, вместо
                  них вставляется объединённый список с tier и (для medium)
@@ -70,13 +70,13 @@ data/dedup_runs/, калибровка оценок — data/dedup_calibration.j
 
   # --mode llm на голом хосте: нужны `pip install anthropic==1.7.0` и ключ в окружении
   set -a; source .env; set +a
-  ./dedup_memory.py --mode llm --model flash_g --user-id 592441
-  sudo -E ./dedup_memory.py --mode llm --model flash_g --user-id 592441 --apply
+  ./dedup_memory.py --mode llm --model helium --user-id 592441
+  sudo -E ./dedup_memory.py --mode llm --model helium --user-id 592441 --apply
 
   # --mode llm через контейнер — ПРОЩЕ: anthropic и ключ там уже есть, sudo не нужен
   # (процесс внутри контейнера и так root), /repo — это ~/claudushka, смонтирован туда
-  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model flash_g --user-id 592441
-  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model flash_g --user-id 592441 --apply
+  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model helium --user-id 592441
+  docker exec claudushka python3 /repo/dedup_memory.py --mode llm --model helium --user-id 592441 --apply
 
   # --mode delete — убрать конкретный неверный факт (dry-run покажет совпадения и id)
   ./dedup_memory.py --mode delete --user-id 592441 --fact "Учит сербский язык"
@@ -106,7 +106,7 @@ DB_PATH = Path(__file__).resolve().parent / "data" / "claudushka.db"
 # молчаливая смена модели посреди прогона дала бы смесь результатов двух моделей — поэтому собственного фолбэка у дедупа нет
 # (в процессе бота фолбэк делает sync_create, `state["no_fallback"]`).
 MODEL_ALIASES = {
-    "flash_g": "google-direct/gemini-3.8-flash",   # дефолт (автодедуп бота — тоже он, DEDUP_AUTO_MODEL_ID)
+    "helium": "google-direct/gemini-helium",       # дефолт (автодедуп бота — тоже он, DEDUP_AUTO_MODEL_ID); у вызова уровень рассуждений low (bot.MODELS["helium"]["thinking_level"])
     "argon_g": "google-direct/gemini-4-argon",
     "neon_g": "google-direct/gemini-4-neon",
     "lite": "google-direct/gemini-3.1-flash-lite",
@@ -119,7 +119,8 @@ NATIVE_FALLBACK: dict = {}             # собственного фолбэка
 # Кортеж: (in, out, cache_read_mult, cache_write_5m_mult, cache_write_1h_mult). БЕЗ ступеней price_steps: оценка дедупа приблизительна
 # (Argon у Google дорожает вдвое с 2026-12-01, Flash — с 2027-01-01 — здесь не учтено).
 PRICING = {
-    "google-direct/gemini-3.8-flash": (0.75, 3.75, 0.1, 1.0, 1.0),
+    "google-direct/gemini-helium": (1.5, 7.5, 0.05, 1.0, 1.0),
+    "google-direct/gemini-3.8-flash": (0.75, 3.75, 0.1, 1.0, 1.0),   # только для старых журналов прогонов (dedup_runs): модели в MODEL_ALIASES больше нет
     "google-direct/gemini-4-argon": (2.0, 10.0, 0.05, 1.0, 1.0),
     "google-direct/gemini-4-neon": (3.0, 15.0, 0.05, 1.0, 1.0),
     "google-direct/gemini-3.1-flash-lite": (0.25, 1.5, 0.1, 1.0, 1.0),
@@ -1090,7 +1091,7 @@ def fmt_dur(sec: float) -> str:
 
 
 def dedup_llm(conn, user_id=None, chat_id=None, tier=None, apply=False,
-              model="google-direct/gemini-3.8-flash", limit_groups=None, verbose=False, force_retry=False):
+              model="google-direct/gemini-helium", limit_groups=None, verbose=False, force_retry=False):
     """CLI-обёртка над run_llm: печатает прогресс, при apply пишет каждую группу сразу."""
     try:
         client = make_client()
@@ -1213,8 +1214,8 @@ def main():
     p.add_argument("--chat-id", type=int, default=None)
     p.add_argument("--tier", choices=["long", "medium"], default=None)
     p.add_argument("--limit-groups", type=int, default=None, help="только для --mode llm")
-    p.add_argument("--model", default="flash_g",
-                    help="только для --mode llm — короткое имя (flash_g/argon_g/neon_g/lite — Gemini напрямую у Google, как команды бота) "
+    p.add_argument("--model", default="helium",
+                    help="только для --mode llm — короткое имя (helium/argon_g/neon_g/lite — Gemini напрямую у Google, как команды бота) "
                          "или полная API-строка google-direct/…")
     p.add_argument("--fact", default=None,
                     help="только для --mode delete — текст факта на удаление (точное "
