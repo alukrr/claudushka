@@ -83,8 +83,8 @@
 | `/models` | Какие модели доступны, цены, режим; ▸ = текущая |
 | `/dev` | Режим разработчика (личка, платный режим): включить и статус; `/dev off` — выключить, `/dev reset` — очистить тред режима |
 | `/ws` | Файлы режима разработчика: список; `/ws get <имя>`, `/ws rm <имя>`, `/ws clear yes` |
-| `/argon_g` `/neon_g` `/flash_g` `/lite` | Gemini 4 Argon (дефолт платного режима), 4 Neon, 3.8 Flash и 3.1 Flash-Lite напрямую у Google (платный режим; цены с наценкой +10% — в `/models`). `/haiku` — Claude Haiku 5.5 (Claude API; в бесплатном режиме — единственная модель, в платном — на выбор) |
-| `/argon` `/neon` `/flash` | То же, что `/argon_g` `/neon_g` `/flash_g` (поставщик, через которого они шли раньше, закрылся) |
+| `/argon_g` `/neon_g` `/helium` `/lite` | Gemini 4 Argon (дефолт платного режима), 4 Neon, Helium и 3.1 Flash-Lite напрямую у Google (платный режим; цены с наценкой +10% — в `/models`). `/haiku` — Claude Haiku 5.5 (Claude API; в бесплатном режиме — единственная модель, в платном — на выбор) |
+| `/argon` `/neon` | То же, что `/argon_g` `/neon_g` (поставщик, через которого они шли раньше, закрылся). `/flash` и `/flash_g` выбирают Helium (Flash 3.8 убран, 2026-12-18) |
 | `/luna` `/carbon` | Этих моделей больше нет — отвечают подсказкой выбрать другую |
 | `/imagemodels` | Какой провайдер картинок сейчас у чата |
 | `/banana3` | Рисовать через Nano Banana 3 (платный режим, ~$0.037 за 1K; по умолчанию) |
@@ -140,12 +140,12 @@
 | `/models [chat_id]` | Список моделей и текущая модель чата |
 | `/argon_g [chat_id]`, `/argon` | Gemini 4 Argon напрямую у Google — прайс Google +10%: $2.2/$11 (с 01.12.2026 — $4.4/$22); дефолт платного режима и модель дневного обзора |
 | `/neon_g [chat_id]`, `/neon` | Gemini 4 Neon напрямую у Google — прайс Google +10%: $3.3/$16.5 |
-| `/flash_g [chat_id]`, `/flash` | Gemini 3.8 Flash напрямую у Google — $0.825/$4.125 (с 01.01.2027 — $1.65/$8.25) |
+| `/helium [chat_id]`, `/flash`, `/flash_g` | Gemini Helium напрямую у Google (рассуждения low) — $1.65/$8.25 (цены с наценкой +10%); заменил Flash 3.8 |
 | `/lite [chat_id]` | Gemini 3.1 Flash-Lite напрямую у Google — $0.275/$1.65 (цены с наценкой +10%) |
 
 Поставщик, через которого раньше шли Gemini 4 Carbon/Neon, GPT-6 Luna и GPT Image, закрылся (2026-12-11): `/luna` и `/carbon` отвечают подсказкой, `/neon` выбирает `/neon_g`. С 2026-10-28
-`/haiku` `/sonnet` `/opus` `/fable` тоже заглушки. Claude Haiku 5.5 (`/haiku`) — модель бесплатного режима и всех служебных вызовов, в платном чате её можно выбрать. Если модель упала, ответ даёт другая, до двух переходов: Haiku → Lite → Flash; Argon → Neon → Haiku; Neon → Argon → Haiku;
-Flash → Lite → Haiku; Lite → Haiku (кошельки раздельные: Claude Console и Google AI Studio); отказ Haiku (`refusal`) — один переход на Google; в `/cost` такие строки с меткой `*_fallback` (отказ — `*_refused`). Голосовые расшифровывает Gemini 3.1 Flash-Lite напрямую у Google (метка `voice`); если Google не отвечает — расшифровки нет.
+`/haiku` `/sonnet` `/opus` `/fable` тоже заглушки. Claude Haiku 5.5 (`/haiku`) — модель бесплатного режима и всех служебных вызовов, в платном чате её можно выбрать. Если модель упала, ответ даёт другая, до двух переходов: Haiku → Lite → Helium; Argon → Neon → Haiku; Neon → Argon → Haiku;
+Helium → Lite → Haiku; Lite → Haiku (кошельки раздельные: Claude Console и Google AI Studio); отказ Haiku (`refusal`) — один переход на Google; в `/cost` такие строки с меткой `*_fallback` (отказ — `*_refused`). Голосовые расшифровывает Gemini 3.1 Flash-Lite напрямую у Google (метка `voice`); если Google не отвечает — расшифровки нет.
 
 **Провайдер картинок per-chat:**
 
@@ -186,7 +186,7 @@ Flash → Lite → Haiku; Lite → Haiku (кошельки раздельные:
 
 - Python 3.12
 - python-telegram-bot 22.8
-- Claude Haiku 5.5 напрямую в Claude API (`CLAUDE_API_KEY`) — бесплатный режим и все служебные вызовы; модели платного чата — Gemini 4 Argon / 4 Neon / 3.8 Flash / 3.1 Flash-Lite напрямую у Google (`generateContent`, `GEMINI_API_KEY`); фолбэк — цепочка до двух переходов между Google и Claude (`/models`). К стоимости добавляется наценка +10%. Пул-перепродавец закрылся 2026-12-11 — `ANTHROPIC_API_KEY` боту больше не нужен
+- Claude Haiku 5.5 напрямую в Claude API (`CLAUDE_API_KEY`) — бесплатный режим и все служебные вызовы; модели платного чата — Gemini 4 Argon / 4 Neon / Helium / 3.1 Flash-Lite напрямую у Google (`generateContent`, `GEMINI_API_KEY`); фолбэк — цепочка до двух переходов между Google и Claude (`/models`). К стоимости добавляется наценка +10%. Пул-перепродавец закрылся 2026-12-11 — `ANTHROPIC_API_KEY` боту больше не нужен
 - Tavily API (веб-поиск в бесплатном режиме и `/search`); веб-поиск Claude Haiku 5.5 через Claude API (`CLAUDE_API_KEY`) — в платном режиме по умолчанию, запасной — Tavily; выбор — `/searchmode auto|haiku|tavily`
 - Генерация изображений (только платный режим): Gemini «Nano Banana 3» (дефолт) / «2.1» / «Pro» (прямой Google API) , GPT Image 2.6 Sunburst / Flare (прямой OpenAI API, `OPENAI_API_KEY`) и FLUX.2 [dev] / Qwen-Image (fal.ai, `FAL_KEY`)
 - SQLite (пользователи, история, память, модели чатов, провайдер картинок, учёт расхода и балансы) через `db.py`

@@ -27,7 +27,7 @@ import bot  # noqa: E402
 Path.mkdir = _orig_mkdir
 
 # Часть 2 ТЗ pool-gone: цепочки межпровайдерные — Google (нативная полоса) ↔ Claude Haiku 5.5 (Claude API).
-ARGON_G, FLASH_G = (bot.MODELS[k]["id"] for k in ("argon_g", "flash_g"))
+ARGON_G, HELIUM = (bot.MODELS[k]["id"] for k in ("argon_g", "helium"))
 HAIKU = bot.MODELS["haiku"]["id"]
 NEON_G = bot.MODELS["neon_g"]["id"]
 LITE = bot.MODELS["lite"]["id"]
@@ -61,7 +61,7 @@ def ok_response(model: str):
 
 # ---------------------------------------------------------------- fallback_chain (чистая)
 TABLE = {
-    ARGON_G: [NEON_G, HAIKU], NEON_G: [ARGON_G, HAIKU], FLASH_G: [LITE, HAIKU], LITE: [HAIKU], HAIKU: [LITE, FLASH_G],
+    ARGON_G: [NEON_G, HAIKU], NEON_G: [ARGON_G, HAIKU], HELIUM: [LITE, HAIKU], LITE: [HAIKU], HAIKU: [LITE, HELIUM],
 }
 
 
@@ -99,7 +99,7 @@ def test_chains_are_two_lanes_google_and_claude():
         assert model not in chain and len(set(chain)) == len(chain)
     # Haiku — запас в цепочке каждой модели Google (межпровайдерный фолбэк), Google — запас Haiku
     assert all(HAIKU in chain for m, chain in bot.FALLBACK_CHAINS.items() if m != HAIKU)
-    assert set(bot.FALLBACK_CHAINS[HAIKU]) <= {LITE, FLASH_G}
+    assert set(bot.FALLBACK_CHAINS[HAIKU]) <= {LITE, HELIUM}
 
 
 def test_chain_skips_links_without_their_lane_key(monkeypatch):
@@ -107,7 +107,7 @@ def test_chain_skips_links_without_their_lane_key(monkeypatch):
     assert bot.fallback_chain(HAIKU) == [] and bot.fallback_chain(ARGON_G) == [HAIKU] and bot.fallback_chain(LITE) == [HAIKU]
     monkeypatch.setattr(bot, "GEMINI_API_KEY", "k")
     monkeypatch.setattr(bot, "CLAUDE_API_KEY", "")
-    assert bot.fallback_chain(ARGON_G) == [NEON_G] and bot.fallback_chain(LITE) == [] and bot.fallback_chain(HAIKU) == [LITE, FLASH_G]
+    assert bot.fallback_chain(ARGON_G) == [NEON_G] and bot.fallback_chain(LITE) == [] and bot.fallback_chain(HAIKU) == [LITE, HELIUM]
     monkeypatch.setattr(bot, "GEMINI_API_KEY", "")
     assert all(bot.fallback_chain(m) == [] for m in bot.FALLBACK_CHAINS)
 
@@ -243,7 +243,7 @@ SCENARIOS = {
     "haiku 401 key → lite": (HAIKU, {HAIKU: [claude_exc(401, "invalid x-api-key")]}),
     "haiku 400 request: no fallback": (HAIKU, {HAIKU: [claude_exc(400, "bad param")]}),
     "haiku and lite down → flash": (HAIKU, {HAIKU: [claude_exc(500)], LITE: [goog_exc(503)]}),
-    "flash chain": (FLASH_G, {FLASH_G: [goog_exc(429, "x")], LITE: [goog_exc(503)]}),
+    "flash chain": (HELIUM, {HELIUM: [goog_exc(429, "x")], LITE: [goog_exc(503)]}),
     "lite chain": (LITE, {LITE: [goog_exc(500)]}),
     "lite and haiku down": (LITE, {LITE: [goog_exc(500)], HAIKU: [claude_exc(503)]}),
 }
@@ -263,8 +263,8 @@ EXPECT = {
     "haiku credit balance → lite": (("ok", LITE), [HAIKU, LITE]),
     "haiku 401 key → lite": (("ok", LITE), [HAIKU, LITE]),
     "haiku 400 request: no fallback": (("err", 400), [HAIKU]),
-    "haiku and lite down → flash": (("ok", FLASH_G), [HAIKU, LITE, FLASH_G]),
-    "flash chain": (("ok", HAIKU), [FLASH_G, LITE, HAIKU]),
+    "haiku and lite down → flash": (("ok", HELIUM), [HAIKU, LITE, HELIUM]),
+    "flash chain": (("ok", HAIKU), [HELIUM, LITE, HAIKU]),
     "lite chain": (("ok", HAIKU), [LITE, HAIKU]),
     "lite and haiku down": (("err", 503), [LITE, HAIKU]),
 }
@@ -465,10 +465,10 @@ def test_kwargs_for_every_link_derive_from_primary(monkeypatch):
 
     monkeypatch.setattr(bot, "_messages_create", create)
     r = bot.sync_create(label="t", model=HAIKU, max_tokens=bot.out_tokens(HAIKU, 30), system="s", messages=[], **bot.aux_params(HAIKU))
-    assert r.model == FLASH_G
+    assert r.model == HELIUM
     assert seen[HAIKU]["max_tokens"] == 30 + 4000 and seen[HAIKU]["thinking"] == {"type": "disabled"} and seen[HAIKU]["output_config"] == {"effort": "low"}
-    assert seen[LITE]["max_tokens"] == 30 + 1000 and seen[FLASH_G]["max_tokens"] == 30 + 4000
-    assert not ({"thinking", "output_config"} & (seen[LITE].keys() | seen[FLASH_G].keys()))
+    assert seen[LITE]["max_tokens"] == 30 + 1000 and seen[HELIUM]["max_tokens"] == 30 + 4000
+    assert not ({"thinking", "output_config"} & (seen[LITE].keys() | seen[HELIUM].keys()))
     # Google → Claude: у основной модели Google параметров нет, на звене Claude ставятся диалоговые
     seen.clear()
 

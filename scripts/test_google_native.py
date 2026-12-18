@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import api_errors  # noqa: E402
 import bot  # noqa: E402
 
-ARGON_G, FLASH_G, LITE = "google-direct/gemini-4-argon", "google-direct/gemini-3.8-flash", "google-direct/gemini-3.1-flash-lite"
+ARGON_G, HELIUM, LITE = "google-direct/gemini-4-argon", "google-direct/gemini-helium", "google-direct/gemini-3.1-flash-lite"
 HI = [{"role": "user", "content": "hi"}]
 
 
@@ -62,20 +62,20 @@ def net(monkeypatch):
 
 
 def test_registry_and_prices():
-    assert [bot.MODELS[k]["id"] for k in ("argon_g", "flash_g", "lite")] == [ARGON_G, FLASH_G, LITE]
-    assert all(bot.is_native_model(m) for m in (ARGON_G, FLASH_G, LITE))
+    assert [bot.MODELS[k]["id"] for k in ("argon_g", "helium", "lite")] == [ARGON_G, HELIUM, LITE]
+    assert all(bot.is_native_model(m) for m in (ARGON_G, HELIUM, LITE))
     assert not bot.is_native_model("gemini-4-argon") and not bot.is_native_model("gpt-6-luna") and not bot.is_native_model(None)
     a = bot.MODELS["argon_g"]
     assert (a["in"], a["out"]) == pytest.approx((2.0, 10.0))                      # ЛИСТ Google; наценка +10% — PRICE_MARKUP при записи (Часть 2)
-    assert (bot.MODELS["flash_g"]["in"], bot.MODELS["flash_g"]["out"]) == pytest.approx((0.75, 3.75))
+    assert (bot.MODELS["helium"]["in"], bot.MODELS["helium"]["out"]) == pytest.approx((1.5, 7.5))   # Helium (2026-12-18, вместо Flash): $1.5/$7.5
     assert (bot.MODELS["lite"]["in"], bot.MODELS["lite"]["out"]) == pytest.approx((0.25, 1.5))
     assert bot.PRICE_MARKUP == pytest.approx(1.10) and not hasattr(bot, "_gprice") and not hasattr(bot, "GOOGLE_NATIVE_MARKUP")
     d0 = datetime(2026, 11, 30, tzinfo=bot.BERLIN_TZ)                      # до ступени Argon (с 2026-12-01 — $4/$20)
     assert bot.display_price(a, d0) == pytest.approx((2.2, 11.0)) and bot.display_price(bot.MODELS["lite"]) == pytest.approx((0.275, 1.65))
     assert bot.model_provider(ARGON_G) == "gemini"
     assert bot.FREE_MODEL_KEYS == ("haiku",) and bot.DEFAULT_MODEL_ID == bot.MODELS["haiku"]["id"]   # free и служебные вызовы — Haiku (Часть 2)
-    assert not any(k in bot.FREE_MODEL_KEYS for k in ("argon_g", "flash_g", "lite"))
-    assert set(bot.MODELS) == {"haiku", "argon_g", "neon_g", "flash_g", "lite"}   # модели пула из реестра убраны
+    assert not any(k in bot.FREE_MODEL_KEYS for k in ("argon_g", "helium", "lite"))
+    assert set(bot.MODELS) == {"haiku", "argon_g", "neon_g", "helium", "lite"}   # модели пула из реестра убраны
 
 
 def test_neon_g_native_and_price():
@@ -87,12 +87,12 @@ def test_neon_g_native_and_price():
 
 
 def test_price_steps_by_date():
-    a, f = bot.MODELS["argon_g"], bot.MODELS["flash_g"]
+    a, h = bot.MODELS["argon_g"], bot.MODELS["helium"]
     tz = bot.BERLIN_TZ
     assert bot.effective_price(a, datetime(2026, 11, 30, 23, 59, tzinfo=tz)) == pytest.approx((2.0, 10.0))
     assert bot.effective_price(a, datetime(2026, 12, 1, 0, 0, tzinfo=tz)) == pytest.approx((4.0, 20.0))
-    assert bot.effective_price(f, datetime(2026, 12, 31, tzinfo=tz)) == pytest.approx((0.75, 3.75))
-    assert bot.effective_price(f, datetime(2027, 1, 1, tzinfo=tz)) == pytest.approx((1.5, 7.5))
+    assert "price_steps" not in h and bot.effective_price(h, datetime(2026, 12, 31, tzinfo=tz)) == bot.effective_price(h, datetime(2027, 1, 1, tzinfo=tz)) == pytest.approx((1.5, 7.5))
+    assert bot.display_price(h) == pytest.approx((1.65, 8.25))                                         # лист × 1.10
     assert bot.display_price(a, datetime(2026, 12, 2, tzinfo=tz)) == pytest.approx((4.4, 22.0))       # пользователь видит лист × 1.10
     assert bot.effective_price(bot.price_meta("gemini-4-carbon")) == (4.0, 20.0)  # у убранных моделей пула ступеней нет (LEGACY_PRICES)
 
@@ -101,7 +101,7 @@ def test_fallback_chains_google_and_claude():
     # Часть 2: звено Claude — запас каждой модели Google
     HAIKU = bot.MODELS["haiku"]["id"]
     assert bot.FALLBACK_CHAINS[ARGON_G] == ("google-direct/gemini-4-neon", HAIKU)
-    assert bot.FALLBACK_CHAINS[FLASH_G] == (LITE, HAIKU)
+    assert bot.FALLBACK_CHAINS[HELIUM] == (LITE, HAIKU)
     assert bot.FALLBACK_CHAINS[LITE] == (HAIKU,)
     assert all(bot.model_lane(m) in ("google", "anthropic") for chain in bot.FALLBACK_CHAINS.values() for m in chain)
 
@@ -180,7 +180,7 @@ def test_http_errors_are_sdk_errors(net, status, cls, fallback):
     _, answers = net
     answers.append(err(status))
     with pytest.raises(cls) as e:
-        bot.google_native_create(model=FLASH_G, messages=HI)
+        bot.google_native_create(model=HELIUM, messages=HI)
     assert e.value.status_code == status and api_errors.should_fallback(e.value) is fallback
 
 
@@ -249,12 +249,39 @@ def test_call_claude_native_then_next_google_link(net, monkeypatch):
 def test_legacy_pool_prices_keep_google_steps():
     """Убранные пулом Flash и Argon (LEGACY_PRICES — цены старых строк usage_log): ступени у них те же, что у нативных (обе записи — лист Google, наценка +10% отдельно)."""
     tz = bot.BERLIN_TZ
-    a, f = bot.price_meta("gemini-4-argon"), bot.price_meta("gemini-3.8-flash")
+    a = bot.price_meta("gemini-4-argon")
+    flash_ids = ("gemini-3.8-flash", "google-direct/gemini-3.8-flash")   # голый id пула и id нативной полосы (убрана из выбора 2026-12-18)
+    assert "google-direct/gemini-3.8-flash" not in bot._MODELS_BY_ID and not bot.is_native_model("google-direct/gemini-3.8-flash")
     assert bot.effective_price(a, datetime(2026, 11, 30, 23, 59, tzinfo=tz)) == pytest.approx((2.0, 10.0))
     assert bot.effective_price(a, datetime(2026, 12, 1, tzinfo=tz)) == pytest.approx((4.0, 20.0))
-    assert bot.effective_price(f, datetime(2026, 12, 31, tzinfo=tz)) == pytest.approx((0.75, 3.75))
-    assert bot.effective_price(f, datetime(2027, 1, 1, tzinfo=tz)) == pytest.approx((1.5, 7.5))
-    for old, k in (("gemini-4-argon", "argon_g"), ("gemini-3.8-flash", "flash_g")):  # ступень пула = ступень нативной без наценки
-        (d1, i1, o1), = bot.price_meta(old)["price_steps"]
-        (d2, i2, o2), = bot.MODELS[k]["price_steps"]
-        assert d1 == d2 and i2 == pytest.approx(i1) and o2 == pytest.approx(o1)
+    for fid in flash_ids:    # старые строки usage_log на Flash — цена и подпись остаются, со ступенью 2027-01-01
+        f = bot.price_meta(fid)
+        assert f["label"].startswith("Gemini 3.8 Flash")
+        assert bot.effective_price(f, datetime(2026, 12, 31, tzinfo=tz)) == pytest.approx((0.75, 3.75))
+        assert bot.effective_price(f, datetime(2027, 1, 1, tzinfo=tz)) == pytest.approx((1.5, 7.5))
+    (d1, i1, o1), = bot.price_meta("gemini-4-argon")["price_steps"]                 # ступень пула = ступень нативной без наценки
+    (d2, i2, o2), = bot.MODELS["argon_g"]["price_steps"]
+    assert d1 == d2 and i2 == pytest.approx(i1) and o2 == pytest.approx(o1)
+
+
+def test_payload_thinking_level_only_for_models_that_have_it():
+    """Helium (2026-12-18): generationConfig.thinkingConfig.thinkingLevel из поля модели `thinking_level`; у остальных моделей — как раньше
+    (без thinkingConfig). Уровень берётся по kwargs["model"], то есть у звена фолбэка — свой."""
+    msgs = [{"role": "user", "content": "Привет"}]
+    assert bot.MODELS["helium"]["thinking_level"] == "low"
+    p = bot.google_native_payload({"model": HELIUM, "max_tokens": 1000, "messages": msgs})
+    assert p["generationConfig"] == {"maxOutputTokens": 1000, "thinkingConfig": {"thinkingLevel": "low"}}
+    for other in (ARGON_G, LITE, bot.MODELS["neon_g"]["id"], "google-direct/gemini-3.8-flash", None):
+        p = bot.google_native_payload({"model": other, "max_tokens": 1000, "messages": msgs})
+        assert "thinkingConfig" not in p["generationConfig"], other
+    # без max_tokens уровень всё равно шлём:
+    assert bot.google_native_payload({"model": HELIUM, "messages": msgs})["generationConfig"] == {"thinkingConfig": {"thinkingLevel": "low"}}
+
+
+def test_helium_request_carries_thinking_level_and_url(net):
+    """Живой путь google_native_create: URL — gemini-helium, в теле — thinkingLevel low (замер 2026-12-18: high в ~4 раза дороже без выигрыша)."""
+    calls, answers = net
+    answers.append(ok("Привет"))
+    r = bot.google_native_create(model=HELIUM, max_tokens=500, messages=[{"role": "user", "content": "x"}])
+    assert api_errors.response_text(r) == "Привет" and len(calls) == 1
+    assert calls[0][0].endswith("/models/gemini-helium:generateContent")

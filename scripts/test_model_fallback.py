@@ -72,7 +72,7 @@ def test_should_fallback_midstream_error():
 
 
 # Часть 2 ТЗ pool-gone: полосы — Google (нативная) и Claude API; модели чата и звенья цепочек — оттуда.
-FLASH_G, ARGON_G, NEON_G = (bot.MODELS[k]["id"] for k in ("flash_g", "argon_g", "neon_g"))
+HELIUM, ARGON_G, NEON_G = (bot.MODELS[k]["id"] for k in ("helium", "argon_g", "neon_g"))
 LITE = bot.MODELS["lite"]["id"]
 HAIKU = bot.MODELS["haiku"]["id"]
 SOL = "gpt-6.1-sol"     # «чужой» id: цены старых строк usage_log
@@ -94,7 +94,7 @@ def test_fallback_kwargs_strips_and_copies():
 def test_fallback_first_hop():
     """Первое звено: Haiku → Lite, Argon → Neon_g, Neon_g → Argon, Flash → Lite, Lite → Haiku (запас Claude — последним)."""
     first = lambda m: bot.fallback_chain(m)[0]  # noqa: E731
-    assert first(HAIKU) == LITE and first(ARGON_G) == NEON_G and first(NEON_G) == ARGON_G and first(FLASH_G) == LITE and first(LITE) == HAIKU
+    assert first(HAIKU) == LITE and first(ARGON_G) == NEON_G and first(NEON_G) == ARGON_G and first(HELIUM) == LITE and first(LITE) == HAIKU
     assert bot.fallback_chain(SOL) == [] and bot.fallback_chain("gemini-4-carbon") == [] and bot.fallback_chain("gpt-6-luna") == []
     assert bot.fallback_chain("gemini-3.1-flash-lite") == [] and bot.fallback_chain("claude-sonnet-5-5") == []
     for src, chain in bot.FALLBACK_CHAINS.items():              # у всех звеньев есть цена
@@ -111,11 +111,11 @@ def test_no_keys_chains_are_empty(monkeypatch):
 
 def test_lite_to_flash_headroom_is_4000():
     """Переход Lite → Flash (Google): запас на рассуждения заменяется запасом Flash (4000 вместо 1000)."""
-    assert bot._headroom(LITE) == 1000 and bot._headroom(FLASH_G) == 4000 and bot._headroom(HAIKU) == 4000
+    assert bot._headroom(LITE) == 1000 and bot._headroom(HELIUM) == 4000 and bot._headroom(HAIKU) == 4000
     kw = dict(model=LITE, max_tokens=bot.out_tokens(LITE, 100), system="s", messages=[])
     assert kw["max_tokens"] == 1100
-    assert bot.kwargs_for_model(kw, FLASH_G)["max_tokens"] == 100 + 4000
-    assert bot.kwargs_for_model(kw, FLASH_G)["model"] == FLASH_G
+    assert bot.kwargs_for_model(kw, HELIUM)["max_tokens"] == 100 + 4000
+    assert bot.kwargs_for_model(kw, HELIUM)["model"] == HELIUM
 
 
 @pytest.fixture(autouse=True)
@@ -204,7 +204,7 @@ def test_sync_create_next_link(monkeypatch, clean):
     assert api_errors.response_text(r) == "ok" and fake.calls[-1]["model"] == ARGON_G and clean == [ARGON_G]
 
 
-@pytest.mark.parametrize("model,target", [(HAIKU, LITE), (ARGON_G, NEON_G), (NEON_G, ARGON_G), (FLASH_G, LITE), (LITE, HAIKU)])
+@pytest.mark.parametrize("model,target", [(HAIKU, LITE), (ARGON_G, NEON_G), (NEON_G, ARGON_G), (HELIUM, LITE), (LITE, HAIKU)])
 def test_each_model_goes_to_its_pair(monkeypatch, model, target):
     fake = use_fake(monkeypatch, make_exc(500), fail={model})
     run(dialog(model))
@@ -225,12 +225,12 @@ def test_haiku_chain_ends_on_flash(monkeypatch):
     """Haiku и Lite лежат вместе: второе звено цепочки — Flash (Haiku → Lite → Flash)."""
     fake = use_fake(monkeypatch, make_exc(500), fail={HAIKU, LITE})
     r = run(dialog(HAIKU))
-    assert api_errors.response_text(r) == "ok" and fake.calls[-1]["model"] == FLASH_G
-    fake = use_fake(monkeypatch, make_exc(500), fail={HAIKU, LITE, FLASH_G})   # лежат все три — ошибка последнего звена
+    assert api_errors.response_text(r) == "ok" and fake.calls[-1]["model"] == HELIUM
+    fake = use_fake(monkeypatch, make_exc(500), fail={HAIKU, LITE, HELIUM})   # лежат все три — ошибка последнего звена
     bot._fallback_until.clear()
     with pytest.raises(anthropic.APIStatusError):
         run(dialog(HAIKU))
-    assert {c["model"] for c in fake.calls} == {HAIKU, LITE, FLASH_G}
+    assert {c["model"] for c in fake.calls} == {HAIKU, LITE, HELIUM}
 
 
 def test_sticky_window_then_return(monkeypatch):
@@ -249,7 +249,7 @@ def test_sticky_window_then_return(monkeypatch):
 def test_sticky_is_per_model(monkeypatch):
     use_fake(monkeypatch, make_exc(529), fail={ARGON_G})
     run(dialog(ARGON_G))
-    assert bot._fallback_plan(FLASH_G)[0] == FLASH_G
+    assert bot._fallback_plan(HELIUM)[0] == HELIUM
 
 
 @pytest.mark.parametrize("exc", [make_exc(400, "prompt is too long: 9"), make_exc(401, "invalid key")])

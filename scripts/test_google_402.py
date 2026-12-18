@@ -21,7 +21,7 @@ import bot  # noqa: E402
 Path.mkdir = _orig_mkdir
 
 # Часть 2: полосы — Google (нативная) и Claude API; кошельки раздельные (Google AI Studio / Claude Console).
-ARGON_G, NEON_G, FLASH_G = (bot.MODELS[k]["id"] for k in ("argon_g", "neon_g", "flash_g"))
+ARGON_G, NEON_G, HELIUM = (bot.MODELS[k]["id"] for k in ("argon_g", "neon_g", "helium"))
 LITE, HAIKU = bot.MODELS["lite"]["id"], bot.MODELS["haiku"]["id"]
 DEPLETED = "Your prepayment credits are depleted. Please go to https://ai.studio/projects to manage your project and billing."
 
@@ -110,7 +110,7 @@ def test_admin_alert_text_and_separate_cooldown(monkeypatch):
     assert "Claude Console" in sent[1] and "platform.claude.com" in sent[1] and "Google" not in sent[1] and "apitoken" not in sent[1]
 
 
-@pytest.mark.parametrize("start,links", [(ARGON_G, [ARGON_G, NEON_G, HAIKU]), (FLASH_G, [FLASH_G, LITE, HAIKU])])
+@pytest.mark.parametrize("start,links", [(ARGON_G, [ARGON_G, NEON_G, HAIKU]), (HELIUM, [HELIUM, LITE, HAIKU])])
 def test_walk_chain(monkeypatch, start, links):
     """Предоплата Google кончилась (402): цепочка идёт по звеньям до двух переходов и уходит в Claude — другой кошелёк."""
     monkeypatch.setattr(bot, "_fallback_until", {})
@@ -128,7 +128,7 @@ def test_haiku_balance_walks_to_google(monkeypatch):
     monkeypatch.setattr(bot, "_fire", lambda coro: coro.close())
     run = bot._FallbackRun(HAIKU)
     assert run.advance(claude_balance(), "dialog") and run.model == LITE
-    assert run.advance(google_402(), "dialog") and run.model == FLASH_G
+    assert run.advance(google_402(), "dialog") and run.model == HELIUM
     assert not run.advance(google_402(), "dialog")
 
 
@@ -137,6 +137,6 @@ def test_max_hops_one_stops_after_first_link(monkeypatch):
     monkeypatch.setattr(bot, "_fallback_until", {})
     monkeypatch.setattr(bot, "_last_fallback_alert", {})
     monkeypatch.setattr(bot, "_fire", lambda coro: coro.close())
-    run = bot._FallbackRun(FLASH_G, True, 1)
+    run = bot._FallbackRun(HELIUM, True, 1)
     assert run.advance(google_402(), "memory_dedup")
     assert run.model == LITE and not run.advance(google_402(), "memory_dedup")

@@ -72,7 +72,7 @@ def pool_400():
 
 
 def resp(facts, out_tok=50, stop="end_turn"):
-    return SimpleNamespace(model="google-direct/gemini-3.8-flash", stop_reason=stop,
+    return SimpleNamespace(model="google-direct/gemini-helium", stop_reason=stop,
                            content=[SimpleNamespace(type="text", text=json.dumps({"facts": facts}, ensure_ascii=False))],
                            usage=SimpleNamespace(input_tokens=100, output_tokens=out_tok, cache_creation_input_tokens=0,
                                                  cache_read_input_tokens=0, cache_creation=None))
@@ -273,7 +273,7 @@ def test_http_402_aborts_at_once_with_clear_reason(env):
 def test_model_called_via_sync_create_with_label_and_no_native(env):
     ins(U1, 20)
     go(env)
-    assert [c[0] for c in env.calls] == ["memory_dedup"] and env.calls[0][1] == bot.DEDUP_AUTO_MODEL_ID == "google-direct/gemini-3.8-flash"
+    assert [c[0] for c in env.calls] == ["memory_dedup"] and env.calls[0][1] == bot.DEDUP_AUTO_MODEL_ID == "google-direct/gemini-helium"
 
 
 def test_native_create_never_called_even_on_pool_error(env, monkeypatch):
@@ -281,7 +281,7 @@ def test_native_create_never_called_even_on_pool_error(env, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     env.raise_for = lambda facts: pool_400()
     go(env)                                       # _native_create в фикстуре роняет тест, если его вызвали
-    res = list(dm.run_llm([dm.Group(dm.GroupKey(1, "private", None, "long"), [1, 2], ["a", "b"], None)], "google-direct/gemini-3.8-flash",
+    res = list(dm.run_llm([dm.Group(dm.GroupKey(1, "private", None, "long"), [1, 2], ["a", "b"], None)], "google-direct/gemini-helium",
                           bot._DedupClientShim(), None, None, {"no_fallback": True}))
     assert res[0].status == "error" and "BadRequestError" in res[0].error
 
@@ -292,7 +292,7 @@ def test_no_fallback_switch_in_dedup_core(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: (_ for _ in ()).throw(pool_400())))
     with pytest.raises(anthropic.BadRequestError):
-        dm.create_with_fallback(client, "google-direct/gemini-3.8-flash", {"no_fallback": True}, max_tokens=1)
+        dm.create_with_fallback(client, "google-direct/gemini-helium", {"no_fallback": True}, max_tokens=1)
     assert called == []
 
 
@@ -498,7 +498,7 @@ def test_button_only_admin_private(env):
 
 def test_job_schedule_constants():
     assert bot.DEDUP_AUTO_WEEKDAY == 1 and (bot.DEDUP_AUTO_TIME.hour, bot.DEDUP_AUTO_TIME.minute) == (5, 7)
-    assert bot.DEDUP_AUTO_MODEL_ID == bot.MODELS["flash_g"]["id"]
+    assert bot.DEDUP_AUTO_MODEL_ID == bot.MODELS["helium"]["id"]
     assert "/dedup_auto" in bot.ADMIN_HELP and "/dedup_auto" not in bot.USER_HELP
     src = Path(bot.__file__).read_text(encoding="utf-8")
     assert 'name="dedup_auto"' in src and 'CommandHandler("dedup_auto"' in src and "on_dedup_auto_button" in src
@@ -571,7 +571,7 @@ def test_real_path_sends_clean_google_kwargs(env, monkeypatch, admin_ctx):
     st = go(env)
     assert st["applied"] == 1 and st["facts_after"] == 10
     kw = seen[0]
-    assert kw["model"] == bot.DEDUP_AUTO_MODEL_ID == "google-direct/gemini-3.8-flash"
+    assert kw["model"] == bot.DEDUP_AUTO_MODEL_ID == "google-direct/gemini-helium"
     assert set(kw) == {"model", "system", "messages", "max_tokens"}      # без thinking/output_config/cache_control/label/max_hops
     assert kw["max_tokens"] == dm.MAX_OUT_TOKENS + dm.THINKING_HEADROOM[bot.DEDUP_AUTO_MODEL_ID]
     calls, cost = bot._dedup_auto_spent(ADMIN, 0)
@@ -579,9 +579,9 @@ def test_real_path_sends_clean_google_kwargs(env, monkeypatch, admin_ctx):
 
 
 def test_real_path_flash_down_goes_to_lite_only(env, monkeypatch, admin_ctx):
-    seen = _real_lane(monkeypatch, fail_model="google-direct/gemini-3.8-flash")
+    seen = _real_lane(monkeypatch, fail_model="google-direct/gemini-helium")
     ins(U1, 20)
     st = go(env)
-    assert [k["model"] for k in seen] == ["google-direct/gemini-3.8-flash", "google-direct/gemini-3.1-flash-lite"]   # max_hops=1: до Haiku не доходит
+    assert [k["model"] for k in seen] == ["google-direct/gemini-helium", "google-direct/gemini-3.1-flash-lite"]   # max_hops=1: до Haiku не доходит
     assert st["applied"] == 1 and st["errors"] == 0
     assert db.usage_label_sum("memory_dedup_fallback", ADMIN, 0)[0] == 1

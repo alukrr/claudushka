@@ -134,10 +134,10 @@ FALLBACK_MAX_HOPS = 2                  # переходов в цепочке н
 FALLBACK_CHAINS = {
     # Часть 2 ТЗ pool-gone: Claude Haiku 5.5 — модель free и служебки, Google — запас, и наоборот. Мёртвых id в цепочках нет
     # (тест test_chains_have_no_dead_ids). Кошельки раздельные (Claude Console / Google AI Studio): пустой один — отвечает другой.
-    "claude-haiku-5-5": ("google-direct/gemini-3.1-flash-lite", "google-direct/gemini-3.8-flash"),
+    "claude-haiku-5-5": ("google-direct/gemini-3.1-flash-lite", "google-direct/gemini-helium"),
     "google-direct/gemini-4-argon": ("google-direct/gemini-4-neon", "claude-haiku-5-5"),
     "google-direct/gemini-4-neon": ("google-direct/gemini-4-argon", "claude-haiku-5-5"),
-    "google-direct/gemini-3.8-flash": ("google-direct/gemini-3.1-flash-lite", "claude-haiku-5-5"),
+    "google-direct/gemini-helium": ("google-direct/gemini-3.1-flash-lite", "claude-haiku-5-5"),
     "google-direct/gemini-3.1-flash-lite": ("claude-haiku-5-5",),
 }
 # После сбоя модели X следующие N секунд запросы на X сразу идут дальше по цепочке (без попытки и ожидания).
@@ -282,7 +282,7 @@ captcha_state: dict[str, dict] = {}
 # полосе не работает (cache_control пул режет 400): cache_read_mult — «cached input bills at 10%» по докам, запись 1.0
 # НЕПРОВЕРЕНА. Множители кэша — ПОЛЯ МОДЕЛИ, не глобальные константы; модель без явного множителя берёт
 # DEFAULT_CACHE_MULTS. thinking_headroom — сколько токенов добавить к max_tokens под рассуждения (см. out_tokens):
-# Gemini 3.8 Flash и Argon думают ВСЕГДА (не выключить), рассуждения идут в вывод — без запаса ответ обрывается.
+# Gemini (Argon, Neon, Helium) думают ВСЕГДА (не выключить), рассуждения идут в вывод — без запаса ответ обрывается.
 # "restricted" — дорогая модель: в группе её переключают только админы чата и бота (сейчас ни у одной нет).
 _GPT_MULTS = {"cache_write_5m_mult": 1.25, "cache_write_1h_mult": 1.25}   # GPT пула (убран 2026-12-11): только LEGACY_PRICES
 
@@ -314,10 +314,14 @@ MODELS = {
                "in": 3.0, "out": 15.0,
                "cache_read_mult": 0.05, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0,
                "context": 1_000_000, "thinking_headroom": 4000},
-    "flash_g": {"id": "google-direct/gemini-3.8-flash", "lane": "google", "api_model": "gemini-3.8-flash", "native": True,
-                "label": "Gemini 3.8 Flash (Google)", "provider": "gemini",
-                "in": 0.75, "out": 3.75, "price_steps": [("2027-01-01", 1.5, 7.5)],
-                "cache_read_mult": 0.1, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0,
+    # Helium (2026-12-18, вместо Flash 3.8 — `flash_g` убран, id Flash — в LEGACY_PRICES): $1.5/$7.5 (= цена Flash с 2027-01-01), кэш 5% ($0.075),
+    # ступеней цены нет (aistudio.google.com/docs/pricing). `thinking_level` — уровень рассуждений в generationConfig.thinkingConfig
+    # (google_native_payload): по умолчанию у модели HIGH, замер стенда 2026-12-18 на автодедупе: low ≈ в 4 раза дешевле high при том же
+    # качестве слияния (docs/claude/models-and-costs.md → «Helium»). `thinking_budget` Helium не принимает (400) — только уровень.
+    "helium":  {"id": "google-direct/gemini-helium", "lane": "google", "api_model": "gemini-helium", "native": True,
+                "label": "Gemini Helium (Google)", "provider": "gemini",
+                "in": 1.5, "out": 7.5, "thinking_level": "low",
+                "cache_read_mult": 0.05, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0,
                 "context": 1_000_000, "thinking_headroom": 4000},
     "lite":    {"id": "google-direct/gemini-3.1-flash-lite", "lane": "google", "api_model": "gemini-3.1-flash-lite", "native": True,
                 "label": "Gemini 3.1 Flash-Lite (Google)", "provider": "gemini",
@@ -349,6 +353,10 @@ LEGACY_PRICES = {
     "gemini-3.8-flash": {"label": "Gemini 3.8 Flash", "provider": "gemini", "in": 0.75, "out": 3.75,
                          "price_steps": [("2027-01-01", 1.5, 7.5)], "cache_read_mult": 0.1,
                          "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0},
+    # Flash у Google убран из выбора 2026-12-18 (заменён Helium): подписи и цены строк usage_log с id `google-direct/gemini-3.8-flash`.
+    "google-direct/gemini-3.8-flash": {"label": "Gemini 3.8 Flash (Google)", "provider": "gemini", "in": 0.75, "out": 3.75,
+                                       "price_steps": [("2027-01-01", 1.5, 7.5)], "cache_read_mult": 0.1,
+                                       "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0},
     "gemini-2.5-flash-lite": {"label": "Gemini 2.5 Flash-Lite", "provider": "gemini", "in": 0.10, "out": 0.40,
                               "cache_read_mult": 0.1, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0},
     # Убрана пулом 2026-11-14: только подписи и цены старых строк usage_log (/cost).
@@ -905,6 +913,11 @@ def google_native_payload(kwargs: dict) -> dict:
     gen: dict = {}
     if kwargs.get("max_tokens"):
         gen["maxOutputTokens"] = int(kwargs["max_tokens"])
+    # Уровень рассуждений — поле модели реестра (Helium: "low"; без поля — как раньше, ничего не шлём). kwargs["model"] — модель, для
+    # которой собран вызов (kwargs_for_model ставит её и в фолбэке), так что уровень всегда свой у каждого звена цепочки.
+    level = (_MODELS_BY_ID.get(kwargs.get("model") or "") or {}).get("thinking_level")
+    if level:
+        gen["thinkingConfig"] = {"thinkingLevel": level}
     if kwargs.get("temperature") is not None:
         gen["temperature"] = kwargs["temperature"]
     if kwargs.get("stop_sequences"):
@@ -3936,7 +3949,7 @@ async def cmd_memory_backfill(update: Update, context: ContextTypes.DEFAULT_TYPE
 # где появилось новое (`db.dedup_due_groups`, таблица `memory_dedup_state`). Режим — `data/dedup_auto.json`: off | estimate (дефолт) | apply.
 DEDUP_AUTO_WEEKDAY = 1                         # PTB 22.8: 0 = воскресенье, 1 = понедельник
 DEDUP_AUTO_TIME = dt_time(5, 7, tzinfo=BERLIN_TZ)   # после чистки памяти 04:30
-DEDUP_AUTO_MODEL_ID = MODELS["flash_g"]["id"]    # сознательное исключение «служебка — DEFAULT_MODEL_ID» (третье): Flash у Google (с 2026-12-11, пул закрыт; Luna и Haiku слияние фактов делали хуже — не менять без замера), метка memory_dedup
+DEDUP_AUTO_MODEL_ID = MODELS["helium"]["id"]    # сознательное исключение «служебка — DEFAULT_MODEL_ID» (третье): Helium (low) у Google (с 2026-12-18, вместо Flash; Luna, Haiku и Flash-Lite слияние фактов делали хуже — не менять без замера, стенд 2026-12-18), метка memory_dedup
 DEDUP_AUTO_MIN_FACTS = 10                      # группа меньше — не проверяем
 DEDUP_AUTO_MIN_NEW = 5                         # «есть новое»: новых фактов с прошлой проверки >= max(MIN_NEW, NEW_RATIO × фактов после неё)
 DEDUP_AUTO_NEW_RATIO = 0.2
@@ -8679,7 +8692,7 @@ SETTINGS: dict[str, ChatSetting] = {
         validate=lambda v: None if v in MODELS else "Неизвестная модель.",
         texts={"foreign": _s(_FOREIGN_LONG), "free": _t_model_free, "restricted": _t_model_restricted},
         help="Какая модель отвечает в чате. От неё зависят скорость, качество ответов и цена.",
-        cmd="/models — список с ценами; выбрать: /argon_g, /neon_g, /flash_g, /lite, /haiku", probe=True, hint=_hint_model_price),
+        cmd="/models — список с ценами; выбрать: /argon_g, /neon_g, /helium, /lite, /haiku", probe=True, hint=_hint_model_price),
     "image_provider": ChatSetting(
         key="image_provider", label="Провайдер картинок", scope="both", kind="choice", get=_get_image, who="anyone",
         free_policy="admin_saves", apply=_apply_image,
@@ -8867,7 +8880,7 @@ async def cmd_claude_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/sonnet /opus /fable — заглушка: из Claude доступна только Haiku 5.5 (/haiku)."""
     await update.effective_message.reply_text(
         "Sonnet, Opus и Fable мне недоступны — из Claude у меня только Haiku 5.5 (/haiku). "
-        "Другие модели — в /models: /argon, /neon, /flash или /lite.")
+        "Другие модели — в /models: /argon, /neon, /helium или /lite.")
 
 
 async def cmd_haiku(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -8879,7 +8892,7 @@ async def cmd_pool_model_gone(update: Update, context: ContextTypes.DEFAULT_TYPE
     """/carbon /luna — заглушка на один релиз: пул закрылся (2026-12-11), этих моделей больше нет."""
     await update.effective_message.reply_text(
         "Эта модель больше недоступна — поставщик, через которого я её использовала, закрылся. "
-        "Выбери другую в /models: /argon, /neon, /flash или /lite.")
+        "Выбери другую в /models: /argon, /neon, /helium или /lite.")
 
 
 async def cmd_pool_image_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -8902,9 +8915,12 @@ async def cmd_argon(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _set_chat_model(update, context, "argon_g", note=GONE_POOL_NOTE)
 
 
+FLASH_GONE_NOTE = "\nℹ️ Flash убран — вместо него Gemini Helium (дешевле и умнее, цена — в /models)."
+
+
 async def cmd_flash(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/flash — пул убрал Flash 2026-12-01: команда выбирает ту же модель у Google (/flash_g) с пояснением (issue #32)."""
-    await _set_chat_model(update, context, "flash_g", note=GONE_POOL_NOTE)
+    """/flash — Flash заменён Helium (2026-12-18): команда выбирает Helium с пояснением (раньше выбирала Flash у Google, issue #32)."""
+    await _set_chat_model(update, context, "helium", note=FLASH_GONE_NOTE)
 
 
 async def cmd_argon_g(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -8916,7 +8932,13 @@ async def cmd_neon_g(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_flash_g(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await _set_chat_model(update, context, "flash_g")
+    """/flash_g — Flash заменён Helium (2026-12-18): то же, что /flash."""
+    await _set_chat_model(update, context, "helium", note=FLASH_GONE_NOTE)
+
+
+async def cmd_helium(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/helium — Gemini Helium напрямую у Google (рассуждения low, поле thinking_level модели)."""
+    await _set_chat_model(update, context, "helium")
 
 
 async def cmd_lite(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -9279,7 +9301,7 @@ USER_HELP = """\
                    ответь на фото «нарисуй …» (или /imagine …) — нарисую по нему (Nano Banana; GPT Image и FLUX по фото не умеют)
   /models        — модели, режим (платный/бесплатный) и что сейчас у чата
   /argon_g       — Gemini 4 Argon напрямую у Google (платный режим, дефолт; цены — в /models); /argon — то же
-  /neon_g /flash_g /lite — Neon, Flash и Gemini 3.1 Flash-Lite напрямую у Google (платный режим); /neon и /flash — то же, что /neon_g и /flash_g
+  /neon_g /helium /lite — Neon, Helium и Gemini 3.1 Flash-Lite напрямую у Google (платный режим); /neon и /flash — то же, что /neon_g и /helium
   /haiku         — Claude Haiku 5.5 (Claude API напрямую; в бесплатном режиме — единственная модель, в платном — на выбор; кэш промпта, быстрее и дешевле Gemini)
   /luna /carbon  — этих моделей больше нет (поставщик закрылся): отвечают подсказкой выбрать другую
   /searchmode    — откуда брать данные для поиска: auto|haiku|tavily (платный режим; без аргумента — текущий)
@@ -9331,14 +9353,15 @@ ADMIN_HELP = """\
   /models [chat_id]        — список моделей, цены, окно; ▸ = текущая
   /argon_g, /argon [chat_id] — Gemini 4 Argon напрямую у Google — $2.2/$11 с наценкой +10% (с 01.12.2026 $4.4/$22); дефолт платного режима и модель дневного обзора
   /neon_g, /neon [chat_id] — Gemini 4 Neon напрямую у Google — $3.3/$16.5 (с наценкой)
-  /flash_g, /flash [chat_id] — Gemini 3.8 Flash напрямую у Google — $0.825/$4.125 (с 01.01.2027 $1.65/$8.25)
+  /helium [chat_id]        — Gemini Helium напрямую у Google (рассуждения low) — $1.65/$8.25 с наценкой +10%; заменил Flash 3.8 (/flash и /flash_g выбирают его); модель автодедупа памяти
+                             (Flash 3.8 убран 2026-12-18: чаты с ним переехали на Helium)
   /lite [chat_id]          — Gemini 3.1 Flash-Lite напрямую у Google — $0.275/$1.65
                              ключ — GEMINI_API_KEY; наценка +10% (PRICE_MARKUP) умножает КАЖДУЮ строку расхода (LLM, картинки, поиск)
   /haiku [chat_id]         — Claude Haiku 5.5 (Claude API напрямую, CLAUDE_API_KEY) — $0.11/$0.55 с наценкой +10%; модель бесплатного режима и ВСЕХ служебных вызовов,
                              в платном чате — на выбор; промпт > 100k токенов — ×5, бот урезает историю до ~95k; кэш промпта работает
   chat_id — число с минусом, например: /argon_g -1001109809707
   Gemini-модели без кэша промпта: вход каждый раз по полной цене (у Haiku кэш есть, минимум 512 токенов). Если модель чата упала, ответ даёт другая
-  модель, до двух переходов: haiku → lite → flash_g; argon_g → neon_g → haiku; neon_g → argon_g → haiku; flash_g → lite → haiku; lite → haiku
+  модель, до двух переходов: haiku → lite → helium; argon_g → neon_g → haiku; neon_g → argon_g → haiku; helium → lite → haiku; lite → haiku
   (звено без ключа своей полосы пропускается), в /cost такие строки с меткой *_fallback; админам приходит причина сбоя и кошелёк
   (Claude Console / Google AI Studio). Отказ Haiku (refusal) — один переход на Google без алерта (метка *_refused — сам отказ).
   Всё из этого списка — админу или чату в платном режиме. Выбор постоянный (chat_models), в бесплатном режиме
@@ -13574,6 +13597,7 @@ def main():
     app.add_handler(CommandHandler("argon_g", cmd_argon_g))
     app.add_handler(CommandHandler("neon_g", cmd_neon_g))
     app.add_handler(CommandHandler("flash_g", cmd_flash_g))
+    app.add_handler(CommandHandler("helium", cmd_helium))
     app.add_handler(CommandHandler("models", cmd_models))
     app.add_handler(CommandHandler("searchmode", cmd_searchmode))
     app.add_handler(CommandHandler("dev", cmd_dev))
