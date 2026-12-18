@@ -9378,8 +9378,10 @@ FORGET_TEXT_PRIVATE = ("⚠️ СТОП. Сейчас я сотру всё из 
                        "{groups} Стереть вообще всё и везде — /forget all. ТОЧНО СТИРАЕМ?")
 FORGET_TEXT_PRIVATE_GROUPS = (" То, что я узнала о тебе в группах (фактов: {m}, чатов: {k}), останется, "
                               "и здесь я это по-прежнему вижу.")
-FORGET_TEXT_ALL = ("⚠️ СТОП. Сейчас я сотру ВООБЩЕ ВСЁ о тебе (фактов: {n}, чатов: {k}), профили, переписку. "
+FORGET_TEXT_ALL = ("⚠️ СТОП. Сейчас я сотру ВООБЩЕ ВСЁ о тебе (фактов: {n}, чатов: {k}), профили, переписку{dev}. "
                    "На память не оставлю ничего. Назад дороги не будет. ТОЧНО СТИРАЕМ?")
+# /forget all стирает и режим разработчика (#21, 2026-12-18): тред dev_messages и файлы workspace data/devspace/<uid>/. Строка — только если есть что.
+FORGET_TEXT_ALL_DEV = ", а ещё режим разработчика: тред (сообщений: {m}) и файлы workspace (файлов: {f})"
 FORGET_DONE_KEPT = ("Почти всё забыла. Два факта оставила на память — уж больно хороши:\n{facts}\n"
                     "Стереть совсем всё и везде можно в личке: /forget all.")
 FORGET_DONE_KEPT_ONE = ("Почти всё забыла. Один факт оставила на память — уж больно хорош:\n{facts}\n"
@@ -9565,7 +9567,8 @@ async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE):
     now = int(time.time())
     n = sum(1 for f in scope["memory"] if _fact_live(f, now))
     thread = 0 if is_group else await asyncio.to_thread(db.count_conversation, uid)
-    if not (n or scope["user_profile"] or scope["profile_proposals"] or thread):
+    dev_m, dev_f = await _forget_dev_counts(uid) if kind == "a" else (0, 0)
+    if not (n or scope["user_profile"] or scope["profile_proposals"] or thread or dev_m or dev_f):
         if scope["memory"]:   # остались только просроченные строки — стираем молча, пользователю они не видны
             await asyncio.to_thread(db.forget_apply, uid, ctx, chat.id if is_group else None, [], False, scope)
         text = FORGET_NOTHING
@@ -9575,7 +9578,7 @@ async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if kind == "a":
         k = len({f["chat_id"] for f in scope["memory"] if f["context"] == "group"})
-        text = FORGET_TEXT_ALL.format(n=n, k=k)
+        text = FORGET_TEXT_ALL.format(n=n, k=k, dev=FORGET_TEXT_ALL_DEV.format(m=dev_m, f=dev_f) if (dev_m or dev_f) else "")
     elif is_group:
         text = FORGET_TEXT_GROUP.format(n=n)
     else:
@@ -9584,6 +9587,11 @@ async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("Да, стереть", callback_data=f"fg:go:{kind}:{uid}:{now}"),
                                 InlineKeyboardButton("Отмена", callback_data=f"fg:no:{uid}")]])
     await update.message.reply_text(text, reply_markup=kb)
+
+
+async def _forget_dev_counts(uid: int) -> tuple[int, int]:
+    """(сообщений в треде режима разработчика, файлов workspace) — что ещё сотрёт /forget all (#21)."""
+    return (await asyncio.to_thread(db.count_dev_messages, uid), len(await asyncio.to_thread(ws_list, uid)))
 
 
 async def _forget_edit(q, text: str) -> None:
@@ -9643,7 +9651,9 @@ async def on_forget_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         scope = await asyncio.to_thread(db.forget_scope, uid, ctx, scope_chat)
         now = int(time.time())
         thread = 0 if is_group else await asyncio.to_thread(db.count_conversation, uid)
-        if not (any(_fact_live(f, now) for f in scope["memory"]) or scope["user_profile"] or scope["profile_proposals"] or thread):
+        dev_m, dev_f = await _forget_dev_counts(uid) if kind == "a" else (0, 0)
+        if not (any(_fact_live(f, now) for f in scope["memory"]) or scope["user_profile"] or scope["profile_proposals"] or thread
+                or dev_m or dev_f):
             if scope["memory"]:   # только просроченные строки — стираем молча (копия не нужна: пользователь их не видит)
                 await asyncio.to_thread(db.forget_apply, uid, ctx, scope_chat, [], False, scope)
             await _forget_edit(q, FORGET_NOTHING)
@@ -9660,12 +9670,22 @@ async def on_forget_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keep = await pick_forget_keepsakes(chat_id, live)
         pick_failed = not keep
     try:
-        deleted = await asyncio.to_thread(db.forget_apply, uid, ctx, scope_chat, [f["id"] for f in keep], not is_group, scope)
+        deleted = await asyncio.to_thread(db.forget_apply, uid, ctx, scope_chat, [f["id"] for f in keep], not is_group, scope,
+                                          clear_dev=(kind == "a"))
     except Exception:
         logger.exception(f"forget: удаление не удалось uid={uid} chat={chat_id}")
         await _forget_edit(q, FORGET_FAIL)
         return
-    logger.info(f"forget: uid={uid} chat={chat_id} kind={kind} удалено фактов {deleted}, оставлено {len(keep)}")
+    dev_note = ""
+    if kind == "a":   # тред режима стёрт в транзакции forget_apply; файлы workspace — здесь (копию не пишем, это файлы самого человека)
+        _HISTORY_ANCHORS.pop(("d", uid), None)
+        try:
+            removed = await asyncio.to_thread(ws_clear, uid)
+            dev_note = f", файлов workspace {removed}"
+        except Exception:   # память уже стёрта — ответ пользователю не срываем, файлы остались (видно в /ws)
+            logger.exception(f"forget: файлы workspace не удалены uid={uid}")
+            dev_note = ", файлы workspace НЕ удалены (ошибка)"
+    logger.info(f"forget: uid={uid} chat={chat_id} kind={kind} удалено фактов {deleted}, оставлено {len(keep)}{dev_note}")
     if keep:
         facts = "\n".join(f"• {f['fact']}" for f in keep)
         await _forget_edit(q, (FORGET_DONE_KEPT if len(keep) == 2 else FORGET_DONE_KEPT_ONE).format(facts=facts))
