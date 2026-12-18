@@ -1,0 +1,58 @@
+# ТЗ docs/claude/tz-draw-reference.md (v3.8.0), чек-лист docs/claude/staging-checklist-draw-reference.md.
+# Группа — TESTER_GROUP_1 (платная, бот админ; a — админ группы, провайдер картинок banana3). Нужен GEMINI_API_KEY; для шага 8 — FAL_KEY в .env.test.
+# refs=N, «по фото» и отсутствие генерации проверять по логу стенда: grep -E "Image generated|draw-ref|refs=" — в Telegram видна только подпись «· по фото».
+# Шаг 1 (живой запрос к Google, scripts/probe_draw_reference.py) и шаг 9 (free) — вручную, сценарием не покрываются. Тратит ≈ $0.35.
+to ${TESTER_GROUP_1}
+timeout 150
+settle 25   # бот шлёт текст, картинка приходит через 7–20 с (прогон 2026-12-18)
+
+a: /banana3
+expect: Nano Banana 3
+
+# Шаг 2: своё фото с подписью-intent → по фото, подпись «· по фото», refs=1
+a file: files/edit-photo.png | Клодушка, нарисуй это в стиле аниме
+expect: Модель: Nano Banana 3 · по фото
+
+# Шаг 3: фото тестера b, тестер a реплаем: «нарисуй его в космосе» → по фото
+b! file: files/edit-photo.png
+sleep 8
+a replyfile: Клодушка, нарисуй его в космосе
+expect: · по фото
+
+# Шаг 4: реплай на картинку бота без «нарисуй» → правка той же картинки, refs=1 (картинка бота — фото 1K, документ при 2K)
+a reply: Клодушка, приделай ему крылья
+expect: · по фото
+
+# Шаг 5: literal в кавычках реплаем на фото → дословный путь, draw_translate с инструкцией правки
+b! file: files/shapes-grid.png
+sleep 8
+a replyfile: Клодушка, нарисуй "pixel art"
+expect: · по фото
+
+# Шаг 6: /imagine реплаем на фото
+a replyfile: /imagine make it night
+expect: · по фото
+
+# Шаг 7: альбом из 2 фото с подписью → refs=2
+a album: files/shapes-grid.png, files/two-color.png | Клодушка, нарисуй нас вместе
+expect: · по фото
+
+sleep 20   # дождаться картинки альбома, иначе она попадёт в expect_not шага 10
+
+# Шаг 10: обычное «нарисуй кота» без реплая — как раньше, без «по фото»
+a: Клодушка, нарисуй "a cat in a hat"
+expect: Модель: Nano Banana 3
+expect_not: по фото
+
+# Шаг 8: провайдер без референсов — явная просьба отказывается, генерации нет
+a: /flux2
+expect: FLUX
+b! file: files/edit-photo.png
+sleep 8
+a replyfile: Клодушка, нарисуй это
+expect: по фото рисовать не умеет
+expect_not: Модель: FLUX
+
+# Возврат дефолта
+a: /banana3
+expect: Nano Banana 3
