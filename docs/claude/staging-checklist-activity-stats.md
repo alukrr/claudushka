@@ -25,4 +25,6 @@ SELECT * FROM chat_activity_daily WHERE chat_id = <TESTER_GROUP> ORDER BY day DE
 SELECT user_id, ROUND(SUM(cost_usd), 4) FROM usage_log WHERE chat_id = <TESTER_GROUP> AND billed = 1 GROUP BY user_id;
 SELECT COUNT(*) FROM schema_migrations WHERE name = 'activity_seed';
 ```
-Прогон: НЕ проводился (v3.7.0 собрана без стенда).
+Прогон 2026-12-18 на копии прод-БД (коммит 333c057): 11/11 прошли. Посев: 22 127 строк, 21 чат, 1 960 ячеек; рестарт посев не повторил.
+Не проверено: ветка «личка не открыта» (у обоих тестеров личка с ботом открыта). Шаг 11 — на синтетике (18 фиктивных строк в копии БД).
+Замечание: пересланное СВОЁ сообщение считается со словами — `forward_label` для своих сообщений пометку не ставит (`_fp` пуст), так задумано.
