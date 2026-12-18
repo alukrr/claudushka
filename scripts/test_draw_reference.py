@@ -383,3 +383,23 @@ def test_finish_media_answer_passes_draw_refs(monkeypatch):
     run(bot._finish_media_answer(upd, None, chat_id=-100, user_id=7, is_group=True, answer="[[DRAW: a cat]]",
                                  history_user_text="[Фото] x", request_text="что тут?"))
     assert calls[0]["refs"] is None
+
+
+# ---------- reply_draw_ref_unsupported: отказ явной просьбе ДО вызова модели (ревью v3.7.0) ----------
+
+def test_reply_draw_ref_unsupported(monkeypatch):
+    sent, grp, priv = [], [], []
+
+    async def reply_text(text, **k):
+        sent.append(text)
+        return NS(message_id=1)
+    upd = NS(message=NS(reply_text=reply_text, message_id=42))
+    monkeypatch.setattr(bot.db, "save_group_message", lambda *a, **k: grp.append(a[3]) or 1)
+    monkeypatch.setattr(bot.db, "save_message", lambda uid, role, text, **k: priv.append((role, text)))
+    monkeypatch.setattr(bot, "get_chat_image_provider", lambda cid: "banana3")
+    assert run(bot.reply_draw_ref_unsupported(upd, -100, True, 7)) is False and not sent
+    monkeypatch.setattr(bot, "get_chat_image_provider", lambda cid: "flux2")
+    assert run(bot.reply_draw_ref_unsupported(upd, -100, True, 7)) is True
+    assert sent[-1].startswith("FLUX.2 [dev] по фото") and grp == [sent[-1]] and priv == []
+    assert run(bot.reply_draw_ref_unsupported(upd, 7, False, 7, "нарисуй это")) is True
+    assert priv == [("user", "нарисуй это"), ("assistant", sent[-1])]

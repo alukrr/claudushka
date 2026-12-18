@@ -2126,6 +2126,24 @@ def draw_ref_unsupported_text(provider_key: str | None) -> str:
     return DRAW_REF_UNSUPPORTED_MSG.format(label=label)
 
 
+async def reply_draw_ref_unsupported(update, chat_id: int, is_group: bool, user_id: int,
+                                     history_user_text: str | None = None) -> bool:
+    """Явная просьба «нарисуй по этой картинке», а провайдер чата без `ref_images` — отказ ДО вызова модели (ревью v3.7.0: иначе
+    платный вызов диалога пишет «сейчас нарисую», а следом приходит отказ). True — отказ отправлен, вызывающему выйти.
+    Группа — строка бота в транскрипт; личка — пара user/assistant (чередование ролей), если передан history_user_text."""
+    pk = get_chat_image_provider(chat_id)
+    if image_supports_refs(pk):
+        return False
+    msg = draw_ref_unsupported_text(pk)
+    await update.message.reply_text(msg)
+    if is_group:
+        db.save_group_message(chat_id, context_bot_id, "Клодушка", msg, is_bot=True)
+    elif history_user_text is not None:
+        db.save_message(user_id, "user", history_user_text, tg_message_id=update.message.message_id)
+        db.save_message(user_id, "assistant", msg)
+    return True
+
+
 def trim_draw_refs(refs: list, max_b64: int = DRAW_REF_MAX_B64, max_n: int = DRAW_REF_MAX) -> list:
     """refs [(mime, base64)] с головы: не больше max_n и суммарный base64 ≤ max_b64 (хвост отбрасывается, одна остаётся всегда)."""
     kept, total = [], 0
@@ -11676,6 +11694,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     db.save_message(user_id, "assistant", _draw_sent_note(_lit_text) if _ok else "(попытка нарисовать картинку не удалась)")
                     _maybe_extract_private_memory(user_id)
                 return
+            # Подпись-intent («нарисуй меня рыцарем») у провайдера без референсов — отказ до vision-вызова (free отказывает _draw_and_send
+            # позже, как раньше: там «Рисую только в платном режиме» после ответа на фото не меняем).
+            if _lit_mode == "intent" and chat_tier(chat_id) != "free" and await reply_draw_ref_unsupported(
+                    update, chat_id, is_group, user_id, f"{_fp}[Фото] {user_text}"):
+                return
         await _typing(context.bot, chat_id)
         try:
             if photo_src_bytes is None:
@@ -11737,13 +11760,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 db.save_message(user_id, "assistant", "(попытка нарисовать картинку не удалась)")
             _maybe_extract_private_memory(user_id)
         return
+    # Референс рисования из реплая (v3.7.0): только источники, скачивание — лениво в _draw_and_send, когда маркер найден.
+    draw_ref_picks = pick_draw_refs(update.message)
     if draw_intent:
         # Free проверяем ДО вызова модели (как /imagine): рисования нет — отказ уже отправлен, в историю ничего.
         if await _image_limit_blocked(update, chat_id, is_group, user_id):
             return
-
-    # Референс рисования из реплая (v3.7.0): только источники, скачивание — лениво в _draw_and_send, когда маркер найден.
-    draw_ref_picks = pick_draw_refs(update.message)
+        # Явно просят рисовать по картинке, а провайдер по фото не умеет — отказ тоже до платного вызова модели.
+        if draw_ref_picks and await reply_draw_ref_unsupported(update, chat_id, is_group, user_id, _fp + user_text):
+            return
     draw_ref_hint = bool(draw_ref_picks) and (draw_intent or reply_to_own_image) \
         and image_supports_refs(get_chat_image_provider(chat_id))
 
