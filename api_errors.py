@@ -186,7 +186,8 @@ def is_retryable(exc: BaseException) -> bool:
 GOOGLE_NATIVE_ERROR_TYPE = "google_native"
 # 400 от Google — повод для фолбэка, только если в тексте ключ/биллинг/доступ. Проверено вживую 2026-11-25: НЕВЕРНЫЙ ключ даёт
 # HTTP 400 «API key not valid. Please pass a valid API key.» (status INVALID_ARGUMENT, reason API_KEY_INVALID), а запрос БЕЗ ключа —
-# 403 «Permission denied on the service.» (PERMISSION_DENIED). Нулевой prepay-баланс живьём не проверен (docs/claude/model-fallback.md).
+# 403 «Permission denied on the service.» (PERMISSION_DENIED). Конец предоплаты — 402 (прод 2026-12-01), потолок расходов — 429 (2026-11-29):
+# оба повод всегда, маркеры не нужны (docs/claude/model-fallback.md, #10).
 GOOGLE_KEY_BILLING_MARKERS = ("api key", "billing", "permission")
 
 
