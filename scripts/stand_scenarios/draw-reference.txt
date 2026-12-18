@@ -4,7 +4,7 @@
 # Шаг 1 (живой запрос к Google, scripts/probe_draw_reference.py) и шаг 9 (free) — вручную, сценарием не покрываются. Тратит ≈ $0.35.
 to ${TESTER_GROUP_1}
 timeout 150
-settle 8
+settle 25   # бот шлёт текст, картинка приходит через 7–20 с (прогон 2026-12-18)
 
 a: /banana3
 expect: Nano Banana 3
@@ -36,6 +36,8 @@ expect: · по фото
 # Шаг 7: альбом из 2 фото с подписью → refs=2
 a album: files/shapes-grid.png, files/two-color.png | Клодушка, нарисуй нас вместе
 expect: · по фото
+
+sleep 20   # дождаться картинки альбома, иначе она попадёт в expect_not шага 10
 
 # Шаг 10: обычное «нарисуй кота» без реплая — как раньше, без «по фото»
 a: Клодушка, нарисуй "a cat in a hat"

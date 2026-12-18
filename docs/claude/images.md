@@ -5,7 +5,7 @@
 уходит генератору референсом, если провайдер чата умеет (`IMAGE_PROVIDERS[...]["ref_images"]`, только оно; `image_supports_refs(key)`).
 - **Провайдеры:** `ref_images: True` у `banana3`, `banana`, `bananapro` (Gemini `generateContent`: части `inline_data` ПЕРЕД текстом, текст =
   `DRAW_REF_PREFIX` + промпт, без «A picture of»; imageConfig/thinking как раньше; без refs запрос байт в байт прежний). У `sunburst`, `flare`, `flux2`, `qwen` поля нет.
-  **Не проверено живьём:** принимает ли `gemini-nano-banana-3` картинку в `generateContent` — шаг 1 стенда, `scripts/probe_draw_reference.py`.
+  Проверено живьём 2026-12-18: `gemini-nano-banana-3` и `gemini-nano-banana-2.1` принимают картинку в `generateContent` (200, картинка в ответе); Pro живьём не пробовали.
 - **Источник — `pick_draw_refs(message, album_file_ids=None)`** (чистая, возвращает `[(file_id, mime)]`): картинки самого сообщения (фото `[-1]`
   или альбом), иначе реплай: `reply_to_message.photo[-1]` или `document` jpeg/png/webp ≤ `DRAW_REF_DOC_MAX_BYTES` (8 МБ; размер неизвестен — не берём; GIF-документ — нет).
   `recent` («вопрос следом», ≤ 180 с) и «следом за альбомом» референс НЕ дают, стикеры/GIF/видео — тоже. Лимиты: `DRAW_REF_MAX` = 3 картинки,
@@ -26,7 +26,7 @@
   - 5г. Literal-текст реплаем на картинку и `/imagine` реплаем: refs из реплая; перевод промпта при refs — другой system Haiku (`DRAW_REF_TRANSLATE_SYSTEM`: инструкция правки, без «Create a picture of»); `/imagine` промпт не переводит.
 - **Подпись:** при успехе с refs — «Модель: Nano Banana 3 · по фото» (`DRAW_REF_CAPTION_MARK`, `_photo_caption(by_ref=True)`, подпись `/imagine`, короткая подпись). `DRAW_SENT_LABEL`/`_draw_sent_note` не менялись (из них собран `LEAKED_DRAW_NOTE_RE`).
 - **Цена/контекст:** картинка-вход тарифицируется токенами в `promptTokenCount` (учёт сам). Хвост `service_block` +~250 знаков только в запросах с картинкой при рисовании. System, схема БД не менялись.
-- Тесты — `scripts/test_draw_reference.py`; чек-лист — `docs/claude/staging-checklist-draw-reference.md`, сценарий — `scripts/stand_scenarios/draw-reference.txt`. Стенд не пройден.
+- Тесты — `scripts/test_draw_reference.py`; чек-лист — `docs/claude/staging-checklist-draw-reference.md`, сценарий — `scripts/stand_scenarios/draw-reference.txt`. Стенд пройден 2026-12-18 (9 из 11 шагов): NB3 и 2.1 принимают `inline_data` (проба `scripts/probe_draw_reference.py`), фото ≈ 1150 токенов входа (цена 1K с фото $0.044–0.054 против $0.044 без, разброс — от thinking).
 
 ## 2026-12-14: дефолт платного режима — Nano Banana 3 (`banana3`)
 Решение Алексея: «для картинок везде замена на Nano Banana 3, если стоит одинаково». Стоит одинаково: в `GEMINI_IMAGE_PRICING` у
