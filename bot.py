@@ -8076,6 +8076,179 @@ async def cmd_cost(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+# --- Счётчики активности /stats (v3.7.0, ТЗ docs/claude/tz-activity-stats.md, раздел «Счётчики активности /stats» в docs/claude/group-chat.md) ---
+ACTIVITY_TOP = 15
+STATS_USAGE_GROUP = "Формат: /stats или /stats 30"
+STATS_USAGE_PRIVATE = "Формат: /stats <chat_id> [30]"
+
+
+def activity_words(text: str | None) -> int:
+    """Слова в тексте — число \\w+-токенов (эмодзи и знаки не слова). Чистая функция (тело — db.activity_words, её же берёт посев)."""
+    return db.activity_words(text)
+
+
+def _count_activity(message, chat_id: int, user_id: int, forwarded: bool = False) -> None:
+    """Одна строка человека в транскрипте группы -> дневной счётчик (msgs+1, слова, медиа). Считаем по сообщению Telegram, не по
+    `content` (там описание модели): слова — text/caption; пересланное, голосовое и кружок — 0 слов; media=1, если не чистый текст.
+    Сбой записи не обрывает обработку сообщения (в лог — без текста)."""
+    try:
+        text = getattr(message, "text", None)
+        raw = text or getattr(message, "caption", None) or ""
+        voice = bool(getattr(message, "voice", None) or getattr(message, "video_note", None))
+        words = 0 if (forwarded or voice) else activity_words(raw)
+        db.activity_bump(_berlin_day(), chat_id, user_id, words, 0 if text else 1)
+    except Exception as e:
+        logger.warning(f"activity_bump failed: {type(e).__name__}")
+
+
+def _fmt_n(n: int) -> str:
+    return f"{int(n):,}".replace(",", " ")
+
+
+def _ddmm(day: str) -> str:
+    return f"{day[8:10]}.{day[5:7]}"
+
+
+def _people_word(n: int) -> str:
+    return "человека" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "человек"
+
+
+def activity_report_text(rows: list[dict], names: dict, by_day: list[dict], day_from: str, day_to: str,
+                         first_day: str | None, money: dict | None = None) -> str:
+    """Текст ответа /stats. ЧИСТАЯ функция (без БД и Telegram).
+    rows — `db.activity_by_user` (msgs DESC); names — {user_id: имя|None}; by_day — `db.activity_by_day`; day_from/day_to — окно
+    'YYYY-MM-DD' включительно; first_day — `db.activity_first_day`; money — None (участнику: ни одного «$») или
+    {"paid": {user_id|None: $}, "free": {user_id|None: $}, "show_free": bool} (user_id None — фон: обзор, активность, реакции).
+    Без платных трат и (если не show_free) без бесплатных блок денег не выводится совсем."""
+    d0 = datetime.strptime(day_from, "%Y-%m-%d").date()
+    d1 = datetime.strptime(day_to, "%Y-%m-%d").date()
+    n_days = (d1 - d0).days + 1
+    lines = [f"Активность за {n_days} дней ({_ddmm(day_from)}–{_ddmm(day_to)}):"]
+
+    paid = free = None
+    if money:
+        paid_d, free_d = money.get("paid") or {}, money.get("free") or {}
+        show_free = bool(money.get("show_free"))
+        if sum(paid_d.values()) > 0 or (show_free and sum(free_d.values()) > 0):
+            paid, free = paid_d, (free_d if show_free else {})
+
+    def _cost(uid) -> str:
+        if paid is None:
+            return ""
+        s = f" · {_money(paid.get(uid, 0.0))}"
+        if free and free.get(uid, 0.0) > 0:
+            s += f" (+ {_money(free[uid])} бесплатно)"
+        return s
+
+    if not rows:
+        lines.append("Сообщений за период нет.")
+    top = rows[:ACTIVITY_TOP]
+    shown = [{"sender": names.get(r["user_id"]) or f"id {str(abs(int(r['user_id'])))[-4:]}", "user_id": r["user_id"], "is_bot": False}
+             for r in top]
+    labels = sender_labels_list(shown)
+    for i, (r, lab) in enumerate(zip(top, labels), 1):
+        parts = [f"{_fmt_n(r['msgs'])} сообщ.", f"{_fmt_n(r['words'])} слов"]
+        if r["media"] > 0:
+            parts.append(f"{_fmt_n(r['media'])} медиа")
+        lines.append(f"{i}. {lab} — {', '.join(parts)}{_cost(r['user_id'])}")
+    rest = rows[ACTIVITY_TOP:]
+    if rest:
+        lines.append(f"Ещё {len(rest)} {_people_word(len(rest))} — {_fmt_n(sum(r['msgs'] for r in rest))} сообщ.")
+    if rows:
+        lines.append(f"Всего: {_fmt_n(sum(r['msgs'] for r in rows))} сообщ., {_fmt_n(sum(r['words'] for r in rows))} слов.")
+
+    per_day = {r["day"]: r["msgs"] for r in by_day}
+    days = [d0 + timedelta(days=i) for i in range(n_days)]
+    if n_days <= 7:
+        lines.append("По дням: " + " · ".join(f"{d.strftime('%d.%m')} — {_fmt_n(per_day.get(d.isoformat(), 0))}" for d in days))
+    else:
+        weeks: dict = {}
+        for d in days:
+            iso = d.isocalendar()
+            weeks[(iso[0], iso[1])] = weeks.get((iso[0], iso[1]), 0) + per_day.get(d.isoformat(), 0)
+        lines.append("По неделям: " + " · ".join(f"KW{w:02d} — {_fmt_n(v)}" for (_y, w), v in weeks.items()))
+
+    if paid is not None:
+        total, bg = sum(paid.values()), paid.get(None, 0.0)
+        line = f"Траты бота за период: {_money(total)}"
+        if bg > 0:
+            line += f", из них фон (обзор, активность, реакции) — {_money(bg)}"
+        if free and sum(free.values()) > 0:
+            line += f" (+ {_money(sum(free.values()))} бесплатно)"
+        lines.append(line)
+    if first_day and first_day > day_from:
+        lines.append(f"Счёт сообщений — с {_ddmm(first_day)}.")
+    return "\n".join(lines)
+
+
+def _activity_report(target: int, days: int, can_money: bool, show_free: bool, now: datetime | None = None) -> str:
+    """/stats: данные из БД + `activity_report_text`. Блокирующий (SQLite) — через asyncio.to_thread. Окно — `days` суток по Берлину
+    (сегодня + days-1 предыдущих); деньги — `usage_log` по user_id тем же окном суток (`usage_grouped`)."""
+    now = now or _berlin_now()
+    today = now.astimezone(BERLIN_TZ).date()
+    day_from, day_to = (today - timedelta(days=days - 1)).isoformat(), today.isoformat()
+    rows = db.activity_by_user(target, day_from, day_to)
+    names = db.activity_names(target, [r["user_id"] for r in rows[:ACTIVITY_TOP]])
+    money = None
+    if can_money:
+        t0 = int(datetime.combine(today - timedelta(days=days - 1), dt_time(0, 0), tzinfo=BERLIN_TZ).timestamp())
+        t1 = int(datetime.combine(today + timedelta(days=1), dt_time(0, 0), tzinfo=BERLIN_TZ).timestamp())
+        money = {"show_free": show_free}
+        for billed, key in ((True, "paid"), (False, "free")):
+            if billed or show_free:
+                money[key] = {r["user_id"]: r["cost"] for r in db.usage_grouped(t0, t1, ("user_id",), chat_id=target, billed=billed)}
+    return activity_report_text(rows, names, db.activity_by_day(target, day_from, day_to), day_from, day_to,
+                                db.activity_first_day(target), money)
+
+
+async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/stats [30] — счётчики активности участников группы (сообщения, слова, медиа). Группа: любой участник, любой тариф; деньги (траты
+    бота на человека, фон) — только админам чата/управляющим и админу бота. Личка: админ бота — /stats <chat_id> [30]; остальным — отказ."""
+    user_id = update.effective_user.id
+    chat = update.effective_chat
+    admin = is_admin(user_id)
+    is_group = chat.type in ("group", "supergroup")
+    try:
+        args = list(context.args or [])
+        if is_group:
+            target, usage = chat.id, STATS_USAGE_GROUP
+        else:
+            if not admin:
+                await update.effective_message.reply_text("/stats работает в групповых чатах.")
+                return
+            target, usage = _parse_chat_arg(args), STATS_USAGE_PRIVATE
+            args = args[1:]
+            if target is None:
+                await update.effective_message.reply_text(usage)
+                return
+        if not args:
+            days = 7
+        elif args == ["30"]:
+            days = 30
+        else:
+            await update.effective_message.reply_text(usage)
+            return
+        can_money = admin or (is_group and await is_chat_admin(context, chat.id, user_id))
+        # В группе ответ читают ВСЕ участники — деньги туда не пишем никогда. Админу чата/бота версия с тратами уходит в личку
+        # (как /memory из группы); в группе — тот же отчёт без денег.
+        text = await asyncio.to_thread(_activity_report, target, days, can_money and not is_group, admin)
+        for chunk in split_lines_for_telegram(text):   # простой текст, без parse_mode: имена не размечаем и никого не пингуем
+            await update.effective_message.reply_text(chunk)
+        if is_group and can_money:
+            full = await asyncio.to_thread(_activity_report, target, days, True, admin)
+            try:
+                for chunk in split_lines_for_telegram(f"{chat.title or chat.id} — с тратами бота:\n{full}"):
+                    await context.bot.send_message(chat_id=user_id, text=chunk)
+            except Exception as e:
+                logger.info(f"/stats: личка недоступна ({user_id}): {type(e).__name__}")
+                await update.effective_message.reply_text(
+                    "Траты по людям шлю в личку — открой диалог со мной, нажми /start и повтори /stats.")
+    except Exception as e:
+        await api_errors.reply_api_error(
+            update.effective_message.reply_text, e, context_label="/stats",
+        )
+
+
 def _chat_info(chat_id: int) -> tuple[bool, str]:
     """(есть ли чат в allowed_chats, «Имя (ID)» для ответа).
 
@@ -8948,6 +9121,7 @@ USER_HELP = """\
   /id            — показать Telegram ID и статус
   /version       — версия бота
   /cost          — баланс, режим, расход и оценка цены подписки (в группе — для админов группы)
+  /stats [30]    — в группах: кто сколько писал за 7 (или 30) дней — сообщения, слова, медиа; админам группы — ещё траты бота на людей, в личку
   /pay           — пополнить баланс звёздами Telegram (⭐), в группе может любой участник; /pay help — как купить звёзды
   /terms         — условия пополнения; /paysupport — поддержка по оплатам
   /search <q>    — веб-поиск
@@ -8998,6 +9172,7 @@ ADMIN_HELP = """\
   /unban <id>              — разбан. Бан не трогает баланс и проверку
   /cost                    — в личке: расход по ВСЕМ чатам (+ бесплатный режим, служебное, writeoff)
   /cost <chat_id>          — детализация чата за 7 дней (модели, метки, дни), по неделям KW (12) и месяцам (12), оценка цены подписки
+  /stats <chat_id> [30]    — в личке: счётчики активности группы (сообщения, слова, медиа) и траты бота по людям за 7 или 30 дней
 
 Пользователи и чаты:
   /memory <user_id>        — в группе (или ответом на сообщение человека): что я помню о нём в этом чате; ответ — тебе в личку
@@ -9595,8 +9770,10 @@ FORGET_TEXT_PRIVATE = ("⚠️ СТОП. Сейчас я сотру всё из 
                        "{groups} Стереть вообще всё и везде — /forget all. ТОЧНО СТИРАЕМ?")
 FORGET_TEXT_PRIVATE_GROUPS = (" То, что я узнала о тебе в группах (фактов: {m}, чатов: {k}), останется, "
                               "и здесь я это по-прежнему вижу.")
-FORGET_TEXT_ALL = ("⚠️ СТОП. Сейчас я сотру ВООБЩЕ ВСЁ о тебе (фактов: {n}, чатов: {k}), профили, переписку. "
+FORGET_TEXT_ALL = ("⚠️ СТОП. Сейчас я сотру ВООБЩЕ ВСЁ о тебе (фактов: {n}, чатов: {k}), профили, переписку{dev}. "
                    "На память не оставлю ничего. Назад дороги не будет. ТОЧНО СТИРАЕМ?")
+# /forget all стирает и режим разработчика (#21, 2026-12-18): тред dev_messages и файлы workspace data/devspace/<uid>/. Строка — только если есть что.
+FORGET_TEXT_ALL_DEV = ", а ещё режим разработчика: тред (сообщений: {m}) и файлы workspace (файлов: {f})"
 FORGET_DONE_KEPT = ("Почти всё забыла. Два факта оставила на память — уж больно хороши:\n{facts}\n"
                     "Стереть совсем всё и везде можно в личке: /forget all.")
 FORGET_DONE_KEPT_ONE = ("Почти всё забыла. Один факт оставила на память — уж больно хорош:\n{facts}\n"
@@ -9782,7 +9959,8 @@ async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE):
     now = int(time.time())
     n = sum(1 for f in scope["memory"] if _fact_live(f, now))
     thread = 0 if is_group else await asyncio.to_thread(db.count_conversation, uid)
-    if not (n or scope["user_profile"] or scope["profile_proposals"] or thread):
+    dev_m, dev_f = await _forget_dev_counts(uid) if kind == "a" else (0, 0)
+    if not (n or scope["user_profile"] or scope["profile_proposals"] or thread or dev_m or dev_f):
         if scope["memory"]:   # остались только просроченные строки — стираем молча, пользователю они не видны
             await asyncio.to_thread(db.forget_apply, uid, ctx, chat.id if is_group else None, [], False, scope)
         text = FORGET_NOTHING
@@ -9792,7 +9970,7 @@ async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if kind == "a":
         k = len({f["chat_id"] for f in scope["memory"] if f["context"] == "group"})
-        text = FORGET_TEXT_ALL.format(n=n, k=k)
+        text = FORGET_TEXT_ALL.format(n=n, k=k, dev=FORGET_TEXT_ALL_DEV.format(m=dev_m, f=dev_f) if (dev_m or dev_f) else "")
     elif is_group:
         text = FORGET_TEXT_GROUP.format(n=n)
     else:
@@ -9801,6 +9979,11 @@ async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("Да, стереть", callback_data=f"fg:go:{kind}:{uid}:{now}"),
                                 InlineKeyboardButton("Отмена", callback_data=f"fg:no:{uid}")]])
     await update.message.reply_text(text, reply_markup=kb)
+
+
+async def _forget_dev_counts(uid: int) -> tuple[int, int]:
+    """(сообщений в треде режима разработчика, файлов workspace) — что ещё сотрёт /forget all (#21)."""
+    return (await asyncio.to_thread(db.count_dev_messages, uid), len(await asyncio.to_thread(ws_list, uid)))
 
 
 async def _forget_edit(q, text: str) -> None:
@@ -9860,7 +10043,9 @@ async def on_forget_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         scope = await asyncio.to_thread(db.forget_scope, uid, ctx, scope_chat)
         now = int(time.time())
         thread = 0 if is_group else await asyncio.to_thread(db.count_conversation, uid)
-        if not (any(_fact_live(f, now) for f in scope["memory"]) or scope["user_profile"] or scope["profile_proposals"] or thread):
+        dev_m, dev_f = await _forget_dev_counts(uid) if kind == "a" else (0, 0)
+        if not (any(_fact_live(f, now) for f in scope["memory"]) or scope["user_profile"] or scope["profile_proposals"] or thread
+                or dev_m or dev_f):
             if scope["memory"]:   # только просроченные строки — стираем молча (копия не нужна: пользователь их не видит)
                 await asyncio.to_thread(db.forget_apply, uid, ctx, scope_chat, [], False, scope)
             await _forget_edit(q, FORGET_NOTHING)
@@ -9877,12 +10062,22 @@ async def on_forget_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keep = await pick_forget_keepsakes(chat_id, live)
         pick_failed = not keep
     try:
-        deleted = await asyncio.to_thread(db.forget_apply, uid, ctx, scope_chat, [f["id"] for f in keep], not is_group, scope)
+        deleted = await asyncio.to_thread(db.forget_apply, uid, ctx, scope_chat, [f["id"] for f in keep], not is_group, scope,
+                                          clear_dev=(kind == "a"))
     except Exception:
         logger.exception(f"forget: удаление не удалось uid={uid} chat={chat_id}")
         await _forget_edit(q, FORGET_FAIL)
         return
-    logger.info(f"forget: uid={uid} chat={chat_id} kind={kind} удалено фактов {deleted}, оставлено {len(keep)}")
+    dev_note = ""
+    if kind == "a":   # тред режима стёрт в транзакции forget_apply; файлы workspace — здесь (копию не пишем, это файлы самого человека)
+        _HISTORY_ANCHORS.pop(("d", uid), None)
+        try:
+            removed = await asyncio.to_thread(ws_clear, uid)
+            dev_note = f", файлов workspace {removed}"
+        except Exception:   # память уже стёрта — ответ пользователю не срываем, файлы остались (видно в /ws)
+            logger.exception(f"forget: файлы workspace не удалены uid={uid}")
+            dev_note = ", файлы workspace НЕ удалены (ошибка)"
+    logger.info(f"forget: uid={uid} chat={chat_id} kind={kind} удалено фактов {deleted}, оставлено {len(keep)}{dev_note}")
     if keep:
         facts = "\n".join(f"• {f['fact']}" for f in keep)
         await _forget_edit(q, (FORGET_DONE_KEPT if len(keep) == 2 else FORGET_DONE_KEPT_ONE).format(facts=facts))
@@ -10563,6 +10758,11 @@ async def post_init(application):
     _admin_bot = application.bot
     api_errors.set_admin_notifier(notify_admins)
     logger.info(f"Bot: @{bot_username} (ID: {context_bot_id})")
+    try:   # разовый посев счётчиков /stats из group_messages (v3.7.0): ДО начала обработки апдейтов; повтор — no-op по маркеру
+        await asyncio.to_thread(db.activity_seed,
+                                lambda ts: datetime.fromtimestamp(ts, BERLIN_TZ).strftime("%Y-%m-%d"))
+    except Exception:
+        logger.exception("activity_seed failed")
     _spawn_background_task(memory_purge_job())  # разовая чистка на старте, не блокируя запуск
     # check_fallback_models (сверка с каталогом пула) удалена 2026-12-11: пула нет.
     if miniapp_enabled():   # мини-приложение настроек: сервер внутри процесса + кнопка меню (docs/claude/miniapp.md)
@@ -11567,6 +11767,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         def _save_row(content: str) -> None:
             # _fp — «[Переслано от …] » (v2.26.0): одно место сборки, пометка в начале строки перед медиа-тегом
             db.save_group_message(chat_id, user_id, sender, _fp + content, tg_message_id=_mid)
+            _count_activity(update.message, chat_id, user_id, forwarded=bool(_fp))   # счётчик /stats (v3.7.0), сбой не роняет обработку
 
         if update.message.text:
             _save_row(update.message.text)
@@ -13169,6 +13370,7 @@ def main():
     app.add_handler(CommandHandler("managers", cmd_managers))
     app.add_handler(CommandHandler("ratelimit", cmd_ratelimit))
     app.add_handler(CommandHandler("cost", cmd_cost))
+    app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("haiku", cmd_haiku))
     app.add_handler(CommandHandler(["sonnet", "opus", "fable"], cmd_claude_gone))
     app.add_handler(CommandHandler("argon", cmd_argon))

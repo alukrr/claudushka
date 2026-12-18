@@ -205,11 +205,10 @@
   воскресный недельный обзор вместо дневного, `/review week`, `/weekly_on|off` — `docs/claude/daily-review.md` → «Недельный обзор», ТЗ `docs/claude/tz-weekly-review.md`.
 - **На потом — время обзора per-chat** **→ #17** (`/review_time`, поле в `allowed_chats`). Пока одно на всех —
   `DAILY_REVIEW_HOUR`, решение Алексея 2026-10-24: новых таблиц не делать.
-- **На потом — счётчики активности участников** **→ #18** по дням/неделям: сообщения, слова, траты бота на человека.
-  Не сейчас. Что уже есть и что нет (напр. есть ли user_id в `usage_log` для групп) — проверить при постановке.
+- ~~**Счётчики активности участников** **→ #18**~~ — СДЕЛАНО в v3.7.0 (`/stats`, `chat_activity_daily`, ТЗ `docs/claude/tz-activity-stats.md`; стенд — `docs/claude/staging-checklist-activity-stats.md`). Не сделано: экран в мини-приложении (follow-up).
 
-- **Режим разработчика (`feat/dev-mode`)**: **→ #21** (1) решить, должны ли `/forget` / `db.clear_memory` / полная очистка пользователя удалять и
-  `dev_messages`, и `data/devspace/<user_id>` (сейчас НЕ трогают); (2) на стенде откалибровать `DEV_*` лимиты по логам `PROMPT … kind=dev` и
+- **Режим разработчика (`feat/dev-mode`)**: **#21 закрыт 2026-12-18** — (1) сделано: `/forget all` стирает `dev_messages` и `data/devspace/<user_id>`;
+  (2) отложено, режимом не пользуются: на стенде откалибровать `DEV_*` лимиты по логам `PROMPT … kind=dev` и
   `usage_log` (метка `dev`), проверить что `max_tokens` ≈ 24000 без стриминга проходит SDK/пул (`timeout=` явно), в каких апдейтах альбома
   документов Telegram отдаёт подпись; (3) идеи после v1: версии файлов/diff, tool use (при фолбэке на Gemini `tools` не уходят). `docs/claude/dev-mode.md`.
 

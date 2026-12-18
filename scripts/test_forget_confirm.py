@@ -38,6 +38,7 @@ def env(tmp_path, monkeypatch):
     for uid in (U, OTHER):
         db.get_or_create_user(uid, full_name=f"U{uid}")
     monkeypatch.setattr(bot, "FORGET_BACKUP_DIR", tmp_path / "fb")
+    monkeypatch.setattr(bot, "DEVSPACE_DIR", tmp_path / "devspace")
     monkeypatch.setattr(bot, "is_admin", lambda uid: False)
     monkeypatch.setattr(bot, "chat_tier", lambda cid: "paid")
     return SimpleNamespace(tmp=tmp_path, model_calls=[])
@@ -647,3 +648,48 @@ def test_expired_rows_with_profile_still_get_warning(env):
     add_profile(U, G1)
     (text, kb), = cmd(U, G1, "supergroup")
     assert "фактов: 0" in text and kb is not None and facts(U, G1) == ["протух"]   # есть профиль — это не «нечего забывать»
+
+
+# ---- #21: /forget all стирает и режим разработчика (тред dev_messages и файлы workspace) ----
+
+def add_dev(uid, n_msgs=2, files=("a.py",)):
+    for i in range(n_msgs):
+        db.save_dev_message(uid, "user" if i % 2 == 0 else "assistant", f"dev{i}")
+    for name in files:
+        assert bot.ws_save(uid, name, b"print(1)\n")[0]
+
+
+def test_all_wipes_dev_thread_and_workspace_of_this_user_only(env, model):
+    fill(U, 2, G1)
+    add_dev(U, 3, ("a.py", "b.txt"))
+    add_dev(OTHER, 1, ("o.py",))
+    bot._HISTORY_ANCHORS[("d", U)] = 42
+    (text, kb), = cmd(U, U, "private", ["all"])
+    assert "режим разработчика" in text and "сообщений: 3" in text and "файлов: 2" in text
+    q = press(Q(go("a"), U, U, "private"))
+    assert q.edits == [bot.FORGET_DONE_PLAIN]
+    assert count("dev_messages", U) == 0 and bot.ws_list(U) == [] and ("d", U) not in bot._HISTORY_ANCHORS
+    assert count("dev_messages", OTHER) == 1 and len(bot.ws_list(OTHER)) == 1
+
+
+def test_all_text_without_dev_has_no_dev_line(env):
+    fill(U, 2, G1)
+    (text, kb), = cmd(U, U, "private", ["all"])
+    assert "режим разработчика" not in text and "переписку. " in text
+
+
+def test_all_with_only_dev_is_not_nothing(env, model):
+    add_dev(U, 1, ())
+    (text, kb), = cmd(U, U, "private", ["all"])
+    assert text != bot.FORGET_NOTHING and kb is not None
+    press(Q(go("a"), U, U, "private"))
+    assert count("dev_messages", U) == 0
+
+
+def test_private_forget_leaves_dev_mode(env, model):
+    add_fact(U, "личный", chat=None)
+    add_dev(U, 2, ("a.py",))
+    (text, kb), = cmd(U, U, "private")
+    assert "режим разработчика" not in text
+    press(Q(go("c"), U, U, "private"))
+    assert facts(U, None) == [] and count("dev_messages", U) == 2 and len(bot.ws_list(U)) == 1

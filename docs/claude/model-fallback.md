@@ -102,8 +102,8 @@ GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как после�
 - **Запрос без ключа** — проверено: **HTTP 403** `PERMISSION_DENIED`, «Permission denied on the service.» (`reason = ACCESS_DENIED`).
 - **Кончилась предоплата AI Studio — прод 2026-12-01:** **HTTP 402**, «Your prepayment credits are depleted … ai.studio/projects»
   (не 429, как предполагали по документации; инцидент в `incidents.md`).
-- **Выключенный биллинг / исчерпанная квота — НЕ проверено живьём.** Ожидаются 429 `RESOURCE_EXHAUSTED` или 403/400 с «billing» в тексте —
-  покрыты правилом выше (429/403 — всегда, 400 — по `billing`).
+- **Потолок расходов проекта — проверено 2026-11-29:** HTTP 429 `RESOURCE_EXHAUSTED` (раздел «Ответ Google на потолок расходов» ниже).
+- **Выключенный биллинг — НЕ проверено живьём.** Ожидаются 403/400 с «billing» в тексте — покрыто правилом выше (403 — всегда, 400 — по `billing`).
 
 ## Алерты админам с причиной
 `_enter_fallback(model, fb_model, exc, label, tried)` — открывает липкое окно упавшего звена, пишет WARNING `FALLBACK a → b [label] причина=<ключ> …`,
@@ -197,5 +197,5 @@ GPT «звучит как ChatGPT»; v2.21.0 вернул GPT как после�
 Месячный потолок расходов проекта Google (spend cap, ai.studio/spend) исчерпан — это НЕ конец денег на счёте. Ответ: HTTP **429**,
 `status: "RESOURCE_EXHAUSTED"`, текст «Your project has exceeded its monthly spending cap. Please go to AI Studio at
 https://ai.studio/spend to manage your project spend cap…», заголовка `Retry-After` нет. Для бота это обычный 429 Google → причина «Google: …»,
-фолбэк на пул включается, `GOOGLE_KEY_BILLING_MARKERS` править не нужно. Конец предоплаты — другой ответ, HTTP 402 (см. «Что Google отдаёт…»). Если Google ответит иначе
-(не про потолок), сохранить статус и текст без ключа сюда и в #10.
+переход на следующее звено цепочки (с 2026-12-11 пула нет — звено Claude), `GOOGLE_KEY_BILLING_MARKERS` править не нужно. Конец предоплаты — другой ответ,
+HTTP 402 (см. «Что Google отдаёт…»). #10 закрыт 2026-12-18: оба ответа записаны.
