@@ -714,5 +714,5 @@ def test_purge_job_cleans_digests(tmpdb, monkeypatch):
 
 
 def test_weekly_commands_registered_and_documented():
-    assert "/weekly_on" in bot.USER_HELP and "/weekly_off" in bot.USER_HELP and "/review week" in bot.USER_HELP
+    assert "/weekly_on" in bot.USER_HELP and "/weekly_off" in bot.USER_HELP and "/review [week]" in bot.USER_HELP
     assert "/weekly_on" in bot.ADMIN_HELP
