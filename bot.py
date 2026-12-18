@@ -5196,12 +5196,14 @@ async def daily_chat_review(context: ContextTypes.DEFAULT_TYPE):
                 continue
             usage_ctx.set((chat_id, "group", None))
             digest = None
+            since, until = _review_window()
+            # Неделя кончается днём ТОЙ выжимки, что пишем сейчас (дата until), а не _last_digest_day(): при ручном запуске джоба
+            # не в 21:00 (стенд) иначе неделя и выжимка разъезжаются на день.
+            end_day = until.astimezone(BERLIN_TZ).date()
             try:
-                since, until = _review_window()
                 digest = await build_day_digest(chat_id, since, until, "nightly")
             except Exception as e:
                 logger.error(f"Выжимка дня для {chat_id} не сохранена ({type(e).__name__}): {e}")
-            end_day = _last_digest_day()
             if chat.get("weekly_review_enabled", 1) and end_day.weekday() == WEEKLY_REVIEW_DAY:
                 try:
                     weekly = await _nightly_weekly_review(context, chat_id, end_day)
