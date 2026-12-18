@@ -37,6 +37,10 @@ db.py используется отовсюду, поэтому полная с�
 - `chat_managers` (управляющие чата: `chat_id, user_id, added_by, added_at`, PK `(chat_id, user_id)`; права админа ЭТОГО чата без админки в Telegram) — `docs/claude/group-chat.md` → «Управляющие чата»
 - `chat_review_persona` (отдельный режим характера ОБЗОРА; нет строки = «как у чата») — `docs/claude/personas.md`
 - `dev_mode` (флаг режима разработчика), `dev_messages` (его тред, отдельно от `conversations`; индекс `(user_id, id)`) — `docs/claude/dev-mode.md`
+- `review_digests` (v3.7.0, дневные выжимки для недельного обзора: PK `(chat_id, day)`, `day` — дата конца окна по Берлину, `topics`/`stats` — JSON, `source` `nightly|backfill`; `save_review_digest` — upsert, `backfill` не затирает `nightly`;
+  `get_review_digests(chat_id, day_from, day_to)`, `purge_review_digests(keep_days, today)` — дату передаёт bot.py по Берлину, не `date('now')`, `group_messages_coverage(chat_id)` → `(COUNT, MIN(timestamp))` по всем строкам, `hidden` не важен) — `docs/claude/daily-review.md` → «Недельный обзор»
+- `allowed_chats.weekly_review_enabled` (v3.7.0, `INTEGER NOT NULL DEFAULT 1`, строка в списке `ALTER` и в `CREATE TABLE`; миграция `weekly_review_flag` (`_mig_weekly_review_flag`, `_run_once`, после `banana3_default`) копирует `daily_review_enabled`;
+  `set_chat_weekly_review_enabled` по образцу `set_chat_review_enabled`; `get_review_chats()` — дневной ИЛИ недельный флаг)
 - `allowed_chats` (в т.ч. `daily_review_enabled`, `status`) — `docs/claude/daily-review.md`;
   колонки `banned` (и `users.banned`), смысл `status` как «проверена/нет» — `docs/claude/billing.md`
 - `broadcasts` / `broadcast_log` (рассылка админа бота: что слали и кому/чем кончилось; `pending` создаются сразу на всех получателей — основа `/broadcast resume`; `broadcast_recipients` — отбор активных чатов) — `docs/claude/broadcast.md`

@@ -10,6 +10,60 @@
 Перед правкой `daily_chat_review`, `cmd_review`, `/review_on`, `/review_off`,
 `run_daily` — читай этот файл.
 
+## Недельный обзор (v3.7.0, issue #16, ТЗ `docs/claude/tz-weekly-review.md`)
+`group_messages` режется до `GROUP_MESSAGES_KEEP` = 3000 строк на чат — неделя в активном чате не помещается, поэтому каждый вечер
+бот сохраняет **дневную выжимку** (темы Haiku + счётчики кода) в таблицу `review_digests`, а недельный обзор собирается из 7 выжимок.
+Чек-лист стенда — `docs/claude/staging-checklist-weekly-review.md`.
+
+| Что | Где |
+|---|---|
+| Таблица `review_digests(chat_id, day, since_ts, until_ts, human_msgs, topics, stats, source, created_at)`, PK `(chat_id, day)`; `day` — дата КОНЦА окна по Берлину; `topics` — JSON тем (формат `REVIEW_CHUNK_SYSTEM`) под `REVIEW_DIGEST_MAX_CHARS` (8000), `stats` — JSON счётчиков; `source` — `nightly`/`backfill` | `db.save_review_digest` (upsert: `nightly` перезаписывает что угодно, `backfill` — только другой `backfill`), `get_review_digests`, `purge_review_digests(keep_days, today)`, `group_messages_coverage` |
+| Флаг `allowed_chats.weekly_review_enabled` (дефолт 1); миграция `weekly_review_flag` копирует `daily_review_enabled` (кто выключил дневной — недельный не получит молча) | `db.set_chat_weekly_review_enabled`; `get_review_chats()` берёт чаты, у которых включён дневной ИЛИ недельный — что слать, решает `daily_chat_review` |
+| Настройка `weekly_review` (`/weekly_on`, `/weekly_off`, меню «Обзор»), права — `can_change` как у `review_enabled`; общий хелпер `_set_review_flag` | `docs/claude/settings.md` |
+
+**Счётчики** (`review_day_stats`, чистая функция, считает КОД, не модель): `{"human","bot","people":[{"uid","name","msgs"}]}` — люди по `uid` (ник меняется),
+имя — последняя подпись в окне, по убыванию, ≤ `REVIEW_DIGEST_PEOPLE_MAX` (15). Цифры в недельном обзоре — только отсюда.
+
+**Выжимка дня** (`build_day_digest(chat_id, since, until, source)`) — одна точка для ночи и добора: лог окна → счётчики; людей < `REVIEW_MIN_HUMAN_MSGS` — темы `[]`, модель
+не зовём; иначе `review_day_topics` (общая с веткой B дневного: `split_review_sessions` + `_review_chunk_topics`, метка `daily_review_chunk` ночью,
+`weekly_backfill` при доборе). Все части упали — темы `[]`, строка всё равно пишется. Возвращает запись: `topics` (как в БД, под лимит) и `full_topics` (без обрезки —
+дневной обзор ветки B получает их, а не урезанные до 8000, чтобы его вход не менялся).
+
+**Ночной порядок** (`daily_chat_review`, 21:00 Berlin; только `chat_tier == "paid"`, `usage_ctx` чата явный): (1) выжимка дня в своём `try` — сбой не мешает обзору;
+(2) воскресенье (`_last_digest_day().weekday() == 6`) и `weekly_review_enabled` → `_nightly_weekly_review`; ушёл — дневной этого вечера НЕ шлём
+(лог `Weekly review sent for … (вместо дневного)`); не вышел (мало данных, пустой ответ, ошибка) — идёт обычный дневной; сгенерирован, но не доставлен — повторно не
+генерируем (как у дневного); (3) иначе при `daily_review_enabled` и людях ≥ порога — дневной как раньше, но `prepare_review_input(…, topics=full_topics)`: ветка B берёт темы
+выжимки и Haiku второй раз не зовёт (пустые темы — считает сам, как раньше). Побочный эффект: в дни ветки A Haiku теперь тоже зовётся (на выжимку).
+
+**Какие дни и добор** (`_last_digest_day` — сегодня при ≥ 21:00 Berlin, иначе вчера; `_day_window(day)` — (день−1 21:00, день 21:00) через дату, в ночь перехода CET/CEST 23/25 ч).
+`collect_week_digests(chat_id, end_day)` — 7 дней `end-6 … end`; день без строки добирается из сырой истории (`source="backfill"`, метка `weekly_backfill`, пишется в БД)
+ТОЛЬКО если история покрывает окно целиком (`raw_history_covers`: `count < GROUP_MESSAGES_KEEP` или `MIN(timestamp) ≤ since`); иначе день пропущен (info в лог) и попадёт в «нет данных».
+Дней с непустыми темами меньше `WEEKLY_MIN_DAYS` (2) — обзора нет (ночью молча, по команде — «Маловато данных за неделю.»).
+
+**Вход модели** (`prepare_week_input`, чистая часть): шапка от кода (≤ `WEEKLY_HEADER_MAX_CHARS` 1500): период, сообщений людей за неделю, топ-5 участников (сумма по `uid`, имя — из самого
+свежего дня), «Нет данных: …» (дней без строки), «Тихие дни» (строка есть, тем нет); дальше дни по порядку `=== Пн 14.12 (сообщений людей: N) ===` + JSON тем под бюджет
+`(WEEKLY_INPUT_MAX_CHARS − заголовки) // дней` — все дни вместе ≤ `WEEKLY_INPUT_MAX_CHARS` (40 000 знаков ≈ 14–17k токенов). `uid` модели не показываются.
+Промпт `_weekly_review_system` — фельетон, не пересказ по дням: вступление → 4–7 блоков (сквозные сюжеты, герой недели, курьёз/провал, «цифры недели» ТОЛЬКО из шапки) → афоризм; plain text, ориентир 2500–3500 знаков,
+`out_tokens(model, 2600)`; общие с дневным фразы формата — `_REVIEW_BLOCKS_RULE`/`_REVIEW_PLAIN_RULE` (текст `_review_system` не менялся). Подпись тёзок «Ник#NNNN» режется
+по `stats.people[].name` всех дней (`week_label_entries` → `_finish_review`). Ночью — `aux_create(label="weekly_review", model=DAILY_REVIEW_MODEL_ID, max_hops=1)`, футер `WEEKLY_REVIEW_FOOTER`
+(`/weekly_off`); по команде — модель чата через `call_claude` + `dialog_params`, label `/review week chat=…`, без футера.
+
+**Пометка в транскрипте.** `REVIEW_WEEK_LABEL = "обзор недели по"`, `_review_week_note(n, start, end)` — «(обзор недели по N сообщениям за 7 дней (ДД.ММ–ДД.ММ); большинство из них вне твоего окна истории)» + темы
+(`_review_history_text(n, review, note)`, лимит `REVIEW_HISTORY_MAX_CHARS`). `REVIEW_SENT_LABEL` и `_review_sent_note` не менялись. Кортеж `REVIEW_NOTE_PREFIXES` (обе пометки с «(») —
+во ВСЕХ местах, где раньше была только дневная: `build_review_log` (прошлые обзоры в лог не попадают), `strip_leaked_service_note` (утечка → ответ отброшен), `_abuse_skip_prefixes`; новое такое место — тоже через него.
+В `_core_rules` добавлена фраза про недельную пометку (префикс кэша system сменился один раз при выкатке).
+
+**`/review week`** — права, тариф и тексты отказов как у `/review` (админ чата/управляющий, только платный; админ бота — без ограничений и без кулдауна). Кулдаун `REVIEW_WEEK_CMD_COOLDOWN_MIN` = 1440
+по `db.get_last_review_ts(chat_id, "(" + REVIEW_WEEK_LABEL)` («Недельный обзор уже был ДД.ММ ЧЧ:ММ, следующий — после …»). Дневной `/review` считает кулдаун по ОБОИМ префиксам (`max` двух вызовов): недельный
+в 21:00 → дневной `/review` до 22:00 — отказ. Неделя — 7 ЗАВЕРШЁННЫХ дней до `_last_digest_day()`: сегодняшний незавершённый день не входит. Флаг `weekly_review_enabled` команде не нужен.
+
+**Чистка.** `memory_purge_job` — четвёртым `try`: `purge_review_digests(REVIEW_DIGEST_KEEP_DAYS = 35, сегодня по Берлину)`, одна строка в лог.
+
+**Деньги и контекст.** Новое постоянное: Haiku-выжимка каждый вечер для платных групп с любым из двух флагов (копейки: Haiku $0.10/$0.50 за 1M по листу, день 60k знаков ≈ 20–25k токенов; в дни ветки A это новый вызов,
+в ветке B — тот же, что раньше, второго нет); недельный — вход ≤ ~41,5k знаков (≈ 14–17k токенов Argon), прикидка ≈ $0.1–0.15 на чат в неделю (сверить на стенде по `usage_log`: метки `daily_review_chunk`,
+`weekly_backfill`, `weekly_review`, `/review week chat=…`). Диалоговый промпт не растёт (в историю — пометка + темы ≤ 800 знаков, как у дневного); выжимки только во входе недельного обзора, не в system.
+Тест — `scripts/test_weekly_review.py`.
+
 ## Обзор за сутки с блоками тем (v1.10.0, ТЗ `docs/claude/tz-daily-review-topics.md`)
 Разделы ниже («Три проблемы…», «Пометка… (v1.7.1)») — история прежней версии (последние 100 сообщений дня, 1000–1200
 знаков); актуальное поведение — здесь. Чек-лист стенда — `docs/claude/staging-checklist-review-topics.md`.
