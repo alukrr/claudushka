@@ -76,6 +76,9 @@ def _variants():
             ("badid", ["toxic", "x"])]),
         ("review_on", "review_enabled", True, [("plain", [])]),
         ("review_off", "review_enabled", False, [("plain", [])]),
+        # v3.9.0: недельный обзор — новая настройка, эталон ДОБАВЛЕН осознанно (остальные записи не менялись)
+        ("weekly_on", "weekly_review", True, [("plain", [])]),
+        ("weekly_off", "weekly_review", False, [("plain", [])]),
         ("searchmode", "search_mode", None, [
             ("show", []), ("set_haiku", ["haiku"]), ("set_upper", ["TAVILY"]), ("bad", ["zzz"]),
             ("foreign_set", ["haiku", f]), ("unknown_set", ["haiku", u]), ("badid", ["haiku", "x"])]),
@@ -135,14 +138,16 @@ class FakeMsg:
         self.sink.append(text)
 
 
-def _state(chat_ids) -> dict:
-    """Строки настроек (сырые) для интересующих чатов."""
+def _state(chat_ids, weekly: bool = False) -> dict:
+    """Строки настроек (сырые) для интересующих чатов. weekly — у случаев недельного обзора в строку allowed_chats первой
+    колонкой добавлен weekly_review_enabled (у старых случаев состав колонок прежний — эталон не менялся)."""
     c = db.get_conn()
     out = {}
     try:
         for table, cols in (("chat_models", "model"), ("chat_image_provider", "provider"), ("chat_persona", "persona"),
                             ("chat_review_persona", "persona"), ("chat_search_mode", "mode"),
-                            ("allowed_chats", "daily_review_enabled, activity_percent, autoignore_enabled")):
+                            ("allowed_chats", ("weekly_review_enabled, " if weekly else "")
+                             + "daily_review_enabled, activity_percent, autoignore_enabled")):
             for cid in chat_ids:
                 row = c.execute(f"SELECT {cols} FROM {table} WHERE chat_id = ?", (cid,)).fetchone()
                 if row is not None:   # только существующие строки (эталон компактнее)
@@ -194,6 +199,8 @@ def run_case(case: dict, tmp_path: Path, monkeypatch) -> dict:
         coro = bot.cmd_review_persona(update, context)
     elif kind == "review_enabled":
         coro = bot._set_chat_review_enabled(update, context, case["value"])
+    elif kind == "weekly_review":
+        coro = bot._set_review_flag(update, context, "weekly_review", "Недельный", case["value"])
     elif kind == "search_mode":
         coro = bot.cmd_searchmode(update, context)
     elif kind == "activity":
@@ -203,15 +210,18 @@ def run_case(case: dict, tmp_path: Path, monkeypatch) -> dict:
     else:
         raise AssertionError(kind)
     asyncio.run(coro)
-    return {"replies": sink, "probes": probes, "state": _state([cur_chat, FOREIGN, UNKNOWN])}
+    return {"replies": sink, "probes": probes, "state": _state([cur_chat, FOREIGN, UNKNOWN], kind == "weekly_review")}
 
 
-def record(path: Path = GOLDEN):
-    """ОДНОРАЗОВО, на нетронутом коде: записать эталон. После рефакторинга НЕ перезаписывать."""
+def record(path: Path = GOLDEN, only=None):
+    """ОДНОРАЗОВО, на нетронутом коде: записать эталон. После рефакторинга НЕ перезаписывать.
+    only — набор kind: дописать в существующий эталон только эти случаи (v3.9.0: `{"weekly_review"}`)."""
     import pytest as _pt
     mp = _pt.MonkeyPatch()
-    result = {}
+    result = json.loads(path.read_text(encoding="utf-8")) if only else {}
     for case in all_cases():
+        if only and case["kind"] not in only:
+            continue
         tmp = Path(tempfile.mkdtemp(prefix="settings_rec_"))
         try:
             result[case["id"]] = run_case(case, tmp, mp)

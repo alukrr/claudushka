@@ -26,7 +26,7 @@ from telegram.constants import ReactionEmoji
 from telegram.error import BadRequest, ChatMigrated, Forbidden, NetworkError, RetryAfter, TelegramError, TimedOut
 from telegram.request import BaseRequest, HTTPXRequest
 import httpx
-from datetime import datetime, timedelta, time as dt_time
+from datetime import date, datetime, timedelta, time as dt_time
 from zoneinfo import ZoneInfo
 from telegram.ext import (
     Application, ApplicationHandlerStop, BaseUpdateProcessor, CallbackQueryHandler, CommandHandler, MessageHandler, ChatMemberHandler,
@@ -3114,7 +3114,7 @@ def _core_rules() -> str:
         "Пример: пользователь просит нарисовать кота — ты отвечаешь «Щас будет!» и добавляешь новой строкой [[DRAW: a fluffy orange cat sitting on a windowsill, soft light]]. "
         "Картинка по умолчанию обычного размера; если пользователь прямо просит высокое качество, обои, печать или «в 2к» — пиши [[DRAW 2K: ...]], в остальных случаях только [[DRAW: ...]]. "
         f"В истории чата ты можешь увидеть свои прошлые сообщения вида «{_draw_sent_note('...')}» — это служебная пометка о том, что картинка УЖЕ была отправлена раньше, а не образец, который надо копировать. "
-        f"Свои реплики-обзоры дня в истории группы могут начинаться с пометки «{_review_sent_note('N')}» — это служебная запись, не копируй её в ответы; "
+        f"Свои реплики-обзоры дня в истории группы могут начинаться с пометки «{_review_sent_note('N')}» и обзоров недели — «({REVIEW_WEEK_LABEL} N сообщениям за 7 дней …)» — это служебная запись, не копируй её в ответы; "
         "обзор был настоящий, даже если событий из него не видно в твоём окне истории. "
         "Чтобы нарисовать картинку СЕЙЧАС, нужен именно маркер [[DRAW: ...]] в двойных квадратных скобках — никогда не пиши «Нарисовала картинку: <промпт>» обычным текстом вместо маркера, иначе промпт по-английски утечёт в чат, а картинка не появится вообще. "
         "Не отрицай эти возможности и не говори что не можешь работать с изображениями — это неправда. "
@@ -4847,6 +4847,23 @@ REVIEW_CMD_COOLDOWN_MIN = 60   # /review не-админу бота: не чащ
 REVIEW_CHUNK_PARALLEL = 4
 TELEGRAM_MSG_LIMIT = 4096
 
+# --- Недельный обзор (v3.9.0, ТЗ docs/claude/tz-weekly-review.md, docs/claude/daily-review.md → «Недельный обзор») ---
+WEEKLY_REVIEW_FOOTER = "Отключить недельный обзор: /weekly_off (админ чата)"
+WEEKLY_REVIEW_DAY = 6                  # воскресенье (date.weekday()) по Берлину — недельный обзор вместо дневного
+WEEKLY_MIN_DAYS = 2                    # меньше дней с непустыми темами — обзора нет
+WEEKLY_INPUT_MAX_CHARS = 40000         # JSON тем всех дней во входе итогового вызова (инвариант «лимит по размеру»)
+WEEKLY_HEADER_MAX_CHARS = 1500         # шапка с цифрами недели — поверх WEEKLY_INPUT_MAX_CHARS
+WEEKLY_TOP_PEOPLE = 5                  # «топ участников недели» в шапке
+REVIEW_DIGEST_PEOPLE_MAX = 15          # людей в счётчиках одной дневной выжимки
+REVIEW_DIGEST_MAX_CHARS = 8000         # JSON тем одной выжимки в БД
+REVIEW_DIGEST_KEEP_DAYS = 35           # сколько дней хранить выжимки (memory_purge_job)
+REVIEW_WEEK_CMD_COOLDOWN_MIN = 1440    # `/review week` не-админу бота: не чаще раза в сутки на чат
+# Бюджет max_tokens недельного итога сверх запаса модели. Не 2600, как «видимый» ориентир: Argon у Google думает без потолка
+# (thinkingConfig для Pro не шлём), и на стенде 2026-12-18 недельный вход в 1,8k знаков съел 6600 токенов рассуждениями при пустом тексте;
+# с 8000 (+4000 запаса) — 6879 и 8851 токенов всего, из них рассуждений до 7636. Берём 12000 (+4000) с запасом под вход до 40k знаков.
+# Платятся только сгенерированные токены.
+WEEKLY_REVIEW_OUT_TOKENS = 12000
+
 
 def _review_window(now: datetime | None = None) -> tuple[datetime, datetime]:
     """Окно ежедневного обзора: с DAILY_REVIEW_HOUR вчера до now. Через дату, не now-24h:
@@ -4863,14 +4880,14 @@ def _clip(text: str, limit: int) -> str:
 
 def build_review_log(rows: list[dict]) -> list[dict]:
     """Строки group_messages окна → записи лога [{ts, line, is_bot}] (по возрастанию времени).
-    Прошлый обзор (is_bot и текст начинается с «(обзор дня по») выкидываем — иначе Opus пересказывает вчерашнее.
+    Прошлый обзор (is_bot и текст начинается с «(обзор дня по» / «(обзор недели по», `REVIEW_NOTE_PREFIXES`) выкидываем — иначе Opus пересказывает вчерашнее.
     Формат строки «HH:MM Имя: текст» (Берлин); у тёзок окна обзора — «Имя#NNNN» (`group_sender_labels`), записи несут `uid`/`label`
     для карточки смены ника (`participants_note`)."""
     labels = sender_labels_list(rows)
     out = []
     for idx, r in enumerate(rows):
         text = r.get("text") or ""
-        if r.get("is_bot") and text.startswith(f"({REVIEW_SENT_LABEL}"):
+        if r.get("is_bot") and text.startswith(REVIEW_NOTE_PREFIXES):
             continue
         limit = REVIEW_BOT_MSG_CHARS if r.get("is_bot") else REVIEW_USER_MSG_CHARS
         hhmm = datetime.fromtimestamp(r["ts"], BERLIN_TZ).strftime("%H:%M")
@@ -4961,18 +4978,20 @@ REVIEW_CHUNK_SYSTEM = (
 )
 
 
-async def _review_chunk_topics(chat_id: int, idx: int, chunk: list[dict]) -> list[dict] | None:
-    """Выжимка одной части Haiku → список тем. Сбой/пустой ответ → None (часть пропускается, обзор не падает)."""
+async def _review_chunk_topics(chat_id: int, idx: int, chunk: list[dict],
+                               label: str = "daily_review_chunk") -> list[dict] | None:
+    """Выжимка одной части Haiku → список тем. Сбой/пустой ответ → None (часть пропускается, обзор не падает).
+    label — метка расхода: ночью и по /review — `daily_review_chunk`, добор выжимок недельного обзора — `weekly_backfill`."""
     try:
         resp = await aux_create(
-            label="daily_review_chunk",
+            label=label,
             model=DEFAULT_MODEL_ID,
             **aux_params(),
             max_tokens=out_tokens(DEFAULT_MODEL_ID, 2000),
             system=REVIEW_CHUNK_SYSTEM,
             messages=[{"role": "user", "content": "\n".join(e["line"] for e in chunk)}],
         )
-        data = api_errors.parse_json_lenient(response_text(resp), "{", label="daily_review_chunk")
+        data = api_errors.parse_json_lenient(response_text(resp), "{", label=label)
         topics = data.get("topics") if isinstance(data, dict) else None
         topics = [t for t in (topics or []) if isinstance(t, dict)]
         if not topics:
@@ -4984,6 +5003,13 @@ async def _review_chunk_topics(chat_id: int, idx: int, chunk: list[dict]) -> lis
         return None
 
 
+# Общие фразы формата дневного и недельного обзора — один источник (текст дневного не менять: на нём настроен вывод).
+_REVIEW_BLOCKS_RULE = ("Блоки отделяй пустой строкой. Мелочь, не тянущую на тему, не перечисляй; "
+                       "не старайся упомянуть всех. ")
+_REVIEW_PLAIN_RULE = ("Пиши на языке чата, обычным текстом без markdown-разметки "
+                      "(звёздочки, решётки, обратные кавычки не нужны). ")
+
+
 def _review_system(chat_id: int) -> str:
     return (
         f"Ты Клодушка. Подача обзора (режим характера обзора): {persona_review_style(chat_id)}. "
@@ -4993,34 +5019,46 @@ def _review_system(chat_id: int) -> str:
         "не используй заготовленную фразу про то, что ты AI). "
         "Блок темы: короткий заголовок, когда это было (утро/день/вечер или время), кто участвовал, и 2-4 предложения "
         "с подачей твоего режима: кто с кем дружит/троллит/спорит, чей звёздный час, чей провал. Эмодзи в начале блока — можно. "
-        "Блоки отделяй пустой строкой. Мелочь, не тянущую на тему, не перечисляй; не старайся упомянуть всех. "
+        + _REVIEW_BLOCKS_RULE +
         "Если подряд идущие блоки или выжимки про одну и ту же тему — объедини их. "
-        "Пиши на языке чата, обычным текстом без markdown-разметки (звёздочки, решётки, обратные кавычки не нужны). "
+        + _REVIEW_PLAIN_RULE +
         "Объём — ориентир 2000-3000 знаков; оборванный на середине текст хуже короткого."
     )
 
 
-async def prepare_review_input(chat_id: int, entries: list[dict]) -> tuple[str, str] | None:
+async def review_day_topics(chat_id: int, entries: list[dict], label: str = "daily_review_chunk") -> tuple[list[dict], int, int]:
+    """Лог → темы по частям Haiku (`split_review_sessions` + `_review_chunk_topics`, до REVIEW_CHUNK_PARALLEL параллельно).
+    Возвращает (темы, число частей, сколько частей упало/пусто). Общая часть ветки B дневного обзора и выжимки недельного."""
+    chunks = split_review_sessions(entries)
+    sem = asyncio.Semaphore(REVIEW_CHUNK_PARALLEL)
+
+    async def one(i, c):
+        async with sem:
+            return await _review_chunk_topics(chat_id, i, c, label)
+
+    results = await asyncio.gather(*(one(i, c) for i, c in enumerate(chunks)))
+    topics = [t for r in results if r for t in r]
+    return topics, len(chunks), sum(1 for r in results if not r)
+
+
+async def prepare_review_input(chat_id: int, entries: list[dict], topics: list[dict] | None = None) -> tuple[str, str] | None:
     """Лог → (ветка 'A'|'B', текст user-сообщения для итогового вызова). None — все выжимки упали.
-    Все вызовы Haiku идут в usage_ctx вызывающего (чат выставлен до вызова)."""
+    Все вызовы Haiku идут в usage_ctx вызывающего (чат выставлен до вызова). `topics` — готовые темы дня (ночная выжимка
+    недельного обзора): ветка B берёт их и Haiku заново НЕ зовёт; ветка A их не использует."""
     log_text = "\n".join(e["line"] for e in entries)
     # Смена ника: тот же текст, что в хвосте диалога, отдельной строкой ПЕРЕД логом (обзор не кэшируется).
     note = participants_note([(e.get("uid"), e.get("label")) for e in entries if not e["is_bot"] and e.get("uid") is not None], chat_id)
     note_line = note + "\n" if note else ""
     if REVIEW_SINGLE_MAX_CHARS and len(log_text) <= REVIEW_SINGLE_MAX_CHARS:
         return "A", (f"Вот сообщения за период (время по Берлину). Сначала про себя выдели темы дня, потом пиши обзор:\n{note_line}{log_text}")
-    chunks = split_review_sessions(entries)
-    sem = asyncio.Semaphore(REVIEW_CHUNK_PARALLEL)
-
-    async def one(i, c):
-        async with sem:
-            return await _review_chunk_topics(chat_id, i, c)
-
-    results = await asyncio.gather(*(one(i, c) for i, c in enumerate(chunks)))
-    topics = [t for r in results if r for t in r]
-    if not topics:
-        logger.warning(f"Дневной обзор: все {len(chunks)} выжимок пусты/упали, chat={chat_id}")
-        return None
+    if topics:
+        n_chunks, n_failed, src = 0, 0, "из ночной выжимки"
+    else:
+        topics, n_chunks, n_failed = await review_day_topics(chat_id, entries)
+        src = f"частей={n_chunks}, упало={n_failed}"
+        if not topics:
+            logger.warning(f"Дневной обзор: все {n_chunks} выжимок пусты/упали, chat={chat_id}")
+            return None
     tail, size = [], 0
     for e in reversed(entries[-REVIEW_RAW_TAIL_MSGS:]):
         size += len(e["line"]) + 1
@@ -5028,7 +5066,7 @@ async def prepare_review_input(chat_id: int, entries: list[dict]) -> tuple[str, 
             break
         tail.append(e["line"])
     tail.reverse()
-    logger.info(f"Дневной обзор B: chat={chat_id}, частей={len(chunks)}, упало={sum(1 for r in results if not r)}, тем={len(topics)}")
+    logger.info(f"Дневной обзор B: chat={chat_id}, {src}, тем={len(topics)}")
     return "B", (
         note_line +
         "Лог дня был слишком большим, поэтому вот выжимки тем по частям лога (JSON, по порядку времени; "
@@ -5067,24 +5105,272 @@ def collect_review_entries(chat_id: int) -> tuple[list[dict], int]:
     return entries, sum(1 for e in entries if not e["is_bot"])
 
 
+# --- Недельный обзор: дневные выжимки и сборка недели (ТЗ docs/claude/tz-weekly-review.md) ---
+
+_WEEKDAYS_RU = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+
+
+def _day_label(d: date) -> str:
+    return f"{_WEEKDAYS_RU[d.weekday()]} {d:%d.%m}"
+
+
+def _last_digest_day(now: datetime | None = None) -> date:
+    """Дата (Берлин) последнего ЗАВЕРШЁННОГО окна обзора: сегодня, если уже DAILY_REVIEW_HOUR:00 и позже, иначе вчера.
+    Окно дня D — (D-1 21:00, D 21:00); `day` выжимки — дата его конца."""
+    now = (now or _berlin_now()).astimezone(BERLIN_TZ)
+    return now.date() if now.hour >= DAILY_REVIEW_HOUR else now.date() - timedelta(days=1)
+
+
+def _day_window(day: date) -> tuple[datetime, datetime]:
+    """Окно выжимки дня `day`: (вчера 21:00, day 21:00) по BERLIN_TZ — через дату, как `_review_window` (ночь перехода CET/CEST)."""
+    return (datetime.combine(day - timedelta(days=1), dt_time(DAILY_REVIEW_HOUR, 0), tzinfo=BERLIN_TZ),
+            datetime.combine(day, dt_time(DAILY_REVIEW_HOUR, 0), tzinfo=BERLIN_TZ))
+
+
+def review_day_stats(entries: list[dict]) -> dict:
+    """Счётчики дня по записям `build_review_log` — считает код, не модель (цифры недельного обзора — только отсюда).
+    {"human": N, "bot": M, "people": [{"uid", "name", "msgs"}…]}: люди — по `uid` (ник меняется и совпадает у разных людей),
+    имя — последняя подпись этого uid в окне, по убыванию `msgs` (при равенстве — кто написал раньше), не больше
+    REVIEW_DIGEST_PEOPLE_MAX. Сообщения без uid идут в `human`, но не в `people`. Чистая функция."""
+    human = bot_n = 0
+    people: dict = {}
+    for e in entries:
+        if e.get("is_bot"):
+            bot_n += 1
+            continue
+        human += 1
+        uid = e.get("uid")
+        if uid is None:
+            continue
+        p = people.setdefault(uid, {"uid": uid, "name": "", "msgs": 0})
+        p["msgs"] += 1
+        p["name"] = e.get("label") or p["name"]
+    ranked = sorted(people.values(), key=lambda p: -p["msgs"])[:REVIEW_DIGEST_PEOPLE_MAX]
+    return {"human": human, "bot": bot_n, "people": ranked}
+
+
+def _topics_for_db(topics: list[dict]) -> list[dict]:
+    """Темы выжимки под REVIEW_DIGEST_MAX_CHARS (`_cap_topics` режет цитаты → моменты → хвост). `_cap_topics` в крайнем случае
+    обрезает строку посреди JSON — тогда оставляем только заголовок и суть первой темы, чтобы строка БД всегда читалась."""
+    if not topics:
+        return []
+    s = _cap_topics(topics, REVIEW_DIGEST_MAX_CHARS)
+    try:
+        return json.loads(s)
+    except ValueError:
+        t = topics[0]
+        return [{"title": _clip(str(t.get("title", "")), 200), "gist": _clip(str(t.get("gist", "")), 800)}]
+
+
+async def build_day_digest(chat_id: int, since: datetime, until: datetime, source: str,
+                           entries: list[dict] | None = None) -> dict | None:
+    """Выжимка дня: сообщения окна → лог → счётчики (код) + темы (Haiku, `review_day_topics`) → строка `review_digests`.
+    Одна точка для ночного джоба (`source="nightly"`, метка `daily_review_chunk`) и добора недельного обзора (`"backfill"`,
+    `weekly_backfill`). Людей меньше REVIEW_MIN_HUMAN_MSGS — темы [], модель не зовём; все части упали — тоже [] (warning),
+    строка пишется всё равно (счётчики честные). `day` — дата `until` по Берлину. `entries` — уже собранный лог окна (джоб
+    его уже читал). Возвращает запись: `topics` — как в БД (под лимит), `full_topics` — без обрезки (дневному обзору
+    ветки B: его вход режет сам `_cap_topics` по своему, большему лимиту)."""
+    if entries is None:
+        rows = db.get_group_messages_range(chat_id, int(since.timestamp()), int(until.timestamp()))
+        entries = build_review_log(rows)
+    stats = review_day_stats(entries)
+    topics: list[dict] = []
+    if stats["human"] >= REVIEW_MIN_HUMAN_MSGS:
+        label = "daily_review_chunk" if source == "nightly" else "weekly_backfill"
+        topics, n_chunks, n_failed = await review_day_topics(chat_id, entries, label)
+        if not topics:
+            logger.warning(f"Выжимка дня: все {n_chunks} частей пусты/упали, chat={chat_id}, source={source}")
+        elif n_failed:
+            logger.warning(f"Выжимка дня: упало частей {n_failed} из {n_chunks}, chat={chat_id}, source={source}")
+    day = until.astimezone(BERLIN_TZ).date().isoformat()
+    db_topics = _topics_for_db(topics)
+    db.save_review_digest(chat_id, day, int(since.timestamp()), int(until.timestamp()), stats["human"],
+                          json.dumps(db_topics, ensure_ascii=False), json.dumps(stats, ensure_ascii=False), source)
+    return {"chat_id": chat_id, "day": day, "since_ts": int(since.timestamp()), "until_ts": int(until.timestamp()),
+            "human_msgs": stats["human"], "topics": db_topics, "full_topics": topics, "stats": stats, "source": source}
+
+
+def raw_history_covers(count: int, min_ts: int | None, since_ts: int) -> bool:
+    """Сырая история `group_messages` покрывает окно, начинающееся в `since_ts`, целиком: ничего не срезано
+    (`count < GROUP_MESSAGES_KEEP`) или самая старая строка не позже начала окна."""
+    return count < db.GROUP_MESSAGES_KEEP or (min_ts is not None and min_ts <= since_ts)
+
+
+async def collect_week_digests(chat_id: int, end_day: date) -> list[dict]:
+    """Выжимки 7 дней (end-6 … end) по возрастанию. День без строки добирается из сырой истории (`source="backfill"`, пишется в БД),
+    только если она покрывает окно дня целиком (`raw_history_covers`); иначе день пропущен (info в лог) — недельный обзор честно
+    скажет «нет данных». Добор идёт под usage_ctx вызывающего (ночью — чат цикла, по команде — gate_update), метка `weekly_backfill`."""
+    days = [end_day - timedelta(days=i) for i in range(6, -1, -1)]
+    have = {d["day"]: d for d in db.get_review_digests(chat_id, days[0].isoformat(), end_day.isoformat())}
+    count, min_ts = db.group_messages_coverage(chat_id)
+    out = []
+    for d in days:
+        row = have.get(d.isoformat())
+        if row is None:
+            since, until = _day_window(d)
+            if raw_history_covers(count, min_ts, int(since.timestamp())):
+                try:
+                    row = await build_day_digest(chat_id, since, until, "backfill")
+                except Exception as e:
+                    logger.warning(f"Добор выжимки {d.isoformat()} упал, chat={chat_id}: {type(e).__name__}: {e}")
+            else:
+                logger.info(f"Недельный обзор: день {d.isoformat()} пропущен, сырая история не покрывает окно, chat={chat_id}")
+        if row:
+            out.append(row)
+    return out
+
+
+def prepare_week_input(digests: list[dict], end_day: date) -> tuple[str, dict]:
+    """Выжимки недели → (текст user-сообщения итогового вызова, мета). Чистая функция (без I/O).
+    Шапка от кода (≤ WEEKLY_HEADER_MAX_CHARS): период, сообщения людей за неделю, топ-WEEKLY_TOP_PEOPLE участников (сумма по
+    `uid`, имя — из самого свежего дня), дни без данных / тихие. Цифры в обзоре — только отсюда. Затем дни по порядку:
+    «=== Пн 14.12 (сообщений людей: N) ===» + JSON тем дня под бюджет `(WEEKLY_INPUT_MAX_CHARS − заголовки) // дней`, так что
+    все дни вместе ≤ WEEKLY_INPUT_MAX_CHARS. `uid` в текст не попадают. Мета: human, start, end, topic_days."""
+    days = [end_day - timedelta(days=i) for i in range(6, -1, -1)]
+    by_day = {d["day"]: d for d in digests}
+    total = sum(int(d.get("human_msgs") or 0) for d in digests)
+    agg: dict = {}
+    for d in digests:                                    # по возрастанию дней: имя перезаписывается самым свежим
+        for p in (d.get("stats") or {}).get("people", []):
+            if p.get("uid") is None:
+                continue
+            a = agg.setdefault(p["uid"], {"name": "", "msgs": 0})
+            a["msgs"] += int(p.get("msgs") or 0)
+            a["name"] = p.get("name") or a["name"]
+    top = sorted(agg.values(), key=lambda a: -a["msgs"])[:WEEKLY_TOP_PEOPLE]
+    missing = [_day_label(x) for x in days if x.isoformat() not in by_day]
+    with_topics = [(x, by_day[x.isoformat()]) for x in days if x.isoformat() in by_day and by_day[x.isoformat()].get("topics")]
+    quiet = [_day_label(x) for x in days if x.isoformat() in by_day and not by_day[x.isoformat()].get("topics")]
+    head = [f"Период: {days[0]:%d.%m}–{end_day:%d.%m}. Сообщений людей за неделю: {total}."]
+    if top:
+        head.append("Самые активные (сообщений): " + ", ".join(f"{_clip(a['name'], 40)} — {a['msgs']}" for a in top) + ".")
+    if missing:
+        head.append("Нет данных: " + ", ".join(missing) + ".")
+    if quiet:
+        head.append("Тихие дни (мало сообщений, тем нет): " + ", ".join(quiet) + ".")
+    head.append("Ниже выжимки тем по дням (JSON). Цифры для обзора бери только из этой шапки.")
+    header = "\n".join(head)[:WEEKLY_HEADER_MAX_CHARS]
+    headings = [f"=== {_day_label(x)} (сообщений людей: {int(d.get('human_msgs') or 0)}) ===\n" for x, d in with_topics]
+    budget = (WEEKLY_INPUT_MAX_CHARS - sum(len(h) for h in headings) - len(headings)) // max(1, len(headings))
+    sections = [h + _cap_topics(d["topics"], budget) for h, (x, d) in zip(headings, with_topics)]
+    text = header + "\n\n" + "\n".join(sections)
+    return text, {"human": total, "start": days[0], "end": end_day, "topic_days": len(with_topics)}
+
+
+def week_label_entries(digests: list[dict]) -> list[dict]:
+    """Подписи участников недели в виде псевдо-записей `[{"label": имя}]` — для `_finish_review`/`review_suffixed_labels`:
+    «Ник#NNNN» тёзок режется и в недельном тексте (имена берутся из `stats.people[].name` всех дней)."""
+    return [{"label": p["name"]} for d in digests for p in (d.get("stats") or {}).get("people", []) if p.get("name")]
+
+
+async def weekly_review_input(chat_id: int, end_day: date) -> tuple[str, dict, list[dict]] | None:
+    """Выжимки недели (с добором) → (user-сообщение, мета, подписи для `_finish_review`). None — мало данных:
+    дней с непустыми темами < WEEKLY_MIN_DAYS."""
+    digests = await collect_week_digests(chat_id, end_day)
+    text, meta = prepare_week_input(digests, end_day)
+    if meta["topic_days"] < WEEKLY_MIN_DAYS:
+        logger.info(f"Недельный обзор: мало данных (дней с темами {meta['topic_days']} < {WEEKLY_MIN_DAYS}), chat={chat_id}")
+        return None
+    return text, meta, week_label_entries(digests)
+
+
+def _weekly_review_system(chat_id: int) -> str:
+    return (
+        f"Ты Клодушка. Подача обзора (режим характера обзора): {persona_review_style(chat_id)}. "
+        "Напиши обзор чата за неделю — это маленький фельетон, а не пересказ по дням. На входе шапка с цифрами недели и "
+        "выжимки тем по дням (JSON). "
+        "Структура: 1) вступление в 1-3 предложения — сюжет недели; 2) 4-7 блоков: сквозные сюжеты (что тянулось несколько "
+        "дней), герой недели, курьёз или провал недели, «цифры недели»; 3) в самом конце одна короткая фраза-афоризм или "
+        "шутка, которая подводит итог именно ЭТОЙ неделе (придумай новую, не заготовку про то, что ты AI). "
+        "Одну и ту же тему из разных дней объединяй в один сквозной сюжет, а не пересказывай день за днём. "
+        "«Цифры недели» бери ТОЛЬКО из шапки (число сообщений, самые активные, дни без данных); никаких выдуманных или "
+        "самостоятельно посчитанных чисел. "
+        + _REVIEW_BLOCKS_RULE
+        + _REVIEW_PLAIN_RULE +
+        "Объём — ориентир 2500-3500 знаков; оборванный на середине текст хуже короткого."
+    )
+
+
+async def _nightly_weekly_review(context, chat_id: int, end_day: date) -> str:
+    """Воскресный недельный обзор ночного джоба: сборка, вызов (та же модель и цепочка, что у дневного), отправка с футером,
+    запись в историю. 'sent' — ушёл; 'none' — не вышел (мало данных / пустой ответ → шлём обычный дневной);
+    'undelivered' — сгенерирован, но не доставлен (деньги потрачены; повторно не генерируем, как у дневного)."""
+    prepared = await weekly_review_input(chat_id, end_day)
+    if not prepared:
+        return "none"
+    user_content, meta, label_entries = prepared
+    response = await aux_create(
+        label="weekly_review",
+        model=DAILY_REVIEW_MODEL_ID,
+        max_hops=1,          # та же цепочка, что у дневного: Argon у Google → Neon у Google, без Claude
+        max_tokens=out_tokens(DAILY_REVIEW_MODEL_ID, WEEKLY_REVIEW_OUT_TOKENS),
+        system=_weekly_review_system(chat_id),
+        messages=[{"role": "user", "content": user_content}],
+    )
+    review = _finish_review(response, chat_id, "Недельный обзор", label_entries)
+    if not review:
+        return "none"
+    first_id = None
+    try:
+        for part in split_telegram_text(review, WEEKLY_REVIEW_FOOTER):
+            m = await context.bot.send_message(chat_id=chat_id, text=part)
+            first_id = first_id or _sent_id(m)
+    except Exception as e:
+        logger.error(f"Weekly review for {chat_id}: сгенерирован, но не доставлен ({type(e).__name__}): {e}")
+        return "undelivered"
+    try:
+        db.save_group_message(chat_id, context_bot_id, "Клодушка",
+                              _review_history_text(meta["human"], review,
+                                                   _review_week_note(meta["human"], meta["start"], meta["end"])),
+                              is_bot=True, tg_message_id=first_id)
+    except Exception as e:
+        logger.error(f"Weekly review for {chat_id}: доставлен, но не записан в историю ({type(e).__name__}): {e}")
+    logger.info(f"Weekly review sent to {chat_id} ({meta['topic_days']} дней с темами, {meta['human']} msgs)")
+    return "sent"
+
+
 async def daily_chat_review(context: ContextTypes.DEFAULT_TYPE):
-    """Ежедневный обзор — только paid-группы, не забаненные, с включённым флагом.
-    Окно — с DAILY_REVIEW_HOUR вчера до запуска; влезает в REVIEW_SINGLE_MAX_CHARS — один вызов Opus (A),
-    иначе выжимки частей Haiku + итог Opus (B). Модель итога — Opus независимо от модели чата; стоимость идёт
-    в usage_log с billed=1 (chat_id выставляется явно на каждый чат цикла: у джоба нет апдейта → нет gate_update).
-    Free-чатам обзор не шлём, флаг daily_review_enabled при этом не трогаем."""
+    """Ночной джоб 21:00 — только paid-группы, не забаненные. Для каждого чата: (1) дневная выжимка в `review_digests`
+    (`build_day_digest`, сбой не мешает обзору); (2) в воскресенье при `weekly_review_enabled` — недельный обзор
+    (`_nightly_weekly_review`), ушёл — дневной этого вечера не шлём; (3) иначе (или недельный не вышел) — дневной при
+    `daily_review_enabled`. Дневной: окно — с DAILY_REVIEW_HOUR вчера до запуска; влезает в REVIEW_SINGLE_MAX_CHARS — один
+    вызов (A), иначе выжимки частей Haiku + итог (B; темы берёт из ночной выжимки, второго прохода Haiku нет). Модель итога —
+    `DAILY_REVIEW_MODEL_ID` независимо от модели чата; стоимость идёт в usage_log с billed=1 (chat_id выставляется явно на
+    каждый чат цикла: у джоба нет апдейта → нет gate_update). Free-чатам обзор и выжимки не делаем, флаги не трогаем."""
     try:
         for chat in db.get_review_chats():
             chat_id = chat["chat_id"]
             if chat_tier(chat_id) != "paid":
                 continue
+            usage_ctx.set((chat_id, "group", None))
+            digest = None
+            since, until = _review_window()
+            # Неделя кончается днём ТОЙ выжимки, что пишем сейчас (дата until), а не _last_digest_day(): при ручном запуске джоба
+            # не в 21:00 (стенд) иначе неделя и выжимка разъезжаются на день.
+            end_day = until.astimezone(BERLIN_TZ).date()
+            try:
+                digest = await build_day_digest(chat_id, since, until, "nightly")
+            except Exception as e:
+                logger.error(f"Выжимка дня для {chat_id} не сохранена ({type(e).__name__}): {e}")
+            if chat.get("weekly_review_enabled", 1) and end_day.weekday() == WEEKLY_REVIEW_DAY:
+                try:
+                    weekly = await _nightly_weekly_review(context, chat_id, end_day)
+                except Exception as e:
+                    logger.error(f"Weekly review for {chat_id}: не сгенерирован ({type(e).__name__}): {e}")
+                    weekly = "none"
+                if weekly == "sent":
+                    logger.info(f"Weekly review sent for {chat_id} (вместо дневного)")
+                if weekly != "none":
+                    continue
+            if not chat.get("daily_review_enabled", 1):
+                continue
             entries, human = collect_review_entries(chat_id)
             if human < REVIEW_MIN_HUMAN_MSGS:
                 continue
-            usage_ctx.set((chat_id, "group", None))
             _delivered = False   # обзор ушёл в чат — для лога ошибки (различаем «не сгенерирован» и «не записан»)
             try:
-                prepared = await prepare_review_input(chat_id, entries)
+                # пустые темы выжимки (все части упали) — не повод пропускать: дневной посчитает их сам, как раньше
+                prepared = await prepare_review_input(chat_id, entries, (digest or {}).get("full_topics") or None)
                 if not prepared:
                     continue
                 branch, user_content = prepared
@@ -5245,6 +5531,10 @@ def _draw_sent_note(prompt: str) -> str:
 # видит только окно GROUP_TRANSCRIPT_LIMIT — иначе модель не находит событий обзора в своей истории и «признаётся»,
 # что выдумала его (инцидент 2026-10-22, docs/claude/incidents.md). Пользователю пометка не показывается.
 REVIEW_SENT_LABEL = "обзор дня по"
+REVIEW_WEEK_LABEL = "обзор недели по"   # v3.9.0: пометка недельного обзора; REVIEW_SENT_LABEL (дневной) не меняется — на нём фильтр старых строк
+# Начала пометок обзоров с открывающей скобкой — для ВСЕХ мест, где раньше проверялась только дневная (build_review_log,
+# strip_leaked_service_note, _abuse_skip_prefixes) и для кулдауна /review.
+REVIEW_NOTE_PREFIXES = ("(" + REVIEW_SENT_LABEL, "(" + REVIEW_WEEK_LABEL)
 
 
 def _review_sent_note(n) -> str:
@@ -5254,16 +5544,23 @@ def _review_sent_note(n) -> str:
             "большинство из них могут быть вне твоего окна истории)")
 
 
+def _review_week_note(n, start: date, end: date) -> str:
+    """Пометка недельного обзора в group_messages (по образцу `_review_sent_note`). Префикс REVIEW_WEEK_LABEL — в
+    REVIEW_NOTE_PREFIXES: по нему обзор выкидывается из лога обзоров и режется при утечке в ответ."""
+    return (f"({REVIEW_WEEK_LABEL} {n} сообщениям за 7 дней ({start:%d.%m}–{end:%d.%m}); "
+            "большинство из них вне твоего окна истории)")
+
+
 REVIEW_HISTORY_TITLE_CHARS = 80    # длина одного заголовка темы в записи истории
 REVIEW_HISTORY_MAX_CHARS = 800     # потолок всей записи обзора в group_messages (инвариант «лимит по размеру»)
 _REVIEW_TOPICS_LEAD = "Темы обзора (полный текст в истории не хранится; он в самом сообщении в чате): "
 
 
-def _review_history_text(n_human: int, review: str) -> str:
+def _review_history_text(n_human: int, review: str, note: str | None = None) -> str:
     """Что писать в group_messages вместо полного обзора: пометка + заголовки тем (docs/claude/daily-review.md).
     Полный грубый текст в истории включал safety-фильтр провайдера (инцидент 2026-10-30), а совсем без тем модель
     «признаётся», что выдумала обзор (инцидент 2026-10-22). Префикс _review_sent_note остаётся в начале — по нему
-    build_review_log выкидывает прошлый обзор."""
+    build_review_log выкидывает прошлый обзор. `note` — своя пометка (недельный обзор: `_review_week_note`), по умолчанию дневная."""
     paras = [p for p in re.split(r"\n\s*\n", review or "") if p.strip()]
     if len(paras) > 2:
         paras = paras[:-1]   # итоговая фраза-афоризм не тема
@@ -5275,7 +5572,7 @@ def _review_history_text(n_human: int, review: str) -> str:
             t = t[:REVIEW_HISTORY_TITLE_CHARS - 1].rstrip() + "…"
         if t:
             titles.append(t)
-    head = f"{_review_sent_note(n_human)}\n{_REVIEW_TOPICS_LEAD}"
+    head = f"{note or _review_sent_note(n_human)}\n{_REVIEW_TOPICS_LEAD}"
     out = head + "; ".join(titles)
     if len(out) > REVIEW_HISTORY_MAX_CHARS:
         out = out[:REVIEW_HISTORY_MAX_CHARS - 1].rstrip(" ;") + "…"
@@ -5642,7 +5939,7 @@ def strip_trigger_for_album(captions: list[str], is_group: bool) -> str:
 def strip_leaked_service_note(text: str) -> tuple[str, bool]:
     """Ответ модели → (текст, была ли утечка служебной пометки из истории). Модель копирует форматы СВОИХ записей в group_messages
     (инциденты 2026-09-08, 2026-09-28; 2026-11-02 — «обзор дня» в ответ на «ты че…» в Москвичах).
-    * ответ начинается с «(обзор дня по …» — это целиком выдуманный обзор (настоящий шлёт джоб/`/review`, не диалог): ответ отбрасываем;
+    * ответ начинается с «(обзор дня по …» или «(обзор недели по …» — это целиком выдуманный обзор (настоящий шлёт джоб/`/review`, не диалог): ответ отбрасываем;
     * начинается с «(служебное: …)» — пометка паузы/предупреждения: вырезаем строку, остальное оставляем;
     * начинается с «[время] Имя: » (формат строк транскрипта): префикс вырезаем; если дальше есть ещё такие строки — модель писала
       диалог за людей, ответ отбрасываем целиком.
@@ -5667,7 +5964,7 @@ def strip_leaked_service_note(text: str) -> tuple[str, bool]:
     if looks_like_leaked_reasoning(stripped):
         logger.warning(f"Рассуждения модели текстом в ответе, ответ отброшен: {stripped[:120]!r}")
         return "", True
-    if stripped.startswith(f"({REVIEW_SENT_LABEL}"):
+    if stripped.startswith(REVIEW_NOTE_PREFIXES):
         logger.warning(f"Утечка пометки обзора в ответ диалога, ответ отброшен: {stripped[:120]!r}")
         return "", True
     if stripped.startswith(f"({PAUSE_NOTE_LABEL}:"):
@@ -6041,7 +6338,7 @@ def _json_verdict(text: str, key: str, label: str) -> tuple[bool, str]:
 def _abuse_skip_prefixes() -> tuple:
     """Служебные строки бота, которых нет во входе Luna: пометка паузы подсказывала бы модели «человек плохой»,
     остальные — не реплики. Префиксы из констант, не хардкод."""
-    return (f"({PAUSE_NOTE_LABEL}:", f"({DRAW_SENT_LABEL}", f"({REVIEW_SENT_LABEL}")
+    return (f"({PAUSE_NOTE_LABEL}:", f"({DRAW_SENT_LABEL}") + REVIEW_NOTE_PREFIXES
 
 
 def build_abuse_input(rows: list[dict]) -> str:
@@ -7169,21 +7466,35 @@ async def cmd_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Разовый обзор: тот же сбор лога и ветки A/B, что у ежедневного (окно «с прошлого 21:00 до сейчас»), финал — на модели
     чата с dialog_params. Админ бота — где угодно, без кулдауна и проверки тарифа. Остальные (с v2.24.0, issue #7) — в группе,
     админ чата или управляющий (`_group_admin_gate`), только платный чат, не чаще `REVIEW_CMD_COOLDOWN_MIN` на чат: время
-    последнего обзора — из строки обзора в group_messages (`db.get_last_review_ts`), переживает рестарт, ежедневный считается."""
+    последнего обзора — из строки обзора в group_messages (`db.get_last_review_ts`), переживает рестарт, ежедневный считается.
+    `/review week` (v3.9.0) — обзор недели (7 завершённых дней до `_last_digest_day`, сегодняшний незавершённый день не входит) из дневных
+    выжимок; те же права и тариф, кулдаун REVIEW_WEEK_CMD_COOLDOWN_MIN по строкам недельного обзора. Дневной `/review` считает кулдаун по
+    ОБОИМ префиксам (`REVIEW_NOTE_PREFIXES`): недельный в 21:00 → дневной до 22:00 отказ, как после дневного."""
     chat_id = update.effective_chat.id
+    args = getattr(context, "args", None) or []
+    week = bool(args) and args[0].lower() == "week"
     if not is_admin(update.effective_user.id):
         if not await _group_admin_gate(update, context, "review"):
             return
         if chat_tier(chat_id) != "paid":
             await update.effective_message.reply_text("Обзор — в платном режиме: пополнить — /pay.")
             return
-        last = db.get_last_review_ts(chat_id, f"({REVIEW_SENT_LABEL}")
-        if last and time.time() - last < REVIEW_CMD_COOLDOWN_MIN * 60:
+        if week:
+            last = db.get_last_review_ts(chat_id, "(" + REVIEW_WEEK_LABEL)
+            cooldown_min, what, fmt = REVIEW_WEEK_CMD_COOLDOWN_MIN, "Недельный обзор", "%d.%m %H:%M"
+        else:
+            last = max(db.get_last_review_ts(chat_id, p) for p in REVIEW_NOTE_PREFIXES)
+            cooldown_min, what, fmt = REVIEW_CMD_COOLDOWN_MIN, "Обзор", "%H:%M"
+        if last and time.time() - last < cooldown_min * 60:
             t_last = datetime.fromtimestamp(last, BERLIN_TZ)
-            t_next = t_last + timedelta(minutes=REVIEW_CMD_COOLDOWN_MIN)
+            t_next = t_last + timedelta(minutes=cooldown_min)
             await update.effective_message.reply_text(
+                f"{what} уже был {t_last.strftime(fmt)}, следующий — после {t_next.strftime(fmt)}." if week else
                 f"Обзор уже был в {t_last:%H:%M}, следующий — после {t_next:%H:%M}.")
             return
+    if week:
+        await _review_week_command(update, context)
+        return
     entries, human = collect_review_entries(chat_id)
     if human < REVIEW_MIN_HUMAN_MSGS:
         await update.message.reply_text("Маловато сообщений для обзора.")
@@ -7221,20 +7532,63 @@ async def cmd_review(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+async def _review_week_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """`/review week` после проверок прав/тарифа/кулдауна: выжимки недели (с добором из сырой истории) → итог на модели ЧАТА
+    (`call_claude` + `dialog_params`, как дневной `/review`), без футера. Мало данных — «Маловато данных за неделю.»."""
+    chat_id = update.effective_chat.id
+    await _typing(context.bot, chat_id)
+    try:
+        prepared = await weekly_review_input(chat_id, _last_digest_day())
+        if not prepared:
+            await update.message.reply_text("Маловато данных за неделю.")
+            return
+        user_content, meta, label_entries = prepared
+        _model = get_chat_model(chat_id)
+        response = await call_claude(
+            context, chat_id, label=f"/review week chat={chat_id}",
+            model=_model,
+            **dialog_params(_model),
+            max_tokens=out_tokens(_model, WEEKLY_REVIEW_OUT_TOKENS),
+            system=_weekly_review_system(chat_id),
+            messages=[{"role": "user", "content": user_content}],
+        )
+        review = _finish_review(response, chat_id, "/review week", label_entries)
+        if not review:
+            await update.message.reply_text("Модель вернула пустой ответ. Попробуй ещё раз или смени модель через /models.")
+            return
+        parts = split_telegram_text(review)
+        _first = await update.message.reply_text(parts[0])
+        for part in parts[1:]:
+            await context.bot.send_message(chat_id=chat_id, text=part)
+        db.save_group_message(chat_id, context_bot_id, "Клодушка",
+                              _review_history_text(meta["human"], review,
+                                                   _review_week_note(meta["human"], meta["start"], meta["end"])),
+                              is_bot=True, tg_message_id=_sent_id(_first))
+    except Exception as e:
+        await api_errors.reply_api_error(
+            update.message.reply_text, e, context_label=f"/review week chat={chat_id}",
+        )
+
+
+async def _set_review_flag(update: Update, context: ContextTypes.DEFAULT_TYPE, key: str, noun: str, enabled: bool):
+    """Общее тело `/review_on|off` и `/weekly_on|off`: права — can_change(key) (`_check_change`), запись — apply_setting(key)."""
+    chat_id = update.effective_chat.id
+    if not await _check_change(update, context, key, chat_id=chat_id, in_target=True, value=enabled):
+        return
+    ok, why = await apply_setting(key, chat_id, enabled)
+    if not ok:
+        await update.effective_message.reply_text(why)
+        return
+    state = "ВКЛЮЧЁН" if enabled else "ВЫКЛЮЧЕН"
+    await update.effective_message.reply_text(f"{noun} обзор чата {state}.")
+
+
 async def _set_chat_review_enabled(update: Update, context: ContextTypes.DEFAULT_TYPE, enabled: bool):
     """Включает/выключает ежедневный авто-обзор этого чата (daily_chat_review).
     Доступно чат-админам (не только глобальным админам бота) — can_change("review_enabled"), тот же паттерн, что у
     /ratelimit. Не путать с /review — тот шлёт обзор прямо сейчас (админам чата, платный режим, раз в час), здесь речь только про
     ежедневную рассылку по расписанию."""
-    chat_id = update.effective_chat.id
-    if not await _check_change(update, context, "review_enabled", chat_id=chat_id, in_target=True, value=enabled):
-        return
-    ok, why = await apply_setting("review_enabled", chat_id, enabled)
-    if not ok:
-        await update.effective_message.reply_text(why)
-        return
-    state = "ВКЛЮЧЁН" if enabled else "ВЫКЛЮЧЕН"
-    await update.effective_message.reply_text(f"Ежедневный обзор чата {state}.")
+    await _set_review_flag(update, context, "review_enabled", "Ежедневный", enabled)
 
 
 async def cmd_review_on(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -7243,6 +7597,15 @@ async def cmd_review_on(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_review_off(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _set_chat_review_enabled(update, context, False)
+
+
+async def cmd_weekly_on(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Включить недельный обзор (воскресенье 21:00, вместо дневного). Права — can_change("weekly_review"), как у /review_on."""
+    await _set_review_flag(update, context, "weekly_review", "Недельный", True)
+
+
+async def cmd_weekly_off(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _set_review_flag(update, context, "weekly_review", "Недельный", False)
 
 
 async def _group_admin_gate(update: Update, context: ContextTypes.DEFAULT_TYPE, cmd: str) -> bool:
@@ -8148,6 +8511,12 @@ def _get_review_enabled(chat_id: int) -> dict:
     return {"value": enabled, "stored": enabled, "note": "" if row else "чат ещё не известен боту"}
 
 
+def _get_weekly_review(chat_id: int) -> dict:
+    row = db.get_chat_row(chat_id)
+    enabled = bool(row["weekly_review_enabled"]) if row else None
+    return {"value": enabled, "stored": enabled, "note": "" if row else "чат ещё не известен боту"}
+
+
 def _get_search_mode(chat_id: int) -> dict:
     note = (f"бесплатный режим — поиск {SEARCH_PROVIDER_LABELS[SEARCH_PROVIDER_FREE]}"
             if chat_tier(chat_id) == "free" else "")
@@ -8202,6 +8571,12 @@ async def _apply_review_persona(chat_id, value, *, context=None, probe_chat_id=N
 
 async def _apply_review_enabled(chat_id, value, *, context=None, probe_chat_id=None):
     if not db.set_chat_review_enabled(chat_id, bool(value)):
+        return False, "Этот чат ещё не известен боту — напиши что-нибудь в чат и повтори."
+    return True, ""
+
+
+async def _apply_weekly_review(chat_id, value, *, context=None, probe_chat_id=None):
+    if not db.set_chat_weekly_review_enabled(chat_id, bool(value)):
         return False, "Этот чат ещё не известен боту — напиши что-нибудь в чат и повтори."
     return True, ""
 
@@ -8340,6 +8715,13 @@ SETTINGS: dict[str, ChatSetting] = {
                "chat_admin": _s("Включать/выключать ежедневный обзор может только админ этого чата.")},
         help="Раз в день бот присылает в чат краткий обзор того, что обсуждали.",
         cmd="/review_on, /review_off"),
+    "weekly_review": ChatSetting(
+        key="weekly_review", label="Недельный обзор", scope="group", kind="bool", get=_get_weekly_review,
+        who="chat_admin", free_policy="allow", apply=_apply_weekly_review,
+        texts={"group_only": _s("Недельный обзор — только для групповых чатов."),
+               "chat_admin": _s("Включать/выключать недельный обзор может только админ этого чата.")},
+        help="По воскресеньям в 21:00 бот присылает обзор недели (вместо дневного в этот вечер).",
+        cmd="/weekly_on, /weekly_off"),
     "search_mode": ChatSetting(
         key="search_mode", label="Режим поиска", scope="both", kind="choice", get=_get_search_mode, who="anyone",
         free_policy="admin_saves", apply=_apply_search_mode,
@@ -8910,17 +9292,16 @@ USER_HELP = """\
   /ws            — файлы workspace режима разработчика: /ws get|rm <имя>, /ws clear yes
   /personas      — режимы характера и какой сейчас у чата
   /classic /business /toxic /flirt /granny — сменить характер (платный режим; в группе — админам чата и бота)
-  /review_persona — в группах: характер дневного обзора отдельно от характера чата (/review_persona toxic; off — как у чата)
+  /review_persona — в группах: характер обзора отдельно от чата (/review_persona toxic; off — как у чата)
   /settings      — меню настроек чата кнопками (модель, картинки, характер, поиск, обзор, активность, автоигнор); кнопка «📱 Приложение» — мини-приложение (там админам чата экран «Расходы»)
   /ratelimit     — в группах: ограничить частоту сообщений участника (для админов группы)
   /activity [0-100] — в группах: шанс, что Клодушка сама вставит реплику, когда её не звали (платный режим; менять — админам группы)
-  /review — в группах: AI-обзор чата прямо сейчас (платный режим; админам группы, не чаще раза в час)
+  /review [week] — в группах: обзор чата сейчас, week — за 7 дней (платный режим; админам, раз в час / в сутки)
   /autoignore [on|off] — в группах: автопауза бота за повторы и травлю; без аргумента — кто сейчас в паузе (для админов группы)
   /unignore      — в группах: снять паузу (ответом на сообщение или /unignore <user_id>; для админов группы)
   /manager add|rm — в группах: дать/забрать права админа чата в боте у участника, не админа в Telegram (ответом на сообщение или <user_id>; только настоящим админам группы)
   /managers      — в группах: список управляющих чата (для админов группы)
-  /review_on     — в группах: включить ежедневный авто-обзор чата (платный режим, для админов группы)
-  /review_off    — в группах: выключить ежедневный авто-обзор чата (для админов группы)\
+  /review_on /review_off /weekly_on /weekly_off — авто-обзор дня / недели (вс 21:00) вкл/выкл (группы, админам)\
 """
 
 ADMIN_HELP = """\
@@ -9008,6 +9389,8 @@ ADMIN_HELP = """\
                               сам бот запускает скан после 2 блокировок подряд)
   /review_on / /review_off — вкл/выкл ЕЖЕДНЕВНЫЙ авто-обзор этого чата (доступно и админам
                               группы; /review — разовый, см. выше)
+  /weekly_on / /weekly_off — вкл/выкл НЕДЕЛЬНЫЙ обзор (воскресенье 21:00 вместо дневного; админам группы);
+                              /review week — разовый, без кулдауна для админа бота
   /update                  — git pull + рестарт контейнера\
 """
 
@@ -10409,6 +10792,11 @@ async def memory_purge_job(context: ContextTypes.DEFAULT_TYPE = None):
             logger.info("memory_purge: удалены копии базы: " + ", ".join(r["deleted"]))
     except Exception:
         logger.exception("memory_purge: не удалось почистить копии базы")
+    try:
+        n = await asyncio.to_thread(db.purge_review_digests, REVIEW_DIGEST_KEEP_DAYS, _berlin_now().date().isoformat())
+        logger.info(f"memory_purge: удалено дневных выжимок старше {REVIEW_DIGEST_KEEP_DAYS} дн.: {n}")
+    except Exception:
+        logger.exception("memory_purge: не удалось почистить выжимки обзора")
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -12760,13 +13148,13 @@ SETTINGS_MENU = (
     ("model", "🧠", "Модель", ("model",)),
     ("image", "🎨", "Картинки", ("image_provider",)),
     ("persona", "🎭", "Характер", ("persona",)),
-    ("review", "📰", "Обзор", ("review_enabled", "review_persona")),
+    ("review", "📰", "Обзор", ("review_enabled", "weekly_review", "review_persona")),
     ("search", "🔎", "Поиск", ("search_mode",)),
     ("activity", "💬", "Активность", ("activity",)),
     ("autoignore", "🛡", "Автоигнор", ("autoignore",)),
 )
 # Короткие коды ключей для callback_data (лимит Telegram — 64 байта). Тест проверяет: каждый ключ реестра есть и в раскладке, и здесь.
-MENU_KEY_CODES = {"model": "m", "image_provider": "i", "persona": "p", "review_persona": "rp", "review_enabled": "re",
+MENU_KEY_CODES = {"model": "m", "image_provider": "i", "persona": "p", "review_persona": "rp", "review_enabled": "re", "weekly_review": "wr",
                   "search_mode": "s", "activity": "a", "autoignore": "ai"}
 _MENU_CODE_KEYS = {v: k for k, v in MENU_KEY_CODES.items()}
 MENU_STALE = "Меню устарело — открой /settings."
@@ -13145,6 +13533,8 @@ def main():
     app.add_handler(CommandHandler("safety_scan", cmd_safety_scan))
     app.add_handler(CommandHandler("review_on", cmd_review_on))
     app.add_handler(CommandHandler("review_off", cmd_review_off))
+    app.add_handler(CommandHandler("weekly_on", cmd_weekly_on))
+    app.add_handler(CommandHandler("weekly_off", cmd_weekly_off))
     app.add_handler(CommandHandler("verify", cmd_verify))
     app.add_handler(CommandHandler("unverify", cmd_unverify))
     app.add_handler(CommandHandler("ban", cmd_ban))
@@ -13192,7 +13582,7 @@ def main():
     _other_commands = {
         "start", "help", "clear", "memory", "memory_full", "forget", "imagine", "search",
         "id", "version", "users", "captcha_on", "captcha_off", "captcha_unban", "chats",
-        "review", "review_on", "review_off", "verify", "unverify", "ban", "unban", "topup",
+        "review", "review_on", "review_off", "weekly_on", "weekly_off", "verify", "unverify", "ban", "unban", "topup",
         "activity", "ratelimit", "cost", "haiku", "sonnet", "opus", "fable", "models", "carbon", "luna", "gptimage",
         "gpt25f", "gpt25s",
         "imagemodels", "update", "profile", "profile_ok", "profile_no", "profile_digest",

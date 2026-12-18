@@ -48,7 +48,8 @@ def cc(key, value=None, *, bot_admin=False, chat_admin=False, target=GROUP, in_t
 
 # ---------- реестр ----------
 def test_eight_keys():
-    assert set(bot.SETTINGS) == {"model", "image_provider", "persona", "review_persona", "review_enabled",
+    # v3.9.0: добавлена weekly_review (недельный обзор) — девятый ключ, имя теста историческое
+    assert set(bot.SETTINGS) == {"model", "image_provider", "persona", "review_persona", "review_enabled", "weekly_review",
                                  "search_mode", "activity", "autoignore"}
     for k, s in bot.SETTINGS.items():
         assert s.key == k and s.label and s.scope in ("group", "both") and s.kind in ("choice", "int", "bool")

@@ -1,3 +1,4 @@
+import json
 import math
 import re
 import sqlite3
@@ -115,6 +116,13 @@ def _mig_banana3_default(conn: sqlite3.Connection) -> None:
     logger.info(f"banana3_default: chat_image_provider banana -> banana3: {n}")
 
 
+def _mig_weekly_review_flag(conn: sqlite3.Connection) -> None:
+    """v3.9.0: недельный обзор наследует выбор дневного — кто выключил дневной (/review_off), не получит недельный молча.
+    Новые чаты после миграции получают DEFAULT 1."""
+    n = conn.execute("UPDATE allowed_chats SET weekly_review_enabled = daily_review_enabled").rowcount
+    logger.info(f"weekly_review_flag: allowed_chats.weekly_review_enabled скопирован с daily_review_enabled: {n}")
+
+
 def _mig_defaults(conn: sqlite3.Connection) -> None:
     """Старые глобальные дефолты (haiku / gpt) писались явными строками — без их удаления
     платные чаты остались бы на Haiku/GPT вместо нового дефолта Sonnet/banana."""
@@ -220,8 +228,24 @@ def init_db():
             created_at INTEGER,
             approved_at INTEGER,
             daily_review_enabled INTEGER NOT NULL DEFAULT 1,
+            weekly_review_enabled INTEGER NOT NULL DEFAULT 1,
             activity_percent INTEGER NOT NULL DEFAULT 0,
             autoignore_enabled INTEGER NOT NULL DEFAULT 1
+        );
+
+        -- v3.9.0: дневные выжимки для недельного обзора (docs/claude/daily-review.md → «Недельный обзор»).
+        -- day — дата КОНЦА окна по Берлину; topics — JSON тем (формат REVIEW_CHUNK_SYSTEM), stats — JSON счётчиков.
+        CREATE TABLE IF NOT EXISTS review_digests (
+            chat_id    INTEGER NOT NULL,
+            day        TEXT    NOT NULL,
+            since_ts   INTEGER NOT NULL,
+            until_ts   INTEGER NOT NULL,
+            human_msgs INTEGER NOT NULL,
+            topics     TEXT    NOT NULL,
+            stats      TEXT    NOT NULL,
+            source     TEXT    NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (chat_id, day)
         );
 
         CREATE TABLE IF NOT EXISTS chat_ignores (
@@ -452,6 +476,8 @@ def init_db():
         # (с 2026-09-23 — сразу на Opus 5.5: claude-opus-5 из выбора убран, см. ниже)
         "UPDATE chat_models SET model='claude-opus-5-5' WHERE model LIKE 'claude-opus-4-%'",
         "ALTER TABLE allowed_chats ADD COLUMN daily_review_enabled INTEGER NOT NULL DEFAULT 1",
+        # v3.9.0: недельный обзор — свой флаг; существующим чатам значение копирует миграция weekly_review_flag ниже
+        "ALTER TABLE allowed_chats ADD COLUMN weekly_review_enabled INTEGER NOT NULL DEFAULT 1",
         # feat/group-behavior: активность бота в группе (%) и автоигнор (docs/claude/group-chat.md).
         "ALTER TABLE allowed_chats ADD COLUMN activity_percent INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE allowed_chats ADD COLUMN autoignore_enabled INTEGER NOT NULL DEFAULT 1",
@@ -499,6 +525,7 @@ def init_db():
     _run_once(conn, "flash_argon_gone", _mig_flash_argon_gone)   # строго ПОСЛЕ no_anthropic: тот пишет id Flash и Argon для бывших Sonnet/Opus
     _run_once(conn, "pool_gone", _mig_pool_gone)   # строго ПОСЛЕ flash_argon_gone: тот пишет gemini-4-carbon бывшим Flash
     _run_once(conn, "banana3_default", _mig_banana3_default)
+    _run_once(conn, "weekly_review_flag", _mig_weekly_review_flag)   # строго ПОСЛЕ ALTER колонки (список миграций выше)
     # куда переехали нерешённые предложения старого дайджеста (для ответа /profile_ok со старым номером)
     conn.execute("CREATE TABLE IF NOT EXISTS profile_digest_moves (old_id INTEGER PRIMARY KEY, new_id INTEGER NOT NULL)")
     # daily_usage нужна только за сегодня; строки старше недели — мусор.
@@ -2003,11 +2030,12 @@ def set_chat_status(chat_id: int, status: str, approved_by: int = None) -> bool:
 
 
 def get_review_chats() -> list[dict]:
-    """Группы-кандидаты на ежедневный обзор: не забанены, флаг включён. Платность
-    (тариф) проверяет вызывающий — баланс живёт в chat_credits/usage_log."""
+    """Группы-кандидаты на обзор: не забанены, включён дневной ИЛИ недельный флаг (что именно слать — решает bot.py по
+    строке чата). Платность (тариф) проверяет вызывающий — баланс живёт в chat_credits/usage_log."""
     conn = get_conn()
     rows = conn.execute(
-        "SELECT * FROM allowed_chats WHERE chat_id < 0 AND banned = 0 AND daily_review_enabled = 1"
+        "SELECT * FROM allowed_chats WHERE chat_id < 0 AND banned = 0 "
+        "AND (daily_review_enabled = 1 OR weekly_review_enabled = 1)"
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
@@ -2032,6 +2060,81 @@ def set_chat_review_enabled(chat_id: int, enabled: bool) -> bool:
     updated = cur.rowcount > 0
     conn.close()
     return updated
+
+
+def set_chat_weekly_review_enabled(chat_id: int, enabled: bool) -> bool:
+    """Как set_chat_review_enabled, но для недельного обзора. True — строка чата найдена."""
+    conn = get_conn()
+    cur = conn.execute(
+        "UPDATE allowed_chats SET weekly_review_enabled = ? WHERE chat_id = ?",
+        (1 if enabled else 0, chat_id)
+    )
+    conn.commit()
+    updated = cur.rowcount > 0
+    conn.close()
+    return updated
+
+
+# --- Review digests (недельный обзор, v3.9.0) ---
+
+def save_review_digest(chat_id: int, day: str, since_ts: int, until_ts: int, human_msgs: int,
+                       topics_json: str, stats_json: str, source: str) -> None:
+    """Upsert дневной выжимки. Приоритет: 'nightly' перезаписывает что угодно, 'backfill' — только другой backfill
+    (добор не должен затирать ночную выжимку, у неё темы по полному логу дня). Без бизнес-логики."""
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO review_digests (chat_id, day, since_ts, until_ts, human_msgs, topics, stats, source, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(chat_id, day) DO UPDATE SET since_ts = excluded.since_ts, until_ts = excluded.until_ts, "
+        "human_msgs = excluded.human_msgs, topics = excluded.topics, stats = excluded.stats, "
+        "source = excluded.source, created_at = excluded.created_at "
+        "WHERE excluded.source = 'nightly' OR review_digests.source = 'backfill'",
+        (chat_id, day, int(since_ts), int(until_ts), int(human_msgs), topics_json, stats_json, source, int(time.time()))
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_review_digests(chat_id: int, day_from: str, day_to: str) -> list[dict]:
+    """Выжимки чата за дни [day_from, day_to] ('YYYY-MM-DD', включительно) по возрастанию day; topics/stats разобраны.
+    Битый JSON в строке → пустые темы/счётчики (одна испорченная строка не валит обзор)."""
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM review_digests WHERE chat_id = ? AND day >= ? AND day <= ? ORDER BY day",
+        (chat_id, day_from, day_to)
+    ).fetchall()
+    conn.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        for k, empty in (("topics", []), ("stats", {})):
+            try:
+                d[k] = json.loads(d[k])
+            except Exception:
+                d[k] = empty
+        out.append(d)
+    return out
+
+
+def purge_review_digests(keep_days: int, today: str) -> int:
+    """Удалить выжимки старше keep_days дней от `today` ('YYYY-MM-DD' — сегодня по Берлину, передаёт bot.py:
+    SQLite date('now') это UTC, не используем). Остаются day >= today - keep_days."""
+    from datetime import date, timedelta
+    cutoff = (date.fromisoformat(today) - timedelta(days=keep_days)).isoformat()
+    conn = get_conn()
+    n = conn.execute("DELETE FROM review_digests WHERE day < ?", (cutoff,)).rowcount
+    conn.commit()
+    conn.close()
+    return n
+
+
+def group_messages_coverage(chat_id: int) -> tuple[int, int | None]:
+    """(число строк, минимальное время) group_messages чата — ВСЕ строки, hidden не важен (это про обрезку по
+    GROUP_MESSAGES_KEEP, не про промпт). Добор выжимок: покрывает ли сырая история окно целиком."""
+    conn = get_conn()
+    row = conn.execute("SELECT COUNT(*), MIN(timestamp) FROM group_messages WHERE chat_id = ?", (chat_id,)).fetchone()
+    conn.close()
+    return int(row[0] or 0), (int(row[1]) if row[1] is not None else None)
 
 
 # --- Chat model settings ---
