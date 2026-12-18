@@ -7871,9 +7871,20 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.effective_message.reply_text(usage)
             return
         can_money = admin or (is_group and await is_chat_admin(context, chat.id, user_id))
-        text = await asyncio.to_thread(_activity_report, target, days, can_money, admin)
+        # В группе ответ читают ВСЕ участники — деньги туда не пишем никогда. Админу чата/бота версия с тратами уходит в личку
+        # (как /memory из группы); в группе — тот же отчёт без денег.
+        text = await asyncio.to_thread(_activity_report, target, days, can_money and not is_group, admin)
         for chunk in split_lines_for_telegram(text):   # простой текст, без parse_mode: имена не размечаем и никого не пингуем
             await update.effective_message.reply_text(chunk)
+        if is_group and can_money:
+            full = await asyncio.to_thread(_activity_report, target, days, True, admin)
+            try:
+                for chunk in split_lines_for_telegram(f"{chat.title or chat.id} — с тратами бота:\n{full}"):
+                    await context.bot.send_message(chat_id=user_id, text=chunk)
+            except Exception as e:
+                logger.info(f"/stats: личка недоступна ({user_id}): {type(e).__name__}")
+                await update.effective_message.reply_text(
+                    "Траты по людям шлю в личку — открой диалог со мной, нажми /start и повтори /stats.")
     except Exception as e:
         await api_errors.reply_api_error(
             update.effective_message.reply_text, e, context_label="/stats",
@@ -8733,7 +8744,7 @@ USER_HELP = """\
   /id            — показать Telegram ID и статус
   /version       — версия бота
   /cost          — баланс, режим, расход и оценка цены подписки (в группе — для админов группы)
-  /stats [30]    — в группах: кто сколько писал за 7 (или 30) дней — сообщения, слова, медиа; траты бота на людей видят только админы группы
+  /stats [30]    — в группах: кто сколько писал за 7 (или 30) дней — сообщения, слова, медиа; админам группы — ещё траты бота на людей, в личку
   /pay           — пополнить баланс звёздами Telegram (⭐), в группе может любой участник; /pay help — как купить звёзды
   /terms         — условия пополнения; /paysupport — поддержка по оплатам
   /search <q>    — веб-поиск
