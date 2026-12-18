@@ -4715,6 +4715,10 @@ REVIEW_DIGEST_PEOPLE_MAX = 15          # людей в счётчиках одн
 REVIEW_DIGEST_MAX_CHARS = 8000         # JSON тем одной выжимки в БД
 REVIEW_DIGEST_KEEP_DAYS = 35           # сколько дней хранить выжимки (memory_purge_job)
 REVIEW_WEEK_CMD_COOLDOWN_MIN = 1440    # `/review week` не-админу бота: не чаще раза в сутки на чат
+# Бюджет max_tokens недельного итога сверх запаса модели. Не 2600, как «видимый» ориентир: Argon у Google думает без потолка
+# (thinkingConfig для Pro не шлём), и на стенде 2026-12-18 недельный вход в 1,8k знаков съел 6600 токенов рассуждениями при пустом тексте;
+# с 8000 (+4000 запаса) — 6879 токенов всего, 3,5k знаков текста. Платятся только сгенерированные токены.
+WEEKLY_REVIEW_OUT_TOKENS = 8000
 
 
 def _review_window(now: datetime | None = None) -> tuple[datetime, datetime]:
@@ -5155,7 +5159,7 @@ async def _nightly_weekly_review(context, chat_id: int, end_day: date) -> str:
         label="weekly_review",
         model=DAILY_REVIEW_MODEL_ID,
         max_hops=1,          # та же цепочка, что у дневного: Argon у Google → Neon у Google, без Claude
-        max_tokens=out_tokens(DAILY_REVIEW_MODEL_ID, 2600),
+        max_tokens=out_tokens(DAILY_REVIEW_MODEL_ID, WEEKLY_REVIEW_OUT_TOKENS),
         system=_weekly_review_system(chat_id),
         messages=[{"role": "user", "content": user_content}],
     )
@@ -7399,7 +7403,7 @@ async def _review_week_command(update: Update, context: ContextTypes.DEFAULT_TYP
             context, chat_id, label=f"/review week chat={chat_id}",
             model=_model,
             **dialog_params(_model),
-            max_tokens=out_tokens(_model, 2600),
+            max_tokens=out_tokens(_model, WEEKLY_REVIEW_OUT_TOKENS),
             system=_weekly_review_system(chat_id),
             messages=[{"role": "user", "content": user_content}],
         )
