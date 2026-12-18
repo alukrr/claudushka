@@ -1,4 +1,4 @@
-# Чек-лист стенда: недельный обзор (v3.7.0, issue #16)
+# Чек-лист стенда: недельный обзор (v3.9.0, issue #16)
 
 ТЗ — `docs/claude/tz-weekly-review.md`, описание — `docs/claude/daily-review.md` → «Недельный обзор». Схема БД расширена (таблица `review_digests`, колонка `allowed_chats.weekly_review_enabled`,
 миграция `weekly_review_flag`) → стенд обязателен. Прогон — тестерами (`docs/claude/staging.md` → «Тестер стенда»). В отчёт и репозиторий — только `a`/`b`, без ников, названий групп и `user_id`.

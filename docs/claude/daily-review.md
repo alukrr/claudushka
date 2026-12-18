@@ -10,7 +10,7 @@
 Перед правкой `daily_chat_review`, `cmd_review`, `/review_on`, `/review_off`,
 `run_daily` — читай этот файл.
 
-## Недельный обзор (v3.7.0, issue #16, ТЗ `docs/claude/tz-weekly-review.md`)
+## Недельный обзор (v3.9.0, issue #16, ТЗ `docs/claude/tz-weekly-review.md`)
 `group_messages` режется до `GROUP_MESSAGES_KEEP` = 3000 строк на чат — неделя в активном чате не помещается, поэтому каждый вечер
 бот сохраняет **дневную выжимку** (темы Haiku + счётчики кода) в таблицу `review_digests`, а недельный обзор собирается из 7 выжимок.
 Чек-лист стенда — `docs/claude/staging-checklist-weekly-review.md`.

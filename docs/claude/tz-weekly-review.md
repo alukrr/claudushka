@@ -3,7 +3,7 @@
 Перед работой прочитай `docs/claude/daily-review.md` (целиком), `docs/claude/settings.md` (реестр и меню `/settings`),
 `.claude/rules/db.md`, `docs/claude/billing.md` (тариф, `usage_ctx`), `docs/claude/prompt-cache.md` (лимиты по размеру).
 Схема БД расширяется обратно совместимо (новая таблица + новая колонка) → **стенд обязателен**. Версия — minor
-(v3.7.0; если раньше смержится #15 и займёт её — v3.8.0).
+(v3.9.0: #18 /stats занял v3.7.0, #15 рисование по фото — v3.8.0).
 
 ## Почему и решение
 Нужен обзор чата за неделю. `group_messages` режется до `GROUP_MESSAGES_KEEP` = 3000 строк на чат — в активном чате неделя
@@ -173,7 +173,7 @@ Haiku не звали) — по прикидке копейки (Haiku $0.10/$0.
   `test_leaked_service_note.py`.
 
 ## 9. Документация (Definition of Done)
-- `docs/claude/daily-review.md` — новый раздел «Недельный обзор (v3.7.0)» вверху: таблица, ночной порядок, добор, вход,
+- `docs/claude/daily-review.md` — новый раздел «Недельный обзор (v3.9.0)» вверху: таблица, ночной порядок, добор, вход,
   пометка, команда, флаг, константы.
 - `.claude/rules/db.md` — таблица `review_digests`, колонка, миграция `weekly_review_flag`.
 - `docs/claude/settings.md` — новая настройка и строка меню.

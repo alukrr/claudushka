@@ -117,7 +117,7 @@ def _mig_banana3_default(conn: sqlite3.Connection) -> None:
 
 
 def _mig_weekly_review_flag(conn: sqlite3.Connection) -> None:
-    """v3.7.0: недельный обзор наследует выбор дневного — кто выключил дневной (/review_off), не получит недельный молча.
+    """v3.9.0: недельный обзор наследует выбор дневного — кто выключил дневной (/review_off), не получит недельный молча.
     Новые чаты после миграции получают DEFAULT 1."""
     n = conn.execute("UPDATE allowed_chats SET weekly_review_enabled = daily_review_enabled").rowcount
     logger.info(f"weekly_review_flag: allowed_chats.weekly_review_enabled скопирован с daily_review_enabled: {n}")
@@ -233,7 +233,7 @@ def init_db():
             autoignore_enabled INTEGER NOT NULL DEFAULT 1
         );
 
-        -- v3.7.0: дневные выжимки для недельного обзора (docs/claude/daily-review.md → «Недельный обзор»).
+        -- v3.9.0: дневные выжимки для недельного обзора (docs/claude/daily-review.md → «Недельный обзор»).
         -- day — дата КОНЦА окна по Берлину; topics — JSON тем (формат REVIEW_CHUNK_SYSTEM), stats — JSON счётчиков.
         CREATE TABLE IF NOT EXISTS review_digests (
             chat_id    INTEGER NOT NULL,
@@ -476,7 +476,7 @@ def init_db():
         # (с 2026-09-23 — сразу на Opus 5.5: claude-opus-5 из выбора убран, см. ниже)
         "UPDATE chat_models SET model='claude-opus-5-5' WHERE model LIKE 'claude-opus-4-%'",
         "ALTER TABLE allowed_chats ADD COLUMN daily_review_enabled INTEGER NOT NULL DEFAULT 1",
-        # v3.7.0: недельный обзор — свой флаг; существующим чатам значение копирует миграция weekly_review_flag ниже
+        # v3.9.0: недельный обзор — свой флаг; существующим чатам значение копирует миграция weekly_review_flag ниже
         "ALTER TABLE allowed_chats ADD COLUMN weekly_review_enabled INTEGER NOT NULL DEFAULT 1",
         # feat/group-behavior: активность бота в группе (%) и автоигнор (docs/claude/group-chat.md).
         "ALTER TABLE allowed_chats ADD COLUMN activity_percent INTEGER NOT NULL DEFAULT 0",
@@ -2075,7 +2075,7 @@ def set_chat_weekly_review_enabled(chat_id: int, enabled: bool) -> bool:
     return updated
 
 
-# --- Review digests (недельный обзор, v3.7.0) ---
+# --- Review digests (недельный обзор, v3.9.0) ---
 
 def save_review_digest(chat_id: int, day: str, since_ts: int, until_ts: int, human_msgs: int,
                        topics_json: str, stats_json: str, source: str) -> None:

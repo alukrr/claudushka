@@ -1,4 +1,4 @@
-"""Недельный обзор (v3.7.0, ТЗ docs/claude/tz-weekly-review.md, issue #16). Без сети, БД временная, модель — заглушка.
+"""Недельный обзор (v3.9.0, ТЗ docs/claude/tz-weekly-review.md, issue #16). Без сети, БД временная, модель — заглушка.
 
     TELEGRAM_BOT_TOKEN=x ANTHROPIC_API_KEY=x python3 -m pytest scripts/test_weekly_review.py -q
 """

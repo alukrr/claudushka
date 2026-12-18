@@ -76,7 +76,7 @@ def _variants():
             ("badid", ["toxic", "x"])]),
         ("review_on", "review_enabled", True, [("plain", [])]),
         ("review_off", "review_enabled", False, [("plain", [])]),
-        # v3.7.0: недельный обзор — новая настройка, эталон ДОБАВЛЕН осознанно (остальные записи не менялись)
+        # v3.9.0: недельный обзор — новая настройка, эталон ДОБАВЛЕН осознанно (остальные записи не менялись)
         ("weekly_on", "weekly_review", True, [("plain", [])]),
         ("weekly_off", "weekly_review", False, [("plain", [])]),
         ("searchmode", "search_mode", None, [
@@ -215,7 +215,7 @@ def run_case(case: dict, tmp_path: Path, monkeypatch) -> dict:
 
 def record(path: Path = GOLDEN, only=None):
     """ОДНОРАЗОВО, на нетронутом коде: записать эталон. После рефакторинга НЕ перезаписывать.
-    only — набор kind: дописать в существующий эталон только эти случаи (v3.7.0: `{"weekly_review"}`)."""
+    only — набор kind: дописать в существующий эталон только эти случаи (v3.9.0: `{"weekly_review"}`)."""
     import pytest as _pt
     mp = _pt.MonkeyPatch()
     result = json.loads(path.read_text(encoding="utf-8")) if only else {}

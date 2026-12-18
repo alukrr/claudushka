@@ -5,7 +5,7 @@
 (доказательство — `scripts/test_settings_registry.py`, 720 случаев на нетронутом коде, ожидания в рефакторинге не правились).
 
 ## Что в реестре (bot.py, секция «Реестр настроек чата», перед `_parse_target_chat`)
-`SETTINGS: dict[str, ChatSetting]` — девять ключей (с v3.7.0 добавлен `weekly_review`; имя теста `test_eight_keys` историческое):
+`SETTINGS: dict[str, ChatSetting]` — девять ключей (с v3.9.0 добавлен `weekly_review`; имя теста `test_eight_keys` историческое):
 
 | Ключ | Команда(ы) | Кто меняет | Free |
 |---|---|---|---|
