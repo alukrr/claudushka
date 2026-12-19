@@ -350,6 +350,8 @@ def test_fal_alert_cooldown_is_per_vendor(net):
     run(bot._try_fal_image("x", provider_key="flux2"))
     run(bot._try_openai_image("x", provider_key="flare"))
     assert len(net["alerts"]) == 2 and "fal.ai" in net["alerts"][0] and "OpenAI" in net["alerts"][1]
+    assert net["alerts"][0].endswith("\nПополнить: https://fal.ai/dashboard/billing")   # ссылка на пополнение — только у fal
+    assert "Пополнить" not in net["alerts"][1]
 
 
 def test_fal_retries_5xx_then_ok_and_gives_up(net):

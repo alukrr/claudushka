@@ -37,12 +37,16 @@ RETRY_DELAYS = (2, 6, 15)
 # прилетело 41 штука за два часа — без кулдауна это 41 сообщение в личку подряд.
 # Кулдаун раздельный по кошельку ("claude" / "google"): пустой баланс Claude Console не должен глушить пустую предоплату Google и наоборот.
 BALANCE_ALERT_COOLDOWN = 1800
-# Страница пополнения предоплаты Google AI Studio (кнопка «Buy credits»; по документации ai.google.dev/gemini-api/docs/billing, сверка 2026-12-19).
+# Страницы пополнения — в алерты админу (2026-12-19, адреса по документации поставщиков, живьём не открывались):
+# Google AI Studio — кнопка «Buy credits» (ai.google.dev/gemini-api/docs/billing); Claude Console — Billing (support.claude.com/en/articles/8977456);
+# fal.ai — Billing, туда же при блокировке аккаунта за нулевой баланс (fal.ai/docs/faq).
 GOOGLE_TOPUP_URL = "https://aistudio.google.com/billing"
+CLAUDE_TOPUP_URL = "https://platform.claude.com/spending/billing"
+FAL_TOPUP_URL = "https://fal.ai/dashboard/billing"
 _last_balance_alert: dict[str, float] = {}
 BALANCE_ALERT_TEXTS = {
     "claude": "💸 Кончился баланс (или лимит трат) Claude API — Claude Console.\n"
-              "Запросы к Claude не проходят, бот ответил отказом или ушёл на Gemini. Пополни: platform.claude.com → Billing.",
+              "Запросы к Claude не проходят, бот ответил отказом или ушёл на Gemini. Пополни: " + CLAUDE_TOPUP_URL,
     "google": "💸 Кончилась предоплата Google AI Studio — HTTP 402.\n"
               "Запросы к Google не проходят, бот ответил отказом. Пополни: " + GOOGLE_TOPUP_URL,
 }
@@ -235,8 +239,10 @@ def should_fallback(exc: BaseException, next_model: str | None = None) -> bool:
 
 
 def fallback_topup_hint(key: str) -> str:
-    """Строка со ссылкой «куда пополнять» к алерту о фолбэке: только когда причина — кончилась предоплата Google (`google_balance`)."""
-    return f"\nПополнить: {GOOGLE_TOPUP_URL}" if key == "google_balance" else ""
+    """Строка со ссылкой «куда пополнять» к алерту о фолбэке: только когда причина — кончились деньги (`google_balance` — предоплата
+    AI Studio, `claude_balance` — баланс или лимит трат Claude Console). Квота, ключ, «не отвечает» — без ссылки."""
+    url = {"google_balance": GOOGLE_TOPUP_URL, "claude_balance": CLAUDE_TOPUP_URL}.get(key)
+    return f"\nПополнить: {url}" if url else ""
 
 
 def fallback_reason(exc: BaseException, google: bool | None = None, lane: str | None = None) -> tuple[str, str]:
@@ -608,7 +614,7 @@ def log_api_error(exc: BaseException, *, context_label: str) -> None:
             exc_info=True,
         )
     elif is_insufficient_balance(exc):
-        what = "ПРЕДОПЛАТУ Google AI Studio (" + GOOGLE_TOPUP_URL + ")" if is_google_native_error(exc) else "БАЛАНС Claude Console (platform.claude.com)"
+        what = "ПРЕДОПЛАТУ Google AI Studio (" + GOOGLE_TOPUP_URL + ")" if is_google_native_error(exc) else "БАЛАНС Claude Console (" + CLAUDE_TOPUP_URL + ")"
         logger.error(f"{where} ПОПОЛНИ {what} — запросы не проходят: {exc}", exc_info=True)
     else:
         logger.error(f"{where} {type(exc).__name__}: {exc}", exc_info=True)
