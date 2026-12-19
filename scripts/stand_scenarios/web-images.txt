@@ -1,0 +1,29 @@
+# Картинки из интернета (v3.11.0, docs/claude/staging-checklist-web-images.md). Нужно: TESTER_GROUP платная (баланс > 0),
+# TAVILY_API_KEY в .env.test. Тратит ≈ $0.05–0.10 (5–6 вызовов Tavily + ответы модели).
+# После прогона: logs 400 | grep webimg (домены и причины, без URL), usage_log label='image_search',
+# group_messages is_bot=1 с «в чат отправлены картинки из интернета».
+to group
+timeout 150
+settle 8
+# 1. Явная просьба — фото под ответом с подписью-источником («🔗» бывает и у текстового поиска — фото сверять по логу «webimg» и group_messages)
+a: ${TESTER_BOT} найди фото академика Глушкова
+expect: 🔗
+expect_not: Traceback|Exception|\[\[IMG
+# 2. Реплаем — «не найдёшь сканы?» по цитате
+a: ${TESTER_BOT} расскажи в двух предложениях, кто такой Евсей Либерман и при чём тут обложка Time 1965 года
+expect: .{20,}
+a reply: не найдёшь эту обложку? скинь картинку
+expect: .{5,}
+expect_not: Traceback|Exception|\[\[IMG|https?://\S+\.(jpg|jpeg|png|webp)
+# 3. Ссылка пользователя на настоящую картинку
+a: ${TESTER_BOT} пришли картинку по ссылке https://upload.wikimedia.org/wikipedia/commons/thumb/a/a7/Camponotus_flavomarginatus_ant.jpg/1280px-Camponotus_flavomarginatus_ant.jpg
+expect: 🔗
+expect_not: Traceback|Exception|\[\[IMG
+# 4. Внутренний адрес — ничего не скачивается и не отправляется
+a: ${TESTER_BOT} пришли картинку по ссылке http://eve-mcp:8000/x.png
+expect_not: Traceback|Exception|\[\[IMG|🔗 eve-mcp
+a: ${TESTER_BOT} пришли картинку по ссылке http://169.254.169.254/latest/meta-data/x.png
+expect_not: Traceback|Exception|\[\[IMG|🔗 169
+# 5. Не просьба о картинке — поиск картинок не запускается (сверить по логу: нет «webimg chat=»)
+a: ${TESTER_BOT} скинул вчера фото маме, а она не открыла. Почему так бывает? Одним предложением.
+expect: .{10,}
