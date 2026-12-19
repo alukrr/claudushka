@@ -120,6 +120,37 @@ Guardrails по длительности (не тратим ffmpeg/API на ма
   на уровне кадров. Путь идентичен `video` (не отдельная Q&A-ветка, то же ограничение
   «не подмешивает описание, если есть caption»).
 
+## Голос на выход (v3.11.0, ТЗ `docs/claude/tz-voice-reply.md`)
+Бот отвечает ГОЛОСОВЫМ сообщением. Только платный чат (`chat_tier == "paid"`), группа и личка. Голос выбран слепым тестом чата (2026-12-19): Gemini 3.8 Flash TTS · Aoede,
+запасной — Flash-Lite TTS (тот же голос). Нативный вызов `generateContent` у Google (`GEMINI_API_KEY`), как расшифровка на входе; это НЕ модели диалога (в `MODELS` нет,
+`_messages_create` не идёт). Кружочки (видео-ответ) — фаза 2, не сделано.
+
+**Три повода:** (1) маркер `[[VOICE]]` от модели на ЯВНУЮ просьбу («скажи голосом», «запиши войсом», «озвучь») — правило одной фразой в `_core_rules`
+(+493 знака ≈ 170–200 токенов в префиксе system, +6% к `_core_rules`; кэш префикса перестраивается один раз при выкатке; ТЗ оценивало в ~60 токенов); (2) настройка `voice_reply` = `mirror` и голосовое сообщение на входе (не кружок/видео);
+(3) `/say` реплаем на сообщение БОТА — озвучить реплику (`reply_to_message.from_user.id == context_bot_id`; произвольный `/say <текст>` не поддерживается; модель не зовётся).
+
+**Не озвучиваем (текстом):** `tts_text` > `VOICE_MAX_CHARS` (700) или пуст, блок ``` , `[[FILE]]`, `[[DRAW]]`; обзоры, активность, ответы на фото/файлы, dev-режим, рассылка —
+голоса нет вовсе (в этих путях `[[VOICE]]` молча вырезает `strip_leaked_service_note`). Решение — чистая `voice_decision(tier, mode, marker, voice_input, tts, has_code, has_files, has_draw)`.
+Free: маркер вырезается молча; на явную просьбу (`VOICE_ASK_RE`) в хвост `service_block(no_voice=True)` — «голос в платном режиме» (не в system). Режим `off`: маркер молча, `/say` — отказ.
+
+**Конвейер** (`handle_message`, после `_extract_draw_marker`): `wants_voice` читается из сырого ответа ДО `strip_leaked_service_note` → `voice_decision` → `_send_voice_reply`:
+`send_chat_action(record_voice)` (best-effort, `_typing`) → `_make_voice` = `_tts_gemini` (Flash → Flash-Lite → `None`; один повтор на 429/5xx; `requests` в `asyncio.to_thread`) →
+`_to_ogg_opus` (ffmpeg через pipe, `-c:a libopus -b:a 32k -ac 1 -f ogg`, в `asyncio.to_thread`; WAV или сырой PCM по `mimeType`; длительность по сэмплам) → `reply_voice` (`parse_mode=HTML`,
+подпись — `voice_caption`: `<blockquote expandable>` с экранированным текстом ответа, ≤ 1024, обрезка с «…» по исходному тексту; источники поиска — в подпись, если влезают, иначе отдельным сообщением).
+**Любой сбой** (нет ключа, Google, ffmpeg, `VOICE_MESSAGES_FORBIDDEN` и любой `BadRequest`) → `None` → тот же ответ уходит текстом обычным путём. Нет ffmpeg — `logger.warning` один раз за процесс.
+Стиль озвучки — поле `voice_style` режима (`PERSONAS`, `persona_voice_style`, ≤ 150 знаков) → ТОЛЬКО `speech_metadata.style` (текстом в начале реплики модель его зачитывает; что `speech_metadata` реально меняет звучание — на слух не проверено).
+
+**История:** текст ответа + последней строкой `(ответила голосом)` (`VOICE_NOTE_LABEL`/`VOICE_HISTORY_NOTE`, через `with_history_note`; в `_SEARCH_NOTE_TAIL` — третья метка, утечку режет `strip_leaked_service_note`);
+TTS выполняется ДО записи ответа в историю, чтобы пометка не врала при откате на текст; `tg_message_id` голосового → `db.set_group_tg_id`. `/say` в историю ничего не пишет (текст реплики там уже есть).
+
+**Деньги:** каждый вызов TTS (и основной, и запасной, и ответ 200 без аудио, если Google вернул `usageMetadata`) — `_record_usage("llm", model, "tts", …)`; цена — `TTS_PRICES` × `effective_price`
+(Flash TTS $0.50/$9 за 1M до 31.12.2026, с 2027-01-01 $1/$18; Flash-Lite TTS выход $6 → $12; **вход Lite взят как у Flash — сверить с прайсом Google**); вход = `promptTokenCount`, выход = `candidatesTokenCount`
+(~25 аудио-токенов в секунду); наценка +10% — в `_record_usage`. В `/cost` метка `tts` показывается как «Голос (ответ)» (`USAGE_LABEL_NAMES`), модели — «Gemini 3.8 Flash TTS» / «Flash-Lite TTS» (входят в `LEGACY_PRICES`).
+Ответ ~20 с ≈ $0.005 сейчас, ≈ $0.01 с 2027. Задержка +5–7 с (Flash), очередь чата на это время стоит (как у рисования).
+
+**Настройка** `voice_reply` (`SETTINGS`, `/voice off|ask|mirror`, таблица `chat_voice_mode`, нет строки — `ask`; меню `/settings` → «🎙 Голос», код `v`) — `docs/claude/settings.md`.
+Тест — `scripts/test_voice_out.py` (имя не `test_voice_reply.py`: такой файл уже есть — про обращение голосовым реплаем на бота). Чек-лист стенда — `docs/claude/staging-checklist-voice-reply.md`.
+
 ## Пометка «(смотрела на фото)» в истории (инцидент 2026-12-15, ТЗ `docs/claude/tz-photo-note.md`)
 Строка ответа бота на фото (ветка `has_photo`, `conversations` и `group_messages`) заканчивается отдельной строкой `(смотрела на фото)` (`PHOTO_NOTE_LABEL`, `PHOTO_HISTORY_NOTE`) — рядом с коротким `[Фото: …]` от Haiku модель иначе принимает подробный ответ за выдумку и «кается». Механика та же, что у «(по поиску: …)» (`docs/claude/personas.md`): `_finish_media_answer(history_note=…)` → `with_history_note` (= `with_search_note`) только в текст для истории; в Telegram уходит текст без пометки; пустой текст ответа (только рисование) — без пометки; ветка документа пометку не ставит. В `_core_rules` одно статичное правило (значение пометки + «сейчас картинки перед тобой нет — попроси прислать ещё раз или ответить реплаем» + «сама не пиши»); утечку пометки в начале/конце ответа вырезает `strip_leaked_service_note` (общий регэксп `_SEARCH_NOTE_*` на две метки, одно `warning`). Размер: system +383 знака (`_core_rules` 6909 → 7292; кэш префикса сбрасывается один раз при выкатке), +19 знаков на каждую реплику-ответ на фото в истории; лимиты истории не менялись. Тест — `scripts/test_photo_note.py`.
 

@@ -5,7 +5,7 @@
 (доказательство — `scripts/test_settings_registry.py`, 720 случаев на нетронутом коде, ожидания в рефакторинге не правились).
 
 ## Что в реестре (bot.py, секция «Реестр настроек чата», перед `_parse_target_chat`)
-`SETTINGS: dict[str, ChatSetting]` — девять ключей (с v3.9.0 добавлен `weekly_review`; имя теста `test_eight_keys` историческое):
+`SETTINGS: dict[str, ChatSetting]` — десять ключей (с v3.9.0 добавлен `weekly_review`, с v3.11.0 — `voice_reply`; имя теста `test_eight_keys` историческое):
 
 | Ключ | Команда(ы) | Кто меняет | Free |
 |---|---|---|---|
@@ -16,6 +16,7 @@
 | `review_enabled` | `/review_on /review_off` | админ чата/бота; только группы; нет строки чата — отказ записи | `allow` |
 | `weekly_review` | `/weekly_on /weekly_off` | как `review_enabled` (хелпер `_set_review_flag` общий; колонка `allowed_chats.weekly_review_enabled`); меню «Обзор» — `("review_enabled", "weekly_review", "review_persona")`, код `wr`; эталон `settings_golden.json` расширен случаями `weekly_on|…`/`weekly_off|…`, старые записи не менялись | `allow` |
 | `search_mode` | `/searchmode` | любой | `admin_saves` |
+| `voice_reply` | `/voice off\|ask\|mirror` | личка — сам; группа — админ чата/управляющие (`who=chat_admin`); смотреть — все | `deny` (free: голоса нет — отказ `VOICE_FREE_MSG`); хранение — `chat_voice_mode`, нет строки — `ask`; меню «🎙 Голос» (`v`); v3.11.0, `docs/claude/media.md` → «Голос на выход» |
 | `activity` | `/activity` | админ чата/бота; смотреть — все; только группы; 0–100 | `allow` (сохраняется, но не работает) |
 | `autoignore` | `/autoignore` | админ чата/бота, смотреть — тоже; только группы | `allow` |
 
