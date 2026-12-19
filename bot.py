@@ -6399,10 +6399,14 @@ def webimg_history_note(picks: list[WebImg]) -> str:
 
 async def webimg_collect(update, user_id: int, chat_id: int, is_group: bool, user_text: str, reply_context: str,
                          search_query: str) -> tuple[list[WebImg], str]:
-    """Поиск + проверка: (прошедшие кандидаты, запрос). URL из сообщения пользователя — первый кандидат (та же проверка)."""
+    """Поиск + проверка: (прошедшие кандидаты, запрос). URL в сообщении пользователя — ЕДИНСТВЕННЫЙ кандидат (та же проверка), Tavily тогда
+    не зовём: просили именно эту картинку, а чужие находки вместо неё не нужны (стенд 2026-12-19: на «пришли http://eve-mcp…» уходил
+    платный поиск, хотя ссылка заведомо отвергнута)."""
     query = search_query.strip() or webimg_fallback_query(user_text, reply_context)
     user_url = _WEBIMG_URL_RE.search(user_text or "")
-    raw: list[tuple[str, str]] = [(user_url.group(0).rstrip(".,;:!?"), "ссылка от пользователя")] if user_url else []
+    if user_url:
+        return await webimg_validate([(user_url.group(0).rstrip(".,;:!?"), "ссылка от пользователя")]), query
+    raw: list[tuple[str, str]] = []
     if tavily and query and _search_allowed(user_id, chat_id, is_group):
         if (update.message.chat_id, update.message.message_id) not in _reacted:
             react(update.message, REACTION_SEARCH)
@@ -12816,9 +12820,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if WEBIMG_PAID_ONLY and chat_tier(chat_id) == "free":
                 webimg_arg = "free"
             elif tavily and _search_allowed(user_id, chat_id, is_group):
+                _wt0 = time.monotonic()
                 webimg_cands, webimg_q = await webimg_collect(update, user_id, chat_id, is_group, user_text, reply_context, search_query)
                 webimg_arg = webimg_cands or "none"
-                logger.info(f"webimg chat={chat_id}: кандидатов прошло {len(webimg_cands)}")
+                logger.info(f"webimg chat={chat_id}: кандидатов прошло {len(webimg_cands)} за {int((time.monotonic() - _wt0) * 1000)} мс")
 
         system = build_system(user_id, is_group, chat_id if is_group else None)
 

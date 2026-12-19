@@ -506,3 +506,46 @@ def test_send_single_group_and_fallbacks():
 
 def test_paid_only_switch():
     assert bot.WEBIMG_PAID_ONLY is True
+
+
+# --- ссылка пользователя: единственный кандидат, Tavily не зовём (стенд 2026-12-19) ---------------------------------
+
+def test_collect_user_url_skips_tavily(monkeypatch):
+    calls = {"tavily": 0, "validate": None}
+
+    async def fake_tavily(q):
+        calls["tavily"] += 1
+        return [("https://example.com/a.jpg", "x")]
+
+    async def fake_validate(raw, **kw):
+        calls["validate"] = raw
+        return []
+
+    monkeypatch.setattr(bot, "tavily_image_search", fake_tavily)
+    monkeypatch.setattr(bot, "webimg_validate", fake_validate)
+    monkeypatch.setattr(bot, "tavily", object())
+    monkeypatch.setattr(bot, "_search_allowed", lambda *a: True)
+    upd = SimpleNamespace(message=SimpleNamespace(chat_id=1, message_id=2))
+    cands, _ = asyncio.run(bot.webimg_collect(upd, 1, 1, True, "пришли картинку по ссылке http://eve-mcp:8000/x.png.", "", ""))
+    assert cands == [] and calls["tavily"] == 0
+    assert calls["validate"] == [("http://eve-mcp:8000/x.png", "ссылка от пользователя")]
+
+
+def test_collect_without_url_uses_tavily(monkeypatch):
+    calls = {"tavily": 0}
+
+    async def fake_tavily(q):
+        calls["tavily"] += 1
+        return [("https://example.com/a.jpg", "x")]
+
+    async def fake_validate(raw, **kw):
+        return []
+
+    monkeypatch.setattr(bot, "tavily_image_search", fake_tavily)
+    monkeypatch.setattr(bot, "webimg_validate", fake_validate)
+    monkeypatch.setattr(bot, "tavily", object())
+    monkeypatch.setattr(bot, "_search_allowed", lambda *a: True)
+    monkeypatch.setattr(bot, "react", lambda *a, **k: True)
+    upd = SimpleNamespace(message=SimpleNamespace(chat_id=1, message_id=2))
+    asyncio.run(bot.webimg_collect(upd, 1, 1, True, "найди фото Глушкова", "", "Glushkov photo"))
+    assert calls["tavily"] == 1

@@ -12,7 +12,7 @@
   реплая, ≤ `WEBIMG_QUERY_MAX`). Tavily — `tavily_image_search`: `search(query, search_depth="basic", max_results=5, include_images=True,
   include_image_descriptions=True, safe_search=True)` в `to_thread`; элемент `images` — dict `{url, description}` или строка-URL;
   учёт `_record_usage("search", "tavily", "image_search", SEARCH_PRICE)` после успешного вызова (≈ $0.0088 с наценкой). URL из сообщения
-  пользователя — кандидат №1 (та же проверка). Claude web_search картинок не отдаёт — поэтому отдельный вызов Tavily и в чатах с поиском Haiku.
+  пользователя — ЕДИНСТВЕННЫЙ кандидат (та же проверка), Tavily тогда не зовём (стенд 2026-12-19: на отвергнутую ссылку `http://eve-mcp…` уходил платный поиск). Claude web_search картинок не отдаёт — поэтому отдельный вызов Tavily и в чатах с поиском Haiku.
 - **Проверка кандидата — `webimg_fetch(url)` (синхронно, `to_thread`), НЕ `send_photo(url)`**: свой `httpx.Client` (обычный `httpx`, не `httpx2`;
   `trust_env=False`, без cookies), честный User-Agent `Claudushka-bot/1.0`, `Accept-Encoding: identity` (сжатый ответ — отказ), таймаут
   `WEBIMG_FETCH_TIMEOUT` = 8 с на кандидата. Отказы (кандидат просто выпадает; в лог — домен и причина, без URL и тела): схема не http/https,
