@@ -439,6 +439,8 @@ def test_alert_has_reason_and_cooldown_is_per_reason(monkeypatch, clean):
     install(monkeypatch, {ARGON_G: [goog_exc(402, "prepayment credits are depleted")]})
     call_async(ARGON_G)
     assert len(clean) == 3 and "кончилась предоплата AI Studio" in clean[2]
+    assert clean[2].endswith("\nПополнить: https://aistudio.google.com/billing")   # ссылка на пополнение — только у 402
+    assert "aistudio.google.com" not in clean[0] and "aistudio.google.com" not in clean[1]
 
 
 def test_alert_repeats_after_cooldown(monkeypatch, clean):

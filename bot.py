@@ -1253,6 +1253,7 @@ def _enter_fallback(model: str, fb_model: str, exc: BaseException, label: str, t
             text = (f"⚠️ {' и '.join([*tried, model])} не отвечают ({why}), отвечаю через {fb_model} ближайшие {mins} мин.")
         else:
             text = f"⚠️ Модель {model} не отвечает — {why}; отвечаю через {fb_model} ближайшие {mins} мин."
+        text += api_errors.fallback_topup_hint(key)
         _fire(notify_admins(text))
 
 

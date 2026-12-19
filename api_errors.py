@@ -37,12 +37,14 @@ RETRY_DELAYS = (2, 6, 15)
 # прилетело 41 штука за два часа — без кулдауна это 41 сообщение в личку подряд.
 # Кулдаун раздельный по кошельку ("claude" / "google"): пустой баланс Claude Console не должен глушить пустую предоплату Google и наоборот.
 BALANCE_ALERT_COOLDOWN = 1800
+# Страница пополнения предоплаты Google AI Studio (кнопка «Buy credits»; по документации ai.google.dev/gemini-api/docs/billing, сверка 2026-12-19).
+GOOGLE_TOPUP_URL = "https://aistudio.google.com/billing"
 _last_balance_alert: dict[str, float] = {}
 BALANCE_ALERT_TEXTS = {
     "claude": "💸 Кончился баланс (или лимит трат) Claude API — Claude Console.\n"
               "Запросы к Claude не проходят, бот ответил отказом или ушёл на Gemini. Пополни: platform.claude.com → Billing.",
     "google": "💸 Кончилась предоплата Google AI Studio — HTTP 402.\n"
-              "Запросы к Google не проходят, бот ответил отказом. Пополни: ai.studio/projects.",
+              "Запросы к Google не проходят, бот ответил отказом. Пополни: " + GOOGLE_TOPUP_URL,
 }
 _admin_notifier = None
 
@@ -230,6 +232,11 @@ def should_fallback(exc: BaseException, next_model: str | None = None) -> bool:
     if is_retryable(exc):
         return True
     return status == 404
+
+
+def fallback_topup_hint(key: str) -> str:
+    """Строка со ссылкой «куда пополнять» к алерту о фолбэке: только когда причина — кончилась предоплата Google (`google_balance`)."""
+    return f"\nПополнить: {GOOGLE_TOPUP_URL}" if key == "google_balance" else ""
 
 
 def fallback_reason(exc: BaseException, google: bool | None = None, lane: str | None = None) -> tuple[str, str]:
@@ -601,7 +608,7 @@ def log_api_error(exc: BaseException, *, context_label: str) -> None:
             exc_info=True,
         )
     elif is_insufficient_balance(exc):
-        what = "ПРЕДОПЛАТУ Google AI Studio (ai.studio/projects)" if is_google_native_error(exc) else "БАЛАНС Claude Console (platform.claude.com)"
+        what = "ПРЕДОПЛАТУ Google AI Studio (" + GOOGLE_TOPUP_URL + ")" if is_google_native_error(exc) else "БАЛАНС Claude Console (platform.claude.com)"
         logger.error(f"{where} ПОПОЛНИ {what} — запросы не проходят: {exc}", exc_info=True)
     else:
         logger.error(f"{where} {type(exc).__name__}: {exc}", exc_info=True)

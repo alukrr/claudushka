@@ -106,7 +106,7 @@ def test_admin_alert_text_and_separate_cooldown(monkeypatch):
 
     asyncio.run(run())
     assert len(sent) == 2                      # по одному на кошелёк, повторы в кулдауне
-    assert "Google AI Studio" in sent[0] and "ai.studio/projects" in sent[0] and "Claude" not in sent[0]
+    assert "Google AI Studio" in sent[0] and "https://aistudio.google.com/billing" in sent[0] and "Claude" not in sent[0]
     assert "Claude Console" in sent[1] and "platform.claude.com" in sent[1] and "Google" not in sent[1] and "apitoken" not in sent[1]
 
 
