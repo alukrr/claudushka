@@ -298,6 +298,11 @@ def init_db():
             mode TEXT NOT NULL DEFAULT 'auto'
         );
 
+        CREATE TABLE IF NOT EXISTS chat_voice_mode (
+            chat_id INTEGER PRIMARY KEY,
+            mode TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS chat_image_provider (
             chat_id INTEGER PRIMARY KEY,
             provider TEXT NOT NULL DEFAULT 'banana3'
@@ -2179,6 +2184,22 @@ def get_chat_search_mode_db(chat_id: int) -> str:
 def set_chat_search_mode_db(chat_id: int, mode: str):
     conn = get_conn()
     conn.execute("INSERT OR REPLACE INTO chat_search_mode (chat_id, mode) VALUES (?, ?)", (chat_id, mode))
+    conn.commit()
+    conn.close()
+
+
+# --- Голос на выход (v3.11.0, docs/claude/media.md → «Голос на выход»): режим off | ask | mirror; нет строки — ask ---
+
+def get_chat_voice_mode(chat_id: int) -> str:
+    conn = get_conn()
+    row = conn.execute("SELECT mode FROM chat_voice_mode WHERE chat_id = ?", (chat_id,)).fetchone()
+    conn.close()
+    return row["mode"] if row else "ask"
+
+
+def set_chat_voice_mode(chat_id: int, mode: str):
+    conn = get_conn()
+    conn.execute("INSERT OR REPLACE INTO chat_voice_mode (chat_id, mode) VALUES (?, ?)", (chat_id, mode))
     conn.commit()
     conn.close()
 
