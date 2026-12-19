@@ -48,7 +48,7 @@ def cc(key, value=None, *, bot_admin=False, chat_admin=False, target=GROUP, in_t
 
 # ---------- реестр ----------
 def test_eight_keys():
-    # v3.9.0: добавлена weekly_review (недельный обзор) — девятый ключ; v3.11.0: voice_reply (голос) — десятый; имя теста историческое
+    # v3.9.0: добавлена weekly_review (недельный обзор) — девятый ключ; v3.12.0: voice_reply (голос) — десятый; имя теста историческое
     assert set(bot.SETTINGS) == {"model", "image_provider", "persona", "review_persona", "review_enabled", "weekly_review",
                                  "search_mode", "voice_reply", "activity", "autoignore"}
     for k, s in bot.SETTINGS.items():

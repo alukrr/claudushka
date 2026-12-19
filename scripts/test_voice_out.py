@@ -1,4 +1,4 @@
-"""Голос на выход (v3.11.0, ТЗ docs/claude/tz-voice-reply.md): tts_text, маркер [[VOICE]], voice_decision, подпись, пометка истории, цены TTS,
+"""Голос на выход (v3.12.0, ТЗ docs/claude/tz-voice-reply.md): tts_text, маркер [[VOICE]], voice_decision, подпись, пометка истории, цены TTS,
 цепочка Flash → Flash-Lite, ffmpeg, отправка и откат на текст, /say, настройка voice_reply. Без сети: Google и Telegram подменены.
 (Файл НЕ test_voice_reply.py — такой уже есть: обращение голосовым реплаем на бота.)
 

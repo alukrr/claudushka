@@ -162,6 +162,11 @@ def test_fallback_reason_keys():
     # Claude: каждая причина называет кошелёк/поставщика (алерт админу: «Claude Console» / «Google AI Studio»)
     assert r(claude_exc(402, "x"))[0] == "claude_balance" and "Claude Console" in r(claude_exc(402, "x"))[1]
     assert r(claude_exc(400, "Your credit balance is too low"))[0] == "claude_balance"
+    # ссылка на пополнение — только у «кончились деньги», и своего кошелька
+    hint = api_errors.fallback_topup_hint
+    assert hint("google_balance") == "\nПополнить: https://aistudio.google.com/billing"
+    assert hint("claude_balance") == "\nПополнить: https://platform.claude.com/spending/billing"
+    assert all(hint(k) == "" for k in ("google_quota", "google_key", "google_down", "claude_key", "claude_quota", "claude_down", "other_down"))
     assert r(claude_exc(401, "x"))[0] == "claude_key" and r(claude_exc(429, "x"))[0] == "claude_quota"
     assert r(claude_exc(529, "x"))[0] == "claude_down" and "529" in r(claude_exc(529, "x"))[1]
     assert "AI Studio" in r(goog_exc(402, "x"))[1]
@@ -439,6 +444,8 @@ def test_alert_has_reason_and_cooldown_is_per_reason(monkeypatch, clean):
     install(monkeypatch, {ARGON_G: [goog_exc(402, "prepayment credits are depleted")]})
     call_async(ARGON_G)
     assert len(clean) == 3 and "кончилась предоплата AI Studio" in clean[2]
+    assert clean[2].endswith("\nПополнить: https://aistudio.google.com/billing")   # ссылка на пополнение — только у 402
+    assert "aistudio.google.com" not in clean[0] and "aistudio.google.com" not in clean[1]
 
 
 def test_alert_repeats_after_cooldown(monkeypatch, clean):

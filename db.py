@@ -2188,7 +2188,7 @@ def set_chat_search_mode_db(chat_id: int, mode: str):
     conn.close()
 
 
-# --- Голос на выход (v3.11.0, docs/claude/media.md → «Голос на выход»): режим off | ask | mirror; нет строки — ask ---
+# --- Голос на выход (v3.12.0, docs/claude/media.md → «Голос на выход»): режим off | ask | mirror; нет строки — ask ---
 
 def get_chat_voice_mode(chat_id: int) -> str:
     conn = get_conn()
