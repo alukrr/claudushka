@@ -1253,6 +1253,7 @@ def _enter_fallback(model: str, fb_model: str, exc: BaseException, label: str, t
             text = (f"⚠️ {' и '.join([*tried, model])} не отвечают ({why}), отвечаю через {fb_model} ближайшие {mins} мин.")
         else:
             text = f"⚠️ Модель {model} не отвечает — {why}; отвечаю через {fb_model} ближайшие {mins} мин."
+        text += api_errors.fallback_topup_hint(key)
         _fire(notify_admins(text))
 
 
@@ -2406,6 +2407,10 @@ def _openai_error_parts(resp) -> tuple[str, str]:
     return str(err.get("code") or err.get("type") or ""), OPENAI_KEY_IN_TEXT_RE.sub("sk-…", message)
 
 
+# Ссылка «куда пополнять» в алерт про аккаунт поставщика картинок (только где адрес сверен по документации; у OpenAI пока нет).
+IMAGE_TOPUP_URLS = {"fal.ai": api_errors.FAL_TOPUP_URL}
+
+
 async def _image_account_alert(vendor: str, reason: str, detail: str) -> None:
     """Деньги/ключ/доступ поставщика картинок (`vendor`: «OpenAI», «fal.ai») — админу бота, с кулдауном по поставщику и причине
     (текст ошибки поставщика не должен содержать ключ — вычищают `_openai_error_parts`/`_fal_error_parts`)."""
@@ -2414,7 +2419,9 @@ async def _image_account_alert(vendor: str, reason: str, detail: str) -> None:
     if now - _last_image_alert.get(cd_key, -IMAGE_ALERT_COOLDOWN) < IMAGE_ALERT_COOLDOWN:
         return
     _last_image_alert[cd_key] = now
-    await notify_admins(f"⚠️ Картинки ({vendor}): {reason}. {detail[:300]}\nПроверь аккаунт {vendor} (баланс, лимит, ключ, доступ к модели).")
+    topup = IMAGE_TOPUP_URLS.get(vendor)
+    await notify_admins(f"⚠️ Картинки ({vendor}): {reason}. {detail[:300]}\nПроверь аккаунт {vendor} (баланс, лимит, ключ, доступ к модели)."
+                        + (f"\nПополнить: {topup}" if topup else ""))
 
 
 async def _try_openai_image(prompt: str, *, provider_key: str, size: str = "1K"):
