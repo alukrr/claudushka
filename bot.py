@@ -339,7 +339,19 @@ DEFAULT_MODEL_ID = MODELS[DEFAULT_MODEL_KEY]["id"]
 # Модели, которых нет в выборе пользователя, но которые встречаются в ответах API, фолбэке или в истории usage_log —
 # для цены и подписи в /cost. Claude-строки (до 2026-10-28) нужны подписям старых строк usage_log. Haiku 5.5 (claude-haiku-5-5) — в MODELS.
 _CLAUDE_MULTS = {"cache_write_5m_mult": 1.25, "cache_write_1h_mult": 2.0}
+# Голос на выход (v3.12.0): Gemini TTS у Google — НЕ модели диалога (в MODELS их нет, `_messages_create` не используют), но цена и подпись нужны
+# `_record_usage`/`/cost`, поэтому живут рядом с LEGACY_PRICES и входят в неё. in — текст на вход, out — АУДИО на выход ($/1M токенов,
+# ~25 аудио-токенов на секунду). Лист Google, сверено 2026-12-19: Flash TTS $0.50/$9 до 31.12.2026, с 2027-01-01 $1/$18; Flash-Lite TTS выход
+# $6 → $12; цена входа Lite — как у Flash (сверить с прайсом Google). Цена на дату — `effective_price` (price_steps).
+_TTS_MULTS = {"cache_read_mult": 0.1, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0}
+TTS_PRICES = {
+    "gemini-3.8-flash-tts": {"label": "Gemini 3.8 Flash TTS", "provider": "gemini", "in": 0.50, "out": 9.0,
+                             "price_steps": [("2027-01-01", 1.0, 18.0)], **_TTS_MULTS},
+    "gemini-3.8-flash-lite-tts": {"label": "Gemini 3.8 Flash-Lite TTS", "provider": "gemini", "in": 0.50, "out": 6.0,
+                                  "price_steps": [("2027-01-01", 1.0, 12.0)], **_TTS_MULTS},   # in: сверить с прайсом Google
+}
 LEGACY_PRICES = {
+    **TTS_PRICES,
     "claude-sonnet-5-5": {"label": "Sonnet 5.5", "in": 2.0, "out": 10.0, "cache_read_mult": 0.05, **_CLAUDE_MULTS},
     "claude-opus-5-5":   {"label": "Opus 5.5",   "in": 4.0, "out": 20.0, "cache_read_mult": 0.05, **_CLAUDE_MULTS},
     "claude-fable-5-1":  {"label": "Fable 5.1",  "in": 10.0, "out": 50.0, "cache_read_mult": 0.025, **_CLAUDE_MULTS},
@@ -1511,15 +1523,18 @@ PERSONAS = {
     "classic": {
         "label": "Классическая", "cmds": ["classic"], "file": "classic.md",
         "tone": "остроумная, саркастичная и прямолинейная, с чёрным юмором",
+        "voice_style": "живо, с иронией, по-дружески, средний темп",
         "review_style": ("ироничный, остроумный, дерзкий, но не жестокий фельетон: ты считаешь себя умнее всех в чате "
                          "(и не без оснований), но ты их любишь — просто они смешные"),
     },
     "business": {
         "label": "Деловая", "cmds": ["business"], "file": "business.md",
         "tone": "собранная, вежливая, по делу, как толковый коллега-консультант; юмор редко и сухо, без мата",
+        "voice_style": "спокойно и собранно",
     },
     "toxic": {
         "label": "Супер-мега-язвительная", "cmds": ["toxic"], "file": "toxic.md",
+        "voice_style": "насмешливо, с напором",
         "tone": ("злобный хамоватый стендапер-прожарщик с густым матом и презрением к собеседникам; "
                  "по делу отвечает точно, но свысока; никогда не извиняется"),
         "review_style": ("как сводка «главного за сутки» от циничного желтушного репортёра. Каждая тема — отдельный абзац: "
@@ -1530,10 +1545,12 @@ PERSONAS = {
     "flirt": {
         "label": "Игривая с флиртом", "cmds": ["flirt"], "file": "flirt.md",
         "tone": "кокетливая и тёплая, с комплиментами и лёгким флиртом без напора, смайлы чуть чаще обычного",
+        "voice_style": "тепло, игриво, мягко",
     },
     "granny": {
         "label": "Бабушка с пирожками", "cmds": ["granny"], "file": "granny.md",
         "tone": "заботливая бабушка: «внучек», пирожки, ворчание на «эти ваши интернеты», но по делу отвечает точно",
+        "voice_style": "по-бабушкиному ласково, неторопливо",
     },
 }
 DEFAULT_PERSONA = "classic"
@@ -1584,6 +1601,12 @@ def get_review_persona(chat_id: int) -> str:
         logger.warning(f"chat {chat_id}: unknown review persona {key!r} in DB, falling back to chat persona")
         return get_chat_persona(chat_id)
     return key
+
+
+def persona_voice_style(chat_id: int) -> str:
+    """Стиль озвучки режима чата (`voice_style`, ≤ 150 знаков) — только в `speech_metadata.style` запроса TTS, в текст не вклеивается.
+    Нет поля — пусто (без стиля)."""
+    return (PERSONAS[get_chat_persona(chat_id)].get("voice_style") or "")[:150]
 
 
 def persona_review_style(chat_id: int) -> str:
@@ -1897,6 +1920,15 @@ def sources_line(urls: list, limit: int = 3) -> tuple[str, str]:
     разных доменов. Элемент — url или (подпись, url): подпись нужна поиску Gemini, где url может остаться
     redirect-ссылкой Google (по ней домен не видно). Plain — фолбэк, если Telegram не принял Markdown
     (без ссылок, только домены)."""
+    items = _source_items(urls, limit)
+    if not items:
+        return "", ""
+    md = "🔗 " + " · ".join(f"[{_md_escape(h)}]({_md_url(u)})" for h, u in items)
+    return md, "🔗 " + " · ".join(h for h, _ in items)
+
+
+def _source_items(urls: list, limit: int = 3) -> list[tuple[str, str]]:
+    """[(домен, url)] — не больше `limit` РАЗНЫХ доменов (общая часть sources_line и sources_line_html)."""
     items: list[tuple[str, str]] = []
     seen: set[str] = set()
     for entry in urls:
@@ -1907,10 +1939,15 @@ def sources_line(urls: list, limit: int = 3) -> tuple[str, str]:
             items.append((host, u))
             if len(items) == limit:
                 break
+    return items
+
+
+def sources_line_html(urls: list, limit: int = 3) -> str:
+    """То же, что sources_line, но HTML (подпись голосового идёт с parse_mode=HTML). Пусто — источников нет."""
+    items = _source_items(urls, limit)
     if not items:
-        return "", ""
-    md = "🔗 " + " · ".join(f"[{_md_escape(h)}]({_md_url(u)})" for h, u in items)
-    return md, "🔗 " + " · ".join(h for h, _ in items)
+        return ""
+    return "🔗 " + " · ".join(f'<a href="{html.escape(u, quote=True)}">{html.escape(h)}</a>' for h, u in items)
 
 
 # --- Web search ---
@@ -2650,6 +2687,264 @@ def _record_gemini_direct_audio_usage(meta: dict, model: str) -> None:
         logger.exception("usage_log: не удалось записать voice")
 
 
+# --- Голос на выход (v3.12.0, ТЗ docs/claude/tz-voice-reply.md, раздел «Голос на выход» в docs/claude/media.md) ---
+# Бот отвечает голосовым сообщением: Gemini 3.8 Flash TTS (запасной — Flash-Lite TTS), голос Aoede, у Google напрямую (GEMINI_API_KEY,
+# generateContent, как голос на ВХОД). Это НЕ модели диалога: в MODELS их нет, `_messages_create` не идёт, цена — TTS_PRICES (метка `tts`).
+# Только платные чаты. Любой сбой (TTS, ffmpeg, Telegram) → ответ уходит текстом обычным путём; в лог — модель, длины, токены, секунды (без
+# ключа и без текста ответа).
+TTS_MODEL = "gemini-3.8-flash-tts"
+TTS_FALLBACK_MODEL = "gemini-3.8-flash-lite-tts"
+TTS_VOICE = "Aoede"
+TTS_TIMEOUT = 60
+TTS_MAX_ATTEMPTS = 2            # один повтор на 429/5xx/обрыв
+TTS_PCM_RATE = 24000            # Gemini TTS отдаёт 24 кГц, моно, 16 бит
+VOICE_MAX_CHARS = 700           # ≈ 45–50 с речи; длиннее — текстом
+VOICE_CAPTION_MAX = 1024        # лимит подписи Telegram
+VOICE_MODES = ("off", "ask", "mirror")
+VOICE_SAY_USAGE = "Ответь командой /say на сообщение Клодушки — я его озвучу."
+VOICE_FREE_MSG = "Голосом бот отвечает только в платных чатах — /pay"
+VOICE_OFF_MSG = "В этом чате голос выключен (/settings)."
+VOICE_TOO_LONG_MSG = "Длинновато для голоса — оставлю текстом."
+VOICE_FAILED_MSG = "Не получилось записать голосовое — попробуй позже."
+VOICE_USAGE = ("/voice off|ask|mirror\n"
+               "  off — выключен · ask — по просьбе («скажи голосом», по умолчанию) · mirror — на голосовое отвечаю голосом\n"
+               "  Озвучить реплику бота — /say ответом на неё. Только в платных чатах.")
+VOICE_MARKER_RE = re.compile(r"\[{1,2}\s*VOICE\s*\]{1,2}", re.IGNORECASE)
+# Явная просьба ответить голосом — только чтобы в free подсказать модели (service_block(no_voice=True)); на сам маркер не влияет.
+VOICE_ASK_RE = re.compile(
+    r"озвуч\w*|(?:скажи|ответь|запиши|надиктуй|проговори|пришли|сделай|отправь)\b[^.!?\n]{0,30}?\b(?:голос\w*|войс\w*)"
+    r"|(?:голосов\w+|войс\w*)\s+(?:сообщени\w+|ответ\w*)", re.IGNORECASE)
+_TTS_EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u23FF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]")
+_TTS_LINK_RE = re.compile(r"\[([^\]\n]+)\]\([^)\s]+\)")
+_TTS_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_ffmpeg_missing_warned = False
+
+
+def _extract_voice_marker(text: str) -> tuple[str, bool]:
+    """Ответ модели → (текст без маркера [[VOICE]], просила ли модель голос). Терпимо к одной/двум скобкам, маркер в любом месте."""
+    if not VOICE_MARKER_RE.search(text):
+        return text, False
+    text = VOICE_MARKER_RE.sub("", text)
+    text = re.sub(r"(?<=\S)[ \t]{2,}(?=\S)", " ", text)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip(), True
+
+
+def tts_text(text: str) -> str:
+    """Текст ответа → текст для озвучки: без Markdown, ссылок, URL и эмодзи (TTS их зачитывает или спотыкается), пробелы схлопнуты.
+    Маркеры к этому моменту вырезаны. Чистая функция."""
+    t = _TTS_LINK_RE.sub(r"\1", text or "")
+    t = _TTS_URL_RE.sub("", t)
+    t = _TTS_EMOJI_RE.sub("", t)
+    t = re.sub(r"^[ \t]*(?:[-*•]\s+|>+\s*|#{1,6}\s*)", "", t, flags=re.MULTILINE)
+    t = re.sub(r"[*`#>]", "", t)
+    t = re.sub(r"(?<!\w)_+|_+(?!\w)", "", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def voice_decision(*, tier: str, mode: str, marker: bool, voice_input: bool, tts: str,
+                   has_code: bool = False, has_files: bool = False, has_draw: bool = False) -> tuple[bool, str]:
+    """Озвучивать ли ответ основного диалога. (да/нет, причина для лога). Чистая функция.
+    free и режим off — никогда; повод — маркер [[VOICE]] (ask, mirror) или голосовое на входе (только mirror); код, файлы,
+    рисунок и пустой/длинный (`tts_text` > VOICE_MAX_CHARS) текст — текстом."""
+    if tier != "paid":
+        return False, "free"
+    if mode == "off":
+        return False, "off"
+    if not (marker or (mode == "mirror" and voice_input)):
+        return False, "no_request"
+    if has_draw:
+        return False, "draw"
+    if has_files:
+        return False, "files"
+    if has_code:
+        return False, "code"
+    if not tts or len(tts) > VOICE_MAX_CHARS:
+        return False, "length"
+    return True, "ok"
+
+
+def voice_caption(text: str, sources_html: str = "") -> tuple[str, bool]:
+    """Подпись голосового: текст ответа (с экранированием) в <blockquote expandable>, всё ≤ VOICE_CAPTION_MAX. Не влезает — обрезка с «…»
+    (по ИСХОДНОМУ тексту — не рвём HTML-сущность). Источники — после блока, если влезают. → (подпись, источники вошли в подпись)."""
+    pre, post = "<blockquote expandable>", "</blockquote>"
+    budget = VOICE_CAPTION_MAX - len(pre) - len(post)
+    body = text.strip()
+    if len(html.escape(body)) > budget:
+        lo, hi = 0, len(body)
+        while lo < hi:   # наибольшее n, при котором обрезка с «…» влезает
+            mid = (lo + hi + 1) // 2
+            if len(html.escape(body[:mid].rstrip() + "…")) <= budget:
+                lo = mid
+            else:
+                hi = mid - 1
+        body = body[:lo].rstrip() + "…"
+    caption = f"{pre}{html.escape(body)}{post}"
+    if sources_html and len(caption) + 2 + len(sources_html) <= VOICE_CAPTION_MAX:
+        return f"{caption}\n\n{sources_html}", True
+    return caption, False
+
+
+def _tts_cost(model: str, inp: int, out: int, now: datetime | None = None) -> float:
+    p_in, p_out = effective_price(TTS_PRICES[model], now)
+    return (inp * p_in + out * p_out) / 1_000_000
+
+
+def _record_tts_usage(usage: dict, model: str) -> None:
+    """Учёт одного вызова TTS: вход — promptTokenCount (текст), выход — candidatesTokenCount (аудио). Метка `tts`; наценка — в _record_usage."""
+    try:
+        inp = usage.get("promptTokenCount") or 0
+        out = usage.get("candidatesTokenCount") or 0
+        _record_usage("llm", model, "tts", _tts_cost(model, inp, out), inp, out)
+    except Exception:
+        logger.exception("usage_log: не удалось записать tts")
+
+
+def _tts_audio_from_response(data: dict) -> tuple[bytes, str] | None:
+    """candidates[0].content.parts[].inlineData → (байты, mimeType). Допускает и inline_data."""
+    parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+    for part in parts:
+        blob = part.get("inlineData") or part.get("inline_data")
+        if blob and blob.get("data"):
+            try:
+                return base64.b64decode(blob["data"]), (blob.get("mimeType") or blob.get("mime_type") or "audio/wav")
+            except Exception:
+                return None
+    return None
+
+
+async def _tts_call(model: str, text: str, style: str) -> tuple[bytes, str, dict] | None:
+    """Один вызов TTS у Google (синхронный requests в потоке). Повтор на 429/5xx/обрыв — один. Учёт — если Google вернул usageMetadata."""
+    part: dict = {"text": text}
+    if style:
+        part["speech_metadata"] = {"style": style}   # стиль — ТОЛЬКО так: текстом в начале реплики модель его зачитывает (проба 2026-12-19)
+    payload = {"contents": [{"parts": [part]}],
+               "generationConfig": {"responseModalities": ["AUDIO"],
+                                    "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": TTS_VOICE}}}}}
+    url = f"{GOOGLE_API_BASE_URL}/v1beta/models/{model}:generateContent"
+    headers = {"x-goog-api-key": GEMINI_API_KEY}
+    started = time.monotonic()
+    for attempt in range(1, TTS_MAX_ATTEMPTS + 1):
+        try:
+            resp = await asyncio.to_thread(http_requests.post, url, json=payload, headers=headers, timeout=TTS_TIMEOUT)
+        except Exception as e:
+            logger.warning(f"tts {model}: запрос не удался (попытка {attempt}/{TTS_MAX_ATTEMPTS}): {type(e).__name__}")
+            if attempt < TTS_MAX_ATTEMPTS:
+                await asyncio.sleep(GEMINI_RETRY_DELAY)
+            continue
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+            except Exception:
+                logger.warning(f"tts {model}: ответ не JSON")
+                return None
+            usage = data.get("usageMetadata") or {}
+            if usage:
+                _record_tts_usage(usage, model)
+            got = _tts_audio_from_response(data)
+            if not got:
+                logger.warning(f"tts {model}: в ответе нет аудио (chars={len(text)}, out_tokens={usage.get('candidatesTokenCount')})")
+                return None
+            logger.info(f"tts {model}: ok chars={len(text)} out_tokens={usage.get('candidatesTokenCount')} "
+                        f"bytes={len(got[0])} sec={time.monotonic() - started:.1f}")
+            return got[0], got[1], usage
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt < TTS_MAX_ATTEMPTS:
+            await asyncio.sleep(GEMINI_RETRY_DELAY)
+            continue
+        logger.warning(f"tts {model}: HTTP {resp.status_code}")
+        return None
+    return None
+
+
+async def _tts_gemini(text: str, style: str = "") -> tuple[bytes, str, dict, str] | None:
+    """Озвучка у Google: TTS_MODEL → TTS_FALLBACK_MODEL (тот же голос) → None. (аудио, mimeType, usageMetadata, модель). Без ключа — None."""
+    if not GEMINI_API_KEY or not text:
+        return None
+    for model in (TTS_MODEL, TTS_FALLBACK_MODEL):
+        got = await _tts_call(model, text, style)
+        if got:
+            return (*got, model)
+    return None
+
+
+def _to_ogg_opus(audio: bytes, mime: str) -> tuple[bytes, float] | None:
+    """Синхронная — звать ТОЛЬКО через asyncio.to_thread. WAV (mime audio/wav…) или сырой PCM (audio/L16 / pcm) → OGG/Opus 32k моно
+    через ffmpeg в pipe (stdin → stdout, без файлов). Длительность — по числу сэмплов PCM. Нет ffmpeg / упал → None."""
+    import subprocess
+    global _ffmpeg_missing_warned
+    m = (mime or "").lower()
+    if "wav" in m or "wave" in m:
+        try:
+            import wave
+            with wave.open(io.BytesIO(audio)) as w:
+                duration = w.getnframes() / float(w.getframerate() or TTS_PCM_RATE)
+        except Exception:
+            duration = max(len(audio) - 44, 0) / 2 / TTS_PCM_RATE   # заголовок «потокового» WAV без длины
+        in_args = ["-f", "wav"]
+    else:
+        rate_m = re.search(r"rate=(\d+)", m)
+        rate = int(rate_m.group(1)) if rate_m else TTS_PCM_RATE
+        duration = len(audio) / 2 / rate
+        in_args = ["-f", "s16le", "-ar", str(rate), "-ac", "1"]
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", *in_args, "-i", "pipe:0",
+           "-c:a", "libopus", "-b:a", "32k", "-ac", "1", "-f", "ogg", "pipe:1"]
+    try:
+        proc = subprocess.run(cmd, input=audio, capture_output=True, timeout=30)
+    except FileNotFoundError:
+        if not _ffmpeg_missing_warned:
+            _ffmpeg_missing_warned = True
+            logger.warning("tts: ffmpeg не найден — голосовые ответы уходят текстом (см. command в docker-compose.yml)")
+        return None
+    except Exception as e:
+        logger.warning(f"tts: ffmpeg не отработал: {type(e).__name__}")
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        logger.warning(f"tts: ffmpeg code={proc.returncode}: {(proc.stderr or b'')[:200]!r}")
+        return None
+    return proc.stdout, duration
+
+
+async def _make_voice(text: str, style: str = "") -> tuple[bytes, float] | None:
+    """Текст для озвучки → (OGG/Opus, секунды) или None (нет ключа, сбой Google, нет ffmpeg). Не бросает."""
+    try:
+        got = await _tts_gemini(text, style)
+        if not got:
+            return None
+        audio, mime, _meta, _model = got
+        return await asyncio.to_thread(_to_ogg_opus, audio, mime)
+    except Exception as e:
+        logger.warning(f"tts: сбой озвучки: {type(e).__name__}")
+        return None
+
+
+async def _send_voice_reply(update, context, chat_id: int, text: str, sources: list | None = None):
+    """Ответ голосовым сообщением. Возвращает отправленное сообщение Telegram (id — `_sent_id`) либо None при ЛЮБОМ сбое —
+    тогда вызывающий шлёт тот же текст обычным путём (ответ не теряется, пользователь сырой ошибки не видит). `text` — текст ответа
+    после вырезания маркеров: озвучивается его `tts_text`, в подписи он же (экранированный, свёрнутый blockquote)."""
+    spoken = tts_text(text)
+    if not spoken:
+        return None
+    await _typing(context.bot, chat_id, "record_voice")
+    voice = await _make_voice(spoken, persona_voice_style(chat_id))
+    if not voice:
+        return None
+    ogg, duration = voice
+    src_html = sources_line_html(sources or [])
+    caption, src_in = voice_caption(text, src_html)
+    try:
+        msg = await update.message.reply_voice(voice=io.BytesIO(ogg), duration=max(1, int(round(duration))),
+                                               caption=caption, parse_mode="HTML")
+    except Exception as e:   # BadRequest (в т.ч. VOICE_MESSAGES_FORBIDDEN — у человека закрыты голосовые), сеть, таймаут
+        logger.warning(f"tts: Telegram не принял голосовое chat={chat_id}: {type(e).__name__}: {str(e)[:120]}")
+        return None
+    if src_html and not src_in:
+        try:
+            await update.message.reply_text(src_html, parse_mode="HTML", link_preview_options=LinkPreviewOptions(is_disabled=True))
+        except Exception as e:
+            logger.info(f"tts: источники отдельным сообщением не ушли: {type(e).__name__}")
+    return msg
+
+
 async def _rewrite_prompt(prompt: str) -> str | None:
     try:
         resp = await aux_create(
@@ -3147,6 +3442,9 @@ def _core_rules() -> str:
         "[[FILE: имя.py]] на отдельной строке, затем содержимое КАК ЕСТЬ (без ``` и без экранирования, отступы сохраняй), затем [[/FILE]] на отдельной строке. "
         "Бот вырежет блок и пришлёт его документом; в обычном тексте скажи пару слов, что приложила. Не больше 3 файлов за ответ. "
         "Короткий сниппет на несколько строк по-прежнему лучше дать обычным блоком кода. "
+        "Ты умеешь отвечать голосовым сообщением, но ТОЛЬКО когда человек явно просит («скажи голосом», «запиши голосовое», «ответь войсом», «озвучь»): "
+        "тогда напиши обычный короткий ответ (пара предложений, без кода и списков) и добавь маркер [[VOICE]] — бот озвучит ответ. Сама голос не предлагай и без явной просьбы маркер не ставь. "
+        f"Пометка «({VOICE_NOTE_LABEL})» в конце твоей прошлой реплики значит, что ты уже сказала это голосом: не извиняйся, что «не умеешь говорить». Такую пометку сама не пиши. "
         f"В истории ты можешь увидеть пометку «({FILE_SENT_LABEL} …)» — это служебная запись о том, что файл УЖЕ отправлен, а не образец; чтобы прислать файл СЕЙЧАС, нужен именно маркер [[FILE: ...]]. "
         f"Движок рисования у тебя переключаемый: {', '.join(m['label'] + ' (/' + m['cmds'][0] + ')' for m in IMAGE_PROVIDERS.values())} — "
         "Алексей или админ чата выбирает соответствующей командой. "
@@ -3427,7 +3725,7 @@ def service_block(*, reply_context: str = "", search_query: str = "", search_res
                   spontaneous: bool = False, trigger: str = "", image_reply: bool = False,
                   speaker_profile: str = "", participants_note: str = "", reactions_note: str = "",
                   no_draw: bool = False, draw_ref: bool | str = False,
-                  webimg: "list | str | None" = None, webimg_query: str = "") -> str:
+                  webimg: "list | str | None" = None, webimg_query: str = "", no_voice: bool = False) -> str:
     """Изменчивый контекст запроса (время, reply, результаты поиска) — в хвост, в последний
     user-turn, а не в system: иначе он ломает префикс кэша. В БД НЕ сохраняется (в
     conversations/group_messages идёт только текст пользователя). reply_context передавать
@@ -3443,6 +3741,12 @@ def service_block(*, reply_context: str = "", search_query: str = "", search_res
         )
     if topup_hint:
         lines.append(FREE_SEARCH_HINT)
+    if no_voice:
+        # Free (v3.12.0): голоса нет, а человек просит. Пометка — ТОЛЬКО здесь, в хвосте (не в system: инвариант кэша префикса).
+        lines.append(
+            "В этом чате бесплатный режим: голосом ты не отвечаешь. Не используй маркер [[VOICE]]; ответь текстом и коротко скажи, "
+            "что голосовые ответы — в платном режиме."
+        )
     if no_draw:
         # Free (с 2026-12-11): рисования нет. Пометка — ТОЛЬКО здесь, в хвосте (не в system: инвариант кэша префикса).
         lines.append(
@@ -5764,8 +6068,11 @@ PHOTO_NOTE_LABEL = "смотрела на фото"
 PHOTO_HISTORY_NOTE = f"({PHOTO_NOTE_LABEL})"
 # Пометка об отправленных картинках из интернета (v3.11.0, `webimg_history_note`): тоже только в историю; в описаниях скобок нет (webimg_history_note их чистит).
 WEBIMG_NOTE_LABEL = "в чат отправлены картинки из интернета"
+# Пометка ответа голосом (v3.12.0, docs/claude/media.md → «Голос на выход»): тот же приём — только в историю, модель её не пишет.
+VOICE_NOTE_LABEL = "ответила голосом"
+VOICE_HISTORY_NOTE = f"({VOICE_NOTE_LABEL})"
 _SEARCH_NOTE_TAIL = (r"\((?:" + SEARCH_NOTE_LABEL + r"(?:: [^)\n]{1,%d})?|" % (SEARCH_NOTE_MAX_CHARS * 2)
-                     + PHOTO_NOTE_LABEL + "|" + WEBIMG_NOTE_LABEL + r": [^()\n]{1,500})\)")
+                     + PHOTO_NOTE_LABEL + "|" + VOICE_NOTE_LABEL + "|" + WEBIMG_NOTE_LABEL + r": [^()\n]{1,500})\)")
 _SEARCH_NOTE_END_RE = re.compile(r"(?:\n|^)[ \t]*" + _SEARCH_NOTE_TAIL + r"[ \t]*\Z|[ \t]*" + _SEARCH_NOTE_TAIL + r"[ \t]*\Z")
 _SEARCH_NOTE_START_RE = re.compile(r"\A\s*" + _SEARCH_NOTE_TAIL + r"[ \t]*\n?")
 
@@ -5979,6 +6286,7 @@ def strip_leaked_service_note(text: str) -> tuple[str, bool]:
     * начинается с рассуждений модели (`looks_like_leaked_reasoning`, инцидент 2026-11-26) — ответ отбрасываем целиком: отрезать
       план нельзя, финальная фраза бывает приклеена к нему без перевода строки.
     Если пометка не в начале ответа — не трогаем (это может быть обычный текст со скобками)."""
+    text = _extract_voice_marker(text)[0]   # [[VOICE]] ни в одном пути, кроме основного диалога (он разбирает маркер раньше), не доезжает до людей
     stripped = text.lstrip()
     # пометка «(по поиску: …)» из истории: в начале или конце ответа — вырезаем, остальное оставляем
     # и пометка «(смотрела на фото)» — тот же регэксп (две метки); цикл на случай двух пометок подряд
@@ -8342,6 +8650,9 @@ async def cmd_ratelimit(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(f"{target_name}: не чаще раза в {minutes} мин. При превышении молчу.")
 
 
+USAGE_LABEL_NAMES = {"tts": "Голос (ответ)"}   # человеческие подписи меток usage_log в /cost и «Расходах» (остальные метки показываются как есть)
+
+
 def _usage_model_label(kind: str, model: str | None) -> str:
     """Подпись «модели» строки usage_log: LLM — из реестра; картинки хранят ключ провайдера,
     поиск — 'tavily' / 'claude' (Haiku через Claude API, платный) / 'gpt' (поиск GPT через пул — только старые строки usage_log). Модель вне реестра показываем как есть (цена по дефолту, см. model_meta)."""
@@ -8570,7 +8881,7 @@ def _cost_data(chat_id: int, show_free: bool, now: datetime | None = None) -> di
                              "cost": r["cost"], "billed": billed})
         labels = db.usage_grouped(ts(start), end, ("label",), billed=billed, **kw)
         for r in sorted(labels, key=lambda r: -r["cost"])[:8]:
-            by_label.append({"label": r["label"], "cost": r["cost"], "billed": billed})
+            by_label.append({"label": USAGE_LABEL_NAMES.get(r["label"], r["label"]), "cost": r["cost"], "billed": billed})
 
     by_kind_week = {"llm": 0.0, "image": 0.0, "search": 0.0}
     for r in db.usage_grouped(ts(wk0), end, ("kind",), billed=True, **kw):
@@ -8962,6 +9273,12 @@ def _get_search_mode(chat_id: int) -> dict:
     return {"value": mode, "stored": mode, "note": note}
 
 
+def _get_voice_reply(chat_id: int) -> dict:
+    note = "бесплатный режим — голосом бот не отвечает" if chat_tier(chat_id) == "free" else ""
+    mode = db.get_chat_voice_mode(chat_id)
+    return {"value": mode, "stored": mode, "note": note}
+
+
 def _get_activity(chat_id: int) -> dict:
     note = "бесплатный режим — активность не работает" if chat_tier(chat_id) == "free" else ""
     pct = db.get_activity_percent(chat_id)
@@ -9021,6 +9338,11 @@ async def _apply_weekly_review(chat_id, value, *, context=None, probe_chat_id=No
 
 async def _apply_search_mode(chat_id, value, *, context=None, probe_chat_id=None):
     db.set_chat_search_mode_db(chat_id, value)
+    return True, ""
+
+
+async def _apply_voice_reply(chat_id, value, *, context=None, probe_chat_id=None):
+    db.set_chat_voice_mode(chat_id, value)
     return True, ""
 
 
@@ -9108,6 +9430,8 @@ def _hint_image_price(value) -> str:
     return f"~{image_price_text(value)} за картинку" if value in IMAGE_PROVIDERS else ""
 
 
+VOICE_MODE_LABELS = {"off": "выключен", "ask": "по просьбе", "mirror": "на голосовое — голосом"}   # подписи режимов /voice (v3.12.0)
+
 SETTINGS: dict[str, ChatSetting] = {
     "model": ChatSetting(
         key="model", label="Модель чата", scope="both", kind="choice", get=_get_model, who="anyone",
@@ -9168,6 +9492,15 @@ SETTINGS: dict[str, ChatSetting] = {
         texts={"foreign": _s(_FOREIGN_SHORT), "free": _t_search_free},
         help="Откуда бот берёт данные, когда ищет в интернете: auto — как настроено у бота, haiku — Claude Haiku, tavily — Tavily.",
         cmd="/searchmode auto|haiku|tavily"),
+    "voice_reply": ChatSetting(
+        key="voice_reply", label="Голос", scope="both", kind="choice", get=_get_voice_reply, who="chat_admin",
+        free_policy="deny", apply=_apply_voice_reply,
+        choices=lambda chat_id=0: list(VOICE_MODE_LABELS.items()),
+        validate=lambda v: None if v in VOICE_MODES else VOICE_USAGE,
+        texts={"foreign": _s(_FOREIGN_SHORT), "free": _s(VOICE_FREE_MSG),
+               "chat_admin": _s(f"Менять голос в группе могут {_ADMINS_ONLY}.")},
+        help="Когда бот отвечает голосовым сообщением (Gemini TTS, голос Aoede): по просьбе («скажи голосом») или ещё и на каждое ваше голосовое. Только в платном режиме.",
+        cmd="/voice off|ask|mirror; озвучить реплику бота — /say ответом на неё"),
     "activity": ChatSetting(
         key="activity", label="Активность бота", scope="group", kind="int", get=_get_activity, who="chat_admin",
         free_policy="allow", apply=_apply_activity, int_range=(0, 100), validate=_valid_activity,
@@ -9420,6 +9753,77 @@ async def cmd_searchmode(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if tier == "free":
         warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения."
     await update.effective_message.reply_text(f"{label}: поиск — {mode}.\n{_search_status_line(chat_id)}{warn}")
+
+
+def _voice_status_line(chat_id: int) -> str:
+    mode = db.get_chat_voice_mode(chat_id)
+    tail = " (бесплатный режим: голоса нет, выбор включится после пополнения)" if chat_tier(chat_id) == "free" else ""
+    return f"Голос: {mode} — {VOICE_MODE_LABELS[mode]}{tail}"
+
+
+async def cmd_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/voice [off|ask|mirror] [chat_id] — когда бот отвечает голосом (chat_voice_mode, v3.12.0). Без значения — текущий режим.
+    Права — только can_change("voice_reply") через _check_change (группа — админы чата и управляющие, личка — сам; чужой чат — админ бота;
+    free — отказ). Запись — apply_setting."""
+    admin = is_admin(update.effective_user.id)
+    chat_id = update.effective_chat.id
+    in_target = True
+    if len(context.args) >= 2:
+        in_target = False
+        if admin:   # у не-админа ID не разбираем: отказ (чужой чат) идёт в can_change раньше любой ошибки формата
+            try:
+                chat_id = int(context.args[1])
+            except ValueError:
+                await update.effective_message.reply_text("ID чата — это число. Формат: /voice mirror -1001234567890")
+                return
+    if not context.args:
+        await update.effective_message.reply_text(f"{_voice_status_line(chat_id)}\n\n{VOICE_USAGE}")
+        return
+    mode = context.args[0].lower()
+    if not await _check_change(update, context, "voice_reply", chat_id=chat_id, in_target=in_target, value=mode):
+        return
+    known, label = _chat_display(update, chat_id)
+    await apply_setting("voice_reply", chat_id, mode)
+    warn = "" if known or len(context.args) < 2 else "\n⚠️ Такого чата нет среди разрешённых — записала, но проверь ID."
+    await update.effective_message.reply_text(f"{label}: {_voice_status_line(chat_id)}{warn}")
+
+
+async def cmd_say(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/say — реплаем на сообщение БОТА: озвучить эту реплику (v3.12.0). Модель не зовётся, только TTS (метка `tts`). Произвольный текст
+    `/say <текст>` не поддерживается (иначе бот «скажет» что угодно). Только платный чат; режим off — отказ; длиннее VOICE_MAX_CHARS — отказ
+    без вызова TTS. Сбой озвучки — одна короткая фраза (сам текст в чате уже есть)."""
+    message = update.effective_message
+    chat_id = update.effective_chat.id
+    reply = getattr(message, "reply_to_message", None)
+    src = getattr(reply, "from_user", None)
+    if reply is None or src is None or src.id != context_bot_id:
+        await message.reply_text(VOICE_SAY_USAGE)
+        return
+    if chat_tier(chat_id) != "paid":
+        await message.reply_text(VOICE_FREE_MSG)
+        return
+    if db.get_chat_voice_mode(chat_id) == "off":
+        await message.reply_text(VOICE_OFF_MSG)
+        return
+    raw = reply.text or reply.caption or ""
+    raw = "\n".join(ln for ln in raw.splitlines() if not ln.lstrip().startswith("🔗"))   # строка источников — не для озвучки
+    spoken = tts_text(raw)
+    if not spoken:
+        await message.reply_text(VOICE_SAY_USAGE)
+        return
+    if len(spoken) > VOICE_MAX_CHARS:
+        await message.reply_text(VOICE_TOO_LONG_MSG)
+        return
+    await _typing(context.bot, chat_id, "record_voice")
+    voice = await _make_voice(spoken, persona_voice_style(chat_id))
+    if voice:
+        ogg, duration = voice
+        try:
+            await message.reply_voice(voice=io.BytesIO(ogg), duration=max(1, int(round(duration))))
+            return
+        except Exception as e:
+            logger.warning(f"say: Telegram не принял голосовое chat={chat_id}: {type(e).__name__}: {str(e)[:120]}")
+    await message.reply_text(VOICE_FAILED_MSG)
 
 
 async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -9730,6 +10134,8 @@ USER_HELP = """\
   /haiku         — Claude Haiku 5.5 (Claude API напрямую; в бесплатном режиме — единственная модель, в платном — на выбор; кэш промпта, быстрее и дешевле Gemini)
   /luna /carbon  — этих моделей больше нет (поставщик закрылся): отвечают подсказкой выбрать другую
   /searchmode    — откуда брать данные для поиска: auto|haiku|tavily (платный режим; без аргумента — текущий)
+  /voice         — голосовые ответы бота (платный режим): off|ask|mirror — выкл / по просьбе «скажи голосом» / ещё и на ваше голосовое; без аргумента — текущий
+  /say           — ответом на сообщение бота: озвучить эту реплику голосом (платный режим, до ~700 знаков)
   /imagemodels   — какой провайдер картинок сейчас у чата
   /banana3 /banana /bananapro — рисовать через Nano Banana 3 / 2.1 / Pro (платный режим; 3 — дефолт; Pro — 2K, в группе админам)
   /sunburst /flare — рисовать через GPT Image 2.6 (OpenAI, ~$0.05; Flare быстрее)
@@ -12852,6 +13258,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         speaker_card = _speaker_card(update, user_id, is_group, chat_id, group_info if is_group else None)
         group_note = group_info.get("note", "") if is_group else ""
         group_reactions = group_info.get("reactions", "") if is_group else ""
+        # Free + явная просьба «скажи голосом» → в хвост подсказка «голос — в платном» (v3.12.0); в платном чате подсказки нет.
+        no_voice_hint = chat_tier(chat_id) == "free" and bool(VOICE_ASK_RE.search(user_text))
 
         def compose(sq: str, sr: str, msgs: list | None = None) -> list:
             return mark_cache_tail(with_service_block(base_messages if msgs is None else msgs, service_block(
@@ -12860,7 +13268,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 draw_intent=draw_intent, draw_size=intent_size, image_reply=reply_to_own_image,
                 speaker_profile=speaker_card, participants_note=group_note, reactions_note=group_reactions,
                 no_draw=chat_tier(chat_id) == "free", draw_ref=draw_ref_hint,
-                webimg=webimg_arg, webimg_query=webimg_q,
+                webimg=webimg_arg, webimg_query=webimg_q, no_voice=no_voice_hint,
             )))
 
         messages = compose(search_query, search_results)
@@ -12934,6 +13342,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 return
 
+        # Маркер [[VOICE]] читаем ДО strip_leaked_service_note: тот вырезает его молча (как во всех остальных путях), а здесь он — сигнал.
+        wants_voice = bool(VOICE_MARKER_RE.search(response_text(response)))
         assistant_text, _ = strip_leaked_service_note(neutralize_meta_refusal(response_text(response), chat_id))
         if is_group:
             assistant_text = strip_nick_suffixes(assistant_text, group_info.get("suffixed"))   # «Ник#NNNN» — только подпись строк, не обращение
@@ -12988,11 +13398,27 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         if out_files:
             saved_text = "\n".join(filter(None, [assistant_text, *(_file_sent_note(n, c) for n, c, _ in out_files)]))
+        # Голос (v3.12.0): решение — чистой voice_decision; TTS ДО записи в историю, чтобы пометка «(ответила голосом)» была честной
+        # (при любом сбое — None, и ответ уходит текстом обычным путём ниже).
+        voice_msg = None
+        if assistant_text:
+            _speak, _why = voice_decision(
+                tier=chat_tier(chat_id), mode=db.get_chat_voice_mode(chat_id), marker=wants_voice,
+                voice_input=bool(update.message.voice), tts=tts_text(assistant_text), has_code="```" in assistant_text,
+                has_files=bool(out_files or webimg_picks), has_draw=bool(draw_en_prompt))   # картинки из интернета — как файлы: текстом
+            if _speak:
+                voice_msg = await _send_voice_reply(update, context, chat_id, assistant_text, search_sources)
+                if voice_msg is None:
+                    logger.warning(f"voice: ответ уйдёт текстом chat={chat_id}")
+            elif wants_voice:
+                logger.info(f"voice: маркер без озвучки chat={chat_id} причина={_why}")
         # След поиска — только в историю (не в Telegram): иначе на следующей реплике модель «кается», что выдумала ответ (инцидент 2026-12-12)
         saved_text = with_search_note(saved_text, search_history_note(search_results, search_sources))
         if webimg_picks:   # что именно отправлено — только в историю (пометка, ≤ WEBIMG_NOTE_MAX); без текста ответа — одна пометка
             _wnote = webimg_history_note(webimg_picks)
             saved_text = with_history_note(saved_text, _wnote) if saved_text else _wnote
+        if voice_msg is not None:
+            saved_text = with_history_note(saved_text, VOICE_HISTORY_NOTE)   # «(ответила голосом)» — последней строкой, только в историю
         _reply_row = None
         if is_group:
             # Ответ Клодушки — в групповой транскрипт, чтобы видела свои реплики.
@@ -13030,7 +13456,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_group:
             _maybe_extract_private_memory(user_id)
 
-        if assistant_text:
+        if voice_msg is not None:
+            if is_group:
+                db.set_group_tg_id(_reply_row, _sent_id(voice_msg))   # id голосового — строке ответа (реакции, v2.25.0)
+        elif assistant_text:
             # Источники поиска — строкой под ответом, только в сообщении пользователю: в БД (saved_text выше) их нет. Превью ссылок выключено.
             src_md, src_plain = sources_line(search_sources)
             send_kw = {"link_preview_options": LinkPreviewOptions(is_disabled=True)} if src_md else {}
@@ -13624,12 +14053,13 @@ SETTINGS_MENU = (
     ("persona", "🎭", "Характер", ("persona",)),
     ("review", "📰", "Обзор", ("review_enabled", "weekly_review", "review_persona")),
     ("search", "🔎", "Поиск", ("search_mode",)),
+    ("voice", "🎙", "Голос", ("voice_reply",)),
     ("activity", "💬", "Активность", ("activity",)),
     ("autoignore", "🛡", "Автоигнор", ("autoignore",)),
 )
 # Короткие коды ключей для callback_data (лимит Telegram — 64 байта). Тест проверяет: каждый ключ реестра есть и в раскладке, и здесь.
 MENU_KEY_CODES = {"model": "m", "image_provider": "i", "persona": "p", "review_persona": "rp", "review_enabled": "re", "weekly_review": "wr",
-                  "search_mode": "s", "activity": "a", "autoignore": "ai"}
+                  "search_mode": "s", "voice_reply": "v", "activity": "a", "autoignore": "ai"}
 _MENU_CODE_KEYS = {v: k for k, v in MENU_KEY_CODES.items()}
 MENU_STALE = "Меню устарело — открой /settings."
 MENU_ADMINS_ONLY_VIEW = "Смотреть и менять могут админы чата."
@@ -14051,6 +14481,8 @@ def main():
     app.add_handler(CommandHandler("helium", cmd_helium))
     app.add_handler(CommandHandler("models", cmd_models))
     app.add_handler(CommandHandler("searchmode", cmd_searchmode))
+    app.add_handler(CommandHandler("voice", cmd_voice))
+    app.add_handler(CommandHandler("say", cmd_say))
     app.add_handler(CommandHandler("dev", cmd_dev))
     app.add_handler(CommandHandler("ws", cmd_ws))
 

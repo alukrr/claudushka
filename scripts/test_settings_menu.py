@@ -139,7 +139,7 @@ def test_group_shows_all_sections_and_values_from_registry(env):
     db.set_activity_percent(GROUP, 20)
     text, markup = bot.settings_main_screen(chat_obj(GROUP))
     assert "Тестовая группа" in text and "Режим: платный · баланс $" in text
-    assert len([b for b in flat(markup) if b.callback_data and b.callback_data.startswith("st:s:")]) == 7
+    assert len([b for b in flat(markup) if b.callback_data and b.callback_data.startswith("st:s:")]) == 8
     assert "💬 Активность: 20%" in text
     assert f"🧠 Модель: {bot.MODELS[bot._model_key(bot.get_chat_model(GROUP))]['label']}" in text
     assert "🛡 Автоигнор: только админам чата" in text            # значение закрытой настройки в общем сообщении не светится
