@@ -309,7 +309,11 @@ MODELS = {
                 "label": "Gemini 4 Argon (Google)", "provider": "gemini",
                 "in": 2.0, "out": 10.0, "price_steps": [("2026-12-01", 4.0, 20.0)],
                 "cache_read_mult": 0.05, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0,
-                "context": 1_000_000, "thinking_headroom": 4000},
+                "context": 1_000_000, "thinking_headroom": 4000, "exhausted_retry_level": "low"},
+    # `exhausted_retry_level` (v3.12.3, инцидент 2026-12-20): уровень рассуждений для ОДНОГО повтора, когда рассуждения съели max_tokens
+    # (`thinking_exhausted_retry`, в `call_claude`). Argon по умолчанию думает без потолка: просьба о стихах — 8096 токенов рассуждений
+    # и пустой ответ; живой замер того же запроса — без уровня 5357 токенов/62 с, `low` 0/11 с с полным ответом, `medium` 7794/96 с
+    # (обрезан), `high` 24000/255 с (пусто). У Neon `low` не помогает (4000 из 4000 рассуждениями, замер 2026-12-20) — поля нет.
     # Neon у Google: $3/$15, кэш 0.15 (5%), акции и ступени >200k нет (aistudio.google.com/docs/pricing, сверка 2026-11-19).
     "neon_g": {"id": "google-direct/gemini-4-neon", "lane": "google", "api_model": "gemini-4-neon", "native": True,
                "label": "Gemini 4 Neon (Google)", "provider": "gemini",
@@ -929,7 +933,8 @@ def google_native_payload(kwargs: dict) -> dict:
         gen["maxOutputTokens"] = int(kwargs["max_tokens"])
     # Уровень рассуждений — поле модели реестра (Helium: "low"; без поля — как раньше, ничего не шлём). kwargs["model"] — модель, для
     # которой собран вызов (kwargs_for_model ставит её и в фолбэке), так что уровень всегда свой у каждого звена цепочки.
-    level = (_MODELS_BY_ID.get(kwargs.get("model") or "") or {}).get("thinking_level")
+    # kwargs["thinking_level"] — разовая замена уровня (повтор `thinking_exhausted_retry`); kwargs_for_model оставляет её только своей модели.
+    level = kwargs.get("thinking_level") or (_MODELS_BY_ID.get(kwargs.get("model") or "") or {}).get("thinking_level")
     if level:
         gen["thinkingConfig"] = {"thinkingLevel": level}
     if kwargs.get("temperature") is not None:
@@ -1218,6 +1223,8 @@ def kwargs_for_model(kwargs: dict, model: str) -> dict:
     src = kwargs.get("model", "")
     to_claude = model_lane(model) == api_errors.CLAUDE_LANE
     drop = {"tools", "tool_choice"} | ({"temperature", "top_p", "top_k"} if to_claude else set())
+    if to_claude or src != model:
+        drop = drop | {"thinking_level"}   # разовая замена уровня рассуждений — только для модели, под которую её поставили (Google)
     kw = {k: v for k, v in kwargs.items() if k not in drop}
     kw["model"] = model
     if src != model:
@@ -1322,7 +1329,36 @@ async def call_claude(context, chat_id: int | None, *, label: str, usage_label: 
         kwargs, lambda kw: functools.partial(_messages_create, claude_client_noretry, kw),
         label=label, keepalive=keepalive, fallback=fallback, max_hops=max_hops, track_label=usage_label or label.split()[0])
     _track_response(used, response, _usage_label(usage_label or label.split()[0], used, kwargs.get("model", "")))
+    retry_level = thinking_exhausted_retry(response, used, kwargs)
+    if retry_level:
+        # Рассуждения съели max_tokens (инцидент 2026-12-20: стихи → 8096 токенов рассуждений Argon, пустой ответ дважды). ОДИН повтор
+        # той же модели с низким уровнем рассуждений; не помог — вызывающий покажет «пустой ответ», как раньше. Оба вызова — в usage_log.
+        logger.warning(f"Рассуждения съели лимит: {label} {api_errors.response_debug(response)} — повтор с thinkingLevel={retry_level}")
+        kwargs = {**kwargs, "thinking_level": retry_level}
+        response, used = await _call_with_fallback(
+            kwargs, lambda kw: functools.partial(_messages_create, claude_client_noretry, kw),
+            label=f"{label} (повтор: рассуждения съели лимит)", keepalive=keepalive, fallback=fallback, max_hops=max_hops,
+            track_label=usage_label or label.split()[0])
+        _track_response(used, response, _usage_label(usage_label or label.split()[0], used, kwargs.get("model", "")))
+        logger.warning(f"thinking_exhausted retry={'ok' if response_text(response).strip() else 'fail'} {label} "
+                       f"{api_errors.response_debug(response)}")
     return response
+
+
+def thinking_exhausted_retry(response, used: str, kwargs: dict) -> str | None:
+    """Уровень рассуждений для повтора, если ответ модели `used` упёрся в max_tokens рассуждениями: текста нет вовсе или рассуждения
+    заняли больше запаса модели (`_headroom`, видимый бюджет съеден). Только модели с полем `exhausted_retry_level` (Argon у Google),
+    только когда ответила запрошенная модель (не звено фолбэка) и повтора ещё не было (в kwargs нет `thinking_level`). Чистая функция."""
+    level = (_MODELS_BY_ID.get(used) or {}).get("exhausted_retry_level")
+    if not level or used != kwargs.get("model") or kwargs.get("thinking_level"):
+        return None
+    if getattr(response, "stop_reason", None) != "max_tokens":
+        return None
+    details = getattr(getattr(response, "usage", None), "output_tokens_details", None)
+    thinking = getattr(details, "thinking_tokens", 0) or 0
+    if not response_text(response).strip() or thinking > _headroom(used):
+        return level
+    return None
 
 
 async def call_claude_aux(fn, *args, label: str = "aux"):
