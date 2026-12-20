@@ -471,7 +471,10 @@ def test_abuse_task_input_has_no_notes_and_no_old_lines(tmpdb, monkeypatch):
     _save_at(1, "Клодушка", "(служебное: автопауза бота для Вася на 5 мин за повторы)", now - 50, is_bot=True)
     _save_at(UID, "Вася", "где ключи от танка?", now - 10)
     calls, _ = _abuse_run(monkeypatch, '{"abuse": false, "reason": "обычный вопрос"}')
-    payload = calls[0]["messages"][0]["content"]
+    assert calls == []          # после наказания реплик нет → контекст пуст → модель не зовём (инцидент 2026-12-20)
+    rows, cur = db.get_abuse_context(CHAT, UID, since_ts=now - 50, window_start_ts=now - 3600,
+                                     skip_bot_prefixes=bot._abuse_skip_prefixes(), current_text="где ключи от танка?")
+    payload = bot.build_abuse_payload(rows, cur)
     assert "где ключи от танка?" in payload
     assert "старое до наказания" not in payload and "служебное" not in payload
 
