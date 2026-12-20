@@ -115,14 +115,62 @@ def test_apply_add_over_changed_value(tmpdb):
 
 
 def test_apply_overflow_fails_and_stays_pending(tmpdb):
-    long = "; ".join(f"родственник номер {i}" for i in range(9))   # < 200
-    assert len(long) < db.PROFILE_VALUE_MAX
+    long = "; ".join(f"родственник номер {i}" for i in range(18))   # 384 < 400
+    assert len(long) < db.profile_value_max("family")
     _set("family", long)
     db.add_profile_proposals(U, "group", CHAT, [_prop("family", "ещё один очень дальний родственник")])
     rep, pid = _approve_one("family")
     assert rep["approved"] == 0 and "переполнено" in rep["failed"][0][1]
     assert db.get_profile(U, "group", CHAT)["family"] == long          # ничего не обрезано и не записано
     assert _pending("family")[0]["id"] == pid
+
+
+def test_list_field_merge_over_200_applies(tmpdb):
+    # инцидент 2026-12-20: «Увлечения» после склейки — 285 знаков, approve отказывал при потолке 200
+    cur = ("восточные танцы; индийское кино, Шахрукх Кхан; Индия; видео о странах на YouTube; «На ножах»; "
+           "песня «Зима в сердце»; хорроры вроде «Человеческой многоножки»; советский «Карнавал»")
+    add = "Интересуется бассет-хаундами; Оригинальные песни в американских мультфильмах Disney; песня «Опять метель»"
+    _set("hobbies", cur)
+    db.add_profile_proposals(U, "group", CHAT, [_prop("hobbies", add)])
+    assert _pending("hobbies")[0]["new_value"] == add
+    p = db.list_proposals()[0]
+    assert 200 < len(p["result_value"]) <= db.PROFILE_LIST_VALUE_MAX and p["overflow"] is None
+    rep, _ = _approve_one("hobbies")
+    assert rep["approved"] == 1 and not rep["failed"]
+    assert db.get_profile(U, "group", CHAT)["hobbies"] == p["result_value"]
+
+
+def test_single_field_limit_stays_200_and_never_truncates(tmpdb):
+    rep = db.apply_profile_ops([("set", U, "group", CHAT, "city", "я" * (db.PROFILE_VALUE_MAX + 1))])
+    assert rep["set"] == 0 and "переполнено" in rep["failed"][0][1]
+    assert "city" not in db.get_profile(U, "group", CHAT)          # раньше «set» молча резал до 200
+    rep = db.apply_profile_ops([("set", U, "group", CHAT, "hobbies", "я" * (db.PROFILE_LIST_VALUE_MAX + 1))])
+    assert rep["set"] == 0 and "переполнено" in rep["failed"][0][1]
+
+
+def test_override_too_long_is_refused_not_cut(tmpdb):
+    db.add_profile_proposals(U, "group", CHAT, [_prop("family", "дочь")])
+    pid = _pending("family")[0]["id"]
+    rep = db.apply_profile_ops([("approve", pid, "я" * (db.PROFILE_LIST_VALUE_MAX + 5))], by=1)
+    assert rep["approved"] == 0 and "переполнено" in rep["failed"][0][1]
+    assert "family" not in db.get_profile(U, "group", CHAT) and _pending("family")[0]["id"] == pid
+
+
+def test_overflow_is_marked_before_approve(tmpdb):
+    long = "; ".join(f"родственник номер {i}" for i in range(18))
+    _set("family", long)
+    db.add_profile_proposals(U, "group", CHAT, [_prop("family", "ещё один очень дальний родственник")])
+    rows = db.list_proposals()
+    assert rows[0]["overflow"] and str(db.PROFILE_LIST_VALUE_MAX) in rows[0]["overflow"]
+    md = bot.format_profile_digest(7, rows, "2026-12-20")
+    assert "⚠ не влезет" in md and "/profile_no" in md
+
+
+def test_overflow_by_total_is_marked(tmpdb, monkeypatch):
+    _set("name", "Анна")
+    monkeypatch.setattr(db, "PROFILE_TOTAL_MAX", 10)
+    db.add_profile_proposals(U, "group", CHAT, [_prop("city", "Люнебург")])
+    assert "профиль" in db.list_proposals()[0]["overflow"]
 
 
 def test_apply_legacy_null_op_adds(tmpdb):
