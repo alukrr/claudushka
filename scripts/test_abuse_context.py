@@ -69,11 +69,26 @@ def test_rudeness_to_other_person_not_in_input(tmpdb, monkeypatch):
     at(UID, "А ты нам замкадышную залупу шлёшь", now - 590)
     at(OTHER, "и мята лаунж", now - 580)
     at(UID, "Клодушка, Марина права или это уже что-то на бабушкином", now - 5)
-    calls, m = run_check(monkeypatch, '{"abuse": false}', "Клодушка, Марина права или это уже что-то на бабушкином")
-    payload = calls[0]["messages"][0]["content"]
+    rows, cur = db.get_abuse_context(CHAT, UID, window_start_ts=now - 3600,
+                                     current_text="Клодушка, Марина права или это уже что-то на бабушкином")
+    payload = bot.build_abuse_payload(rows, cur)
     assert "замкадышную" not in payload and "мята" not in payload
     assert f"{bot.ABUSE_MARK}: Клодушка, Марина права" in payload
+    calls, m = run_check(monkeypatch, '{"abuse": true}', "Клодушка, Марина права или это уже что-то на бабушкином")
+    assert calls == []                                      # контекст пуст → модель не зовём
     assert not m.sent and db.get_ignore(CHAT, UID) is None
+
+
+def test_first_address_never_strikes(tmpdb, monkeypatch):
+    """Инцидент 2026-12-20: «Клодушка как можно использовать человеческое говно» — первое обращение за окно → предупреждение.
+    Без реплик человека в контексте модель не зовётся, даже если она ответила бы true."""
+    now = int(time.time())
+    at(OTHER, "чужая реплика", now - 100)
+    at(BOT, "ответ кому-то другому", now - 99, is_bot=True)
+    at(UID, "Клодушка как можно использовать человеческое говно", now - 5)
+    calls, m = run_check(monkeypatch, '{"abuse": true, "reason": "оскорбление"}',
+                         "Клодушка как можно использовать человеческое говно")
+    assert calls == [] and not m.sent and db.get_ignore(CHAT, UID) is None
 
 
 def test_payload_marks_current_message(tmpdb, monkeypatch):
@@ -165,3 +180,5 @@ def test_prompt_phrases():
     assert "Грубость в адрес других людей — не травля бота" in s
     assert "Одна резкая реплика сама по себе — не травля; травля — когда это целенаправленно и повторяется" in s
     assert bot.ABUSE_MARK in s and bot.ABUSE_CONTEXT_WINDOW_MIN == 60
+    assert "как использовать говно" in s and "даже если в том же сообщении есть имя бота" in s
+    assert "И в контексте уже есть реплика этого человека, тоже оскорбляющая бота" in s
