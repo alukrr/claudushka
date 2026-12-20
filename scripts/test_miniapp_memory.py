@@ -260,8 +260,11 @@ def test_profile_set_and_clear(env, monkeypatch, caplog):
 
 
 def test_profile_limits_are_refusals_with_text(env):
-    r = env.post(purl("hobbies"), json={"value": "я" * (db.PROFILE_VALUE_MAX + 1)}, headers=auth(ADMIN))
+    r = env.post(purl("hobbies"), json={"value": "я" * (db.PROFILE_LIST_VALUE_MAX + 1)}, headers=auth(ADMIN))
     assert r.status_code == 409 and "переполнено" in r.json()["message"] and "hobbies" not in db.get_profile(ANN, "group", G1)
+    before = db.get_profile(ANN, "group", G1).get("city")
+    r = env.post(purl("city"), json={"value": "я" * (db.PROFILE_VALUE_MAX + 1)}, headers=auth(ADMIN))
+    assert r.status_code == 409 and "переполнено" in r.json()["message"] and db.get_profile(ANN, "group", G1).get("city") == before
     for f in ("name", "nicknames", "profession", "hobbies", "family", "communication"):
         env.post(purl(f), json={"value": "я" * db.PROFILE_VALUE_MAX}, headers=auth(ADMIN))
     r = env.post(purl("gender"), json={"value": "я" * db.PROFILE_VALUE_MAX}, headers=auth(ADMIN))

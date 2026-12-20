@@ -965,6 +965,7 @@ class App:
                 p = r["p"]
                 mark = "x" if p["id"] in pf["marked"] else " "
                 text = (f"    [{mark}] {d.PROFILE_LABELS.get(p['field'], p['field'])}: {p.get('current_value') or '—'} → {d.profile_after_marked(p.get('current_value'), p['result_value'])}"
+                        + (f"  ⚠ не влезет ({p['overflow']}) — Enter, сократи" if p.get("overflow") else "") +
                         f"   (дайджест {p['digest_id'] if p['digest_id'] else 'не было'})")
                 attr = 0
             else:

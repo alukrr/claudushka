@@ -493,7 +493,7 @@
       d.profile.forEach(function (f) {
         if (f.value === null && !d.user.known) return;
         prof.appendChild(editable({
-          title: f.label, text: f.value, meta: f.updated ? "изменено " + f.updated : "", max: d.value_max,
+          title: f.label, text: f.value, meta: f.updated ? "изменено " + f.updated : "", max: f.max || d.value_max,
           editLabel: f.value === null ? "Добавить" : "Изменить", removeLabel: f.value === null ? null : "Очистить",
           confirm: "Очистить поле «" + f.label + "»?",
           save: function (v) { return api("POST", base + "/profile/" + f.key, { value: v }); },

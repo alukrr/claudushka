@@ -1007,11 +1007,17 @@ PROFILE_LABELS = {
     "communication": "Как общаться",
 }
 # Любой источник в system-prompt — с лимитом по РАЗМЕРУ (docs/claude/memory.md, общий инвариант).
-PROFILE_VALUE_MAX = 200     # символов в одном значении
-PROFILE_TOTAL_MAX = 1200    # символов значений на один профиль
+PROFILE_VALUE_MAX = 200     # символов в одном значении однозначного поля
+PROFILE_LIST_VALUE_MAX = 400  # символов в многозначном поле: список растёт дополнениями (v3.12.2, docs/claude/profile.md)
+PROFILE_TOTAL_MAX = 1200    # символов значений на один профиль (не менялся — потолок на человека в промпте тот же)
 PROFILE_EVIDENCE_MAX = 200
 # Многозначные поля: предложение ДОПОЛНЯЕТ значение (op=add), а не заменяет (v2.20.0, docs/claude/profile.md).
 PROFILE_LIST_FIELDS = ("nicknames", "hobbies", "family", "communication")
+
+
+def profile_value_max(field: str) -> int:
+    """Потолок длины значения поля: многозначные — PROFILE_LIST_VALUE_MAX, остальные — PROFILE_VALUE_MAX."""
+    return PROFILE_LIST_VALUE_MAX if field in PROFILE_LIST_FIELDS else PROFILE_VALUE_MAX
 
 
 def _mig_profile(conn: sqlite3.Connection) -> None:
@@ -1058,9 +1064,9 @@ def _clean_profile_value(field: str, value) -> str | None:
 
 
 def normalize_profile_value(field: str, value) -> str | None:
-    """Чистое значение поля или None (мусор); значение от модели режется до PROFILE_VALUE_MAX."""
+    """Чистое значение поля или None (мусор); значение от модели режется до profile_value_max(field)."""
     v = _clean_profile_value(field, value)
-    return v if v is None or field == "birth_year" else v[:PROFILE_VALUE_MAX]
+    return v if v is None or field == "birth_year" else v[:profile_value_max(field)]
 
 
 def _profile_items(text: str) -> list[tuple[str, str]]:
@@ -1171,13 +1177,24 @@ def get_profile_rows(user_id: int, context: str, chat_id, conn=None) -> tuple[di
 
 
 def profile_value_error(field: str, value) -> str | None:
-    """Причина, по которой значение нельзя принять из формы, или None. Нужна из-за того, что `("set", …)` в apply_profile_ops
-    значение длиннее PROFILE_VALUE_MAX молча режет, а форма обязана отказать."""
+    """Причина, по которой значение нельзя принять из формы, или None (та же проверка длины, что в `_set_field`)."""
     v = _clean_profile_value(field, value)
     if v is None:
         return "некорректное значение"
-    if len(v) > PROFILE_VALUE_MAX:
-        return f"поле переполнено ({len(v)} знаков из {PROFILE_VALUE_MAX})"
+    if len(v) > profile_value_max(field):
+        return f"поле переполнено ({len(v)} знаков из {profile_value_max(field)})"
+    return None
+
+
+def profile_overflow(field: str, value, others_len: int = 0) -> str | None:
+    """Не влезет ли значение при записи (для пометки в дайджесте и TUI заранее): «N из M знаков» / None."""
+    v = _clean_profile_value(field, value)
+    if v is None:
+        return None
+    if len(v) > profile_value_max(field):
+        return f"{len(v)} знаков из {profile_value_max(field)}"
+    if others_len + len(v) > PROFILE_TOTAL_MAX:
+        return f"профиль {others_len + len(v)} знаков из {PROFILE_TOTAL_MAX}"
     return None
 
 
@@ -1267,15 +1284,13 @@ def add_profile_proposals(user_id: int, context: str, chat_id, updates: list, co
     return res
 
 
-def _set_field(c, user_id, context, chat_id, field, value, source, by, now, strict: bool = False) -> str | None:
-    """Записать поле профиля; None — успех, иначе причина отказа. strict (склейка из approve) — длиннее
-    PROFILE_VALUE_MAX не режем молча, а отказываем: рвать элемент посередине нельзя."""
-    if strict:
-        value = _clean_profile_value(field, value)
-        if value is not None and len(value) > PROFILE_VALUE_MAX:
-            return f"поле переполнено ({len(value)} знаков из {PROFILE_VALUE_MAX}) — сократи в TUI"
-    else:
-        value = normalize_profile_value(field, value)
+def _set_field(c, user_id, context, chat_id, field, value, source, by, now) -> str | None:
+    """Записать поле профиля; None — успех, иначе причина отказа. Длиннее profile_value_max(field) НЕ режем молча
+    ни в одном пути (склейка approve, replace, правка админа в TUI): рвать элемент посередине нельзя — отказ.
+    Значение от модели обрезается раньше, при создании предложения (normalize_profile_value)."""
+    value = _clean_profile_value(field, value)
+    if value is not None and len(value) > profile_value_max(field):
+        return f"поле переполнено ({len(value)} знаков из {profile_value_max(field)}) — сократи в TUI"
     if value is None:
         return "некорректное значение"
     cid = profile_chat_id(context, chat_id)
@@ -1283,8 +1298,7 @@ def _set_field(c, user_id, context, chat_id, field, value, source, by, now, stri
         "SELECT value FROM user_profile WHERE user_id=? AND context=? AND chat_id=? AND field != ?",
         (user_id, context, cid, field)))
     if others + len(value) > PROFILE_TOTAL_MAX:
-        return (f"профиль длиннее {PROFILE_TOTAL_MAX} символов" +
-                (f" (было бы {others + len(value)}) — сократи в TUI" if strict else ""))
+        return f"профиль длиннее {PROFILE_TOTAL_MAX} символов (было бы {others + len(value)}) — сократи в TUI"
     c.execute("INSERT INTO user_profile (user_id, context, chat_id, field, value, source, updated_at, updated_by) "
               "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, context, chat_id, field) DO UPDATE SET "
               "value=excluded.value, source=excluded.source, updated_at=excluded.updated_at, updated_by=excluded.updated_by",
@@ -1329,7 +1343,7 @@ def apply_profile_ops(ops: list, by: int | None = None, conn=None) -> dict:
                         # дополнение кладём поверх ТЕКУЩЕГО значения; проверку «профиль изменился» не делаем
                         final = profile_merge(cur_v or "", p["new_value"])
                         why = None if final == cur_v else _set_field(
-                            c, p["user_id"], p["context"], p["chat_id"], p["field"], final, "model", by, now, strict=True)
+                            c, p["user_id"], p["context"], p["chat_id"], p["field"], final, "model", by, now)
                     else:
                         if not override:
                             # профиль изменился после создания предложения (напр. админ поправил в TUI) — не затираем
@@ -1405,6 +1419,8 @@ def list_proposals(status: str = "pending", digest_id: int | None = None, conn=N
                        p.created_at, p.digest_id, p.op,
                        (SELECT up.value FROM user_profile up WHERE up.user_id = p.user_id AND up.context = p.context
                            AND up.chat_id = p.chat_id AND up.field = p.field) AS current_value,
+                       (SELECT COALESCE(SUM(LENGTH(o.value)), 0) FROM user_profile o WHERE o.user_id = p.user_id
+                           AND o.context = p.context AND o.chat_id = p.chat_id AND o.field != p.field) AS others_len,
                        COALESCE(u.full_name, '') AS full_name, COALESCE(u.username, '') AS username,
                        COALESCE(ac.name, '') AS chat_name
                 FROM profile_proposals p
@@ -1420,6 +1436,9 @@ def list_proposals(status: str = "pending", digest_id: int | None = None, conn=N
         d["eff_op"] = profile_op(d["field"], d["op"])
         d["result_value"] = (profile_merge(d["current_value"] or "", d["new_value"])
                              if d["eff_op"] == "add" else d["new_value"])
+        # approve откажет (не влезет) — видно заранее в дайджесте и TUI, а не только в отчёте /profile_ok
+        d["overflow"] = (None if d["result_value"] == d["current_value"]
+                         else profile_overflow(d["field"], d["result_value"], d["others_len"] or 0))
         out.append(d)
     out.sort(key=lambda d: (d["context"] == "private", d["chat_name"] or str(d["chat_id"]), d["user_name"].lower(),
                             PROFILE_FIELDS.index(d["field"]) if d["field"] in PROFILE_FIELDS else 99, d["id"]))

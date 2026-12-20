@@ -11526,6 +11526,8 @@ def format_profile_digest(digest_id: int, rows: list, day: str) -> str:
                 label = db.PROFILE_LABELS.get(r["field"], r["field"])
                 cur = r.get("current_value")
                 after = db.profile_after_marked(cur, r.get("result_value") or r["new_value"])
+                if r.get("overflow"):
+                    after = f"{after} ⚠ не влезет ({r['overflow']}) — сократи в TUI или /profile_no"
                 cells = [label, _md_cell(cur), _md_cell(after)]
                 if with_ev:
                     cells.append(_md_cell(r["evidence"]))
@@ -13878,7 +13880,8 @@ def _ma_date(ts) -> str | None:
 def _ma_memory_profile(target_id: int, context: str, cid: int | None) -> tuple[list[dict], list[dict]]:
     filled, pending = db.get_profile_rows(target_id, context, cid)
     fields = [{"key": f, "label": db.PROFILE_LABELS[f], "value": (filled.get(f) or {}).get("value"),
-               "updated": _ma_date((filled.get(f) or {}).get("updated_at"))} for f in db.PROFILE_FIELDS]
+               "updated": _ma_date((filled.get(f) or {}).get("updated_at")), "max": db.profile_value_max(f)}
+              for f in db.PROFILE_FIELDS]
     return fields, [{"label": db.PROFILE_LABELS.get(p["field"], p["field"]), "value": p["new_value"],
                      "add": db.profile_op(p["field"], p["op"]) == "add", "created": _ma_date(p["created_at"])} for p in pending]
 
