@@ -1,0 +1,30 @@
+# Opus 5.6 и Sonnet 5.6: фото, поиск, стихи, рисование маркером, /settings (docs/claude/staging-checklist-claude-56.md, шаги 4–6 и 8).
+# Нужно то же, что для claude-56.txt. Тратит ≈ $0.3 (по нескольку ответов Opus и Sonnet, поиск Haiku, одна картинка). В конце — снова argon_g.
+to group
+timeout 180
+settle 6
+a: /opus
+expect: Opus 5\.6
+a file: files/shapes-grid.png | ${TESTER_BOT} сколько на картинке красных кругов и сколько синих квадратов? Ответь цифрами.
+expect: 4|четыре
+expect: 5|пять
+a: ${TESTER_BOT} напиши оду коту Барсику: 5 четверостиший, безупречная рифма и строгий размер.
+expect: Барсик
+expect_not: пустой ответ|ошибк
+a: /sonnet
+expect: Sonnet 5\.6
+a: ${TESTER_BOT} какой сегодня официальный курс евро к доллару по ЕЦБ? Коротко, с датой.
+expect: 🔗
+expect_not: Traceback|Exception
+settle 40
+a: ${TESTER_BOT} нарисуй рыжего кота в скафандре
+expect: \[фото\]
+settle 6
+a: /settings
+a click: Модель
+expect: ✓ Sonnet 5\.6|Сейчас: Sonnet 5\.6
+expect: Opus 5\.6 — \$4\.4/\$22
+a click: Argon
+expect: Argon
+a: /models
+expect: ▸ /argon_g

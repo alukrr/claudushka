@@ -1,6 +1,6 @@
 # Чек-лист стенда: Claude Opus 5.6 и Sonnet 5.6 (v3.13.0, ветка `claude/project-thread-dyd16h`)
 
-Прогон — только тестовый бот и тестовые группы, `CLAUDE_API_KEY` и `GEMINI_API_KEY` в `.env.test`, `docker compose -f docker-compose.test.yml up -d --force-recreate claudushka`.
+Прогон — только тестовый бот и тестовые группы, `CLAUDE_API_KEY` и `GEMINI_API_KEY` в `.env.test`, `docker compose -f docker-compose.test.yml up -d --force-recreate claudushka-test`.
 Локально `python -m pytest scripts -q` (5 падений были до правки: `test_edits_forwards`, `test_help_and_retry_cap::test_real_help_fits_telegram_for_admin_and_user`,
 `test_private_memory_cadence`, `test_reactions`, `test_stand_tester::test_bundled_scenarios_parse`).
 
