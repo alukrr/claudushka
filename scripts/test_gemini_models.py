@@ -34,7 +34,7 @@ def run(coro):
 
 
 def test_registry_google_native_and_claude_haiku():
-    assert set(bot.MODELS) == {"haiku", "argon_g", "neon_g", "helium", "lite"}
+    assert set(bot.MODELS) == {"haiku", "sonnet", "opus", "argon_g", "neon_g", "helium", "lite"}
     assert bot.SERVICE_MODELS == {}                                       # служебная Hydrogen пула убрана
     for key in ("argon_g", "neon_g", "helium", "lite"):
         m = bot.MODELS[key]
@@ -153,10 +153,10 @@ def test_set_model_paid_writes(monkeypatch):
     assert writes == [NEON_G]
 
 
-def test_claude_commands_are_stubs():
+def test_fable_is_a_stub():
     upd, m = make_update()
     run(bot.cmd_claude_gone(upd, None))
-    assert "Sonnet" in m.sent[0] and "/haiku" in m.sent[0] and "/argon" in m.sent[0] and "/lite" in m.sent[0] and "/carbon" not in m.sent[0]
+    assert "Fable" in m.sent[0] and "/haiku" in m.sent[0] and "/argon" in m.sent[0] and "/lite" in m.sent[0] and "/carbon" not in m.sent[0]
 
 
 def test_pool_gone_commands_stubs_and_neon_switches(monkeypatch):
@@ -209,8 +209,8 @@ def test_gone_pool_commands_select_google_model_with_note(monkeypatch, cmd, key,
 
 def test_removed_models_are_not_selectable_in_chat():
     choices = dict(bot.SETTINGS["model"].choices(0))
-    assert set(choices) == {"haiku", "argon_g", "neon_g", "helium", "lite"}
-    assert bot.SETTINGS["model"].validate("haiku") is None and bot.SETTINGS["model"].validate("sonnet") is not None
+    assert set(choices) == {"haiku", "sonnet", "opus", "argon_g", "neon_g", "helium", "lite"}
+    assert bot.SETTINGS["model"].validate("haiku") is None and bot.SETTINGS["model"].validate("fable") is not None
     for dead in ("carbon", "neon", "luna", "hydrogen"):
         assert bot.SETTINGS["model"].validate(dead) is not None
 
