@@ -1,5 +1,15 @@
 # Модели per-chat (реестр MODELS: Gemini Carbon/Neon и GPT-6 Luna + нативные Google; с 2026-12-02 Carbon — дефолт paid, Flash/Argon пула убраны, v2.30.0)
 
+## Claude Opus 5.6 и Sonnet 5.6 — модели платного чата (v3.13.0, 2026-12-21, ТЗ `docs/claude/tz-claude-56.md`) — этот раздел важнее всех ниже там, где они говорят, что из Claude есть только Haiku
+- **Что.** `MODELS["sonnet"]` (`claude-sonnet-5-6`, лист $2/$10) и `MODELS["opus"]` (`claude-opus-5-6`, $4/$20), сразу после `haiku`; кэш: чтение 0.05×, запись 5m 1.25×, 1h 2×; окно 1M по одной цене (ступени ×5 нет, `fit_prompt_to_tier` — только у моделей с `tier_threshold`). С наценкой: $2.2/$11 и $4.4/$22. Команды `/sonnet`, `/opus` (платный режим, без `restricted`); `/fable` — заглушка. Free, служебные вызовы, поиск, дефолт платного (Argon), модель дневного обзора не менялись.
+- **Рассуждения не выключаются** (`thinking_always`): `thinking: disabled`, `between_tools`, `budget_tokens` → 400. `dialog_params` — adaptive + `CLAUDE_DIALOG_EFFORT` (env, дефолт `medium`, low/medium/high); `aux_params` (проба перед записью) — adaptive + `low`. `thinking_headroom` 8000. `temperature/top_p/top_k`, prefill, принудительный `tool_choice` → 400.
+- **Смена модели.** `kwargs_for_model` при `src != model` всегда ставит thinking/output_config Claude заново из `dialog_params(model)`; разовый `thinking_level` своей модели превращается в `output_config.effort`.
+- **Повтор при съеденном лимите** работает и здесь (`exhausted_retry_level: "low"`); если вызов уже шёл с `low` — повтора нет.
+- **Фолбэк:** `opus → argon_g → haiku`, `sonnet → neon_g → haiku` (первый переход — другой кошелёк); отказ `refusal` — один переход без окна и алерта.
+- **Opus 5.6 требует 30-дневного хранения данных** в организации Claude Console (при ZDR → 400, проба перед записью покажет отказ); Sonnet — нет.
+- **Контекст:** system-prompt, память, история и их лимиты не менялись. У Opus/Sonnet длинный промпт не урезается (окно 1M), размер ограничен прежними лимитами памяти и истории.
+- **Стенд пройден 2026-12-21** (диалог, кэш, фото, поиск, рисование, `/settings`; замер скорости) — `docs/claude/staging-checklist-claude-56.md`. Не прогонялись вживую: free-чат, фолбэк и отказ, файлы, режим разработчика.
+
 ## Рассуждения съели лимит — повтор Argon с `low` (v3.12.3, 2026-12-20)
 - **Что было.** Просьба о стихах (ода «в стиле Саят-Новы в переводе Мандельштама», 5 четверостиший, безупречная рифма) в платной группе — дважды «Модель вернула пустой ответ». Лог: `stop_reason=max_tokens blocks=[] output_tokens=8096 model=google-direct/gemini-4-argon`: Argon у Google потратил на рассуждения весь `max_tokens` (4096 видимых + 4000 запаса), до текста не дошёл; каждая попытка ~2 мин и ≈ $0.18 впустую.
 - **Почему.** Argon (Pro) мы шлём без `thinkingConfig` — по умолчанию модель думает без потолка. Обычно мало (30 дней на проде: p50 выхода 207 токенов, p99 2452, ≥ 4096 — 3 из 1613 ответов), но творческая задача с жёсткими ограничениями раздувает рассуждения.

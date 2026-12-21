@@ -75,7 +75,7 @@ def test_registry_and_prices():
     assert bot.model_provider(ARGON_G) == "gemini"
     assert bot.FREE_MODEL_KEYS == ("haiku",) and bot.DEFAULT_MODEL_ID == bot.MODELS["haiku"]["id"]   # free и служебные вызовы — Haiku (Часть 2)
     assert not any(k in bot.FREE_MODEL_KEYS for k in ("argon_g", "helium", "lite"))
-    assert set(bot.MODELS) == {"haiku", "argon_g", "neon_g", "helium", "lite"}   # модели пула из реестра убраны
+    assert set(bot.MODELS) == {"haiku", "sonnet", "opus", "argon_g", "neon_g", "helium", "lite"}   # модели пула из реестра убраны
 
 
 def test_neon_g_native_and_price():

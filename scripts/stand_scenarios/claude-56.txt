@@ -1,0 +1,33 @@
+# Claude Opus 5.6 и Sonnet 5.6 в платном чате (v3.13.0, docs/claude/staging-checklist-claude-56.md).
+# Нужно: TESTER_GROUP платная (баланс > 0), тестер `a` — админ группы, на стенде CLAUDE_API_KEY и GEMINI_API_KEY; у организации Claude Console —
+# 30-дневное хранение данных (иначе Opus отвечает 400). Тратит центы (по два коротких ответа Opus и Sonnet).
+# После прогона сверить в БД стенда: usage_log model LIKE 'claude-%-5-6' (label dialog, cost с наценкой; cache_read > 0 на втором ответе той же
+# модели), chat_models группы — снова argon_g (сценарий возвращает дефолт).
+to group
+timeout 180
+a: /models
+expect: /sonnet
+expect: Opus 5\.6
+a: /opus
+expect: Opus 5\.6
+expect_not: недоступна
+a: /models
+expect: ▸ /opus
+a: ${TESTER_BOT} привет, как дела? Коротко, одной строкой.
+expect: .{5,}
+expect_not: Traceback|Exception|ошибк
+a: ${TESTER_BOT} а что ещё нового? Тоже одной строкой.
+expect: .{5,}
+expect_not: Traceback|Exception|ошибк
+a: /sonnet
+expect: Sonnet 5\.6
+expect_not: недоступна
+a: ${TESTER_BOT} сколько будет 17 умножить на 23? Только число.
+expect: 391
+a: ${TESTER_BOT} а если прибавить 9? Только число.
+expect: 400
+a: /fable
+expect: /opus
+expect: /sonnet
+a: /argon_g
+expect: Argon

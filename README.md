@@ -86,6 +86,7 @@
 | `/dev` | Режим разработчика (личка, платный режим): включить и статус; `/dev off` — выключить, `/dev reset` — очистить тред режима |
 | `/ws` | Файлы режима разработчика: список; `/ws get <имя>`, `/ws rm <имя>`, `/ws clear yes` |
 | `/argon_g` `/neon_g` `/helium` `/lite` | Gemini 4 Argon (дефолт платного режима), 4 Neon, Helium и 3.1 Flash-Lite напрямую у Google (платный режим; цены с наценкой +10% — в `/models`). `/haiku` — Claude Haiku 5.5 (Claude API; в бесплатном режиме — единственная модель, в платном — на выбор) |
+| `/opus` `/sonnet` | Claude Opus 5.6 / Sonnet 5.6 напрямую в Claude API (платный режим; цены с наценкой +10%: $4.4/$22 и $2.2/$11 за MTok) |
 | `/argon` `/neon` | То же, что `/argon_g` `/neon_g` (поставщик, через которого они шли раньше, закрылся). `/flash` и `/flash_g` выбирают Helium (Flash 3.8 убран, 2026-12-18) |
 | `/luna` `/carbon` | Этих моделей больше нет — отвечают подсказкой выбрать другую |
 | `/imagemodels` | Какой провайдер картинок сейчас у чата |
@@ -144,10 +145,12 @@
 | `/neon_g [chat_id]`, `/neon` | Gemini 4 Neon напрямую у Google — прайс Google +10%: $3.3/$16.5 |
 | `/helium [chat_id]`, `/flash`, `/flash_g` | Gemini Helium напрямую у Google (рассуждения low) — $1.65/$8.25 (цены с наценкой +10%); заменил Flash 3.8 |
 | `/lite [chat_id]` | Gemini 3.1 Flash-Lite напрямую у Google — $0.275/$1.65 (цены с наценкой +10%) |
+| `/opus [chat_id]` | Claude Opus 5.6 (Claude API) — $4.4/$22 с наценкой +10% |
+| `/sonnet [chat_id]` | Claude Sonnet 5.6 (Claude API) — $2.2/$11 с наценкой +10% |
 
 Поставщик, через которого раньше шли Gemini 4 Carbon/Neon, GPT-6 Luna и GPT Image, закрылся (2026-12-11): `/luna` и `/carbon` отвечают подсказкой, `/neon` выбирает `/neon_g`. С 2026-10-28
-`/haiku` `/sonnet` `/opus` `/fable` тоже заглушки. Claude Haiku 5.5 (`/haiku`) — модель бесплатного режима и всех служебных вызовов, в платном чате её можно выбрать. Если модель упала, ответ даёт другая, до двух переходов: Haiku → Lite → Helium; Argon → Neon → Haiku; Neon → Argon → Haiku;
-Helium → Lite → Haiku; Lite → Haiku (кошельки раздельные: Claude Console и Google AI Studio); отказ Haiku (`refusal`) — один переход на Google; в `/cost` такие строки с меткой `*_fallback` (отказ — `*_refused`). Голосовые расшифровывает Gemini 3.1 Flash-Lite напрямую у Google (метка `voice`); если Google не отвечает — расшифровки нет.
+`/fable` — тоже заглушка. Claude Opus 5.6 (`/opus`) и Sonnet 5.6 (`/sonnet`) — модели платного режима. Claude Haiku 5.5 (`/haiku`) — модель бесплатного режима и всех служебных вызовов, в платном чате её можно выбрать. Если модель упала, ответ даёт другая, до двух переходов: Haiku → Lite → Helium; Argon → Neon → Haiku; Neon → Argon → Haiku;
+Helium → Lite → Haiku; Lite → Haiku; Opus → Argon → Haiku; Sonnet → Neon → Haiku (кошельки раздельные: Claude Console и Google AI Studio); отказ Claude (`refusal`) — один переход на Google; в `/cost` такие строки с меткой `*_fallback` (отказ — `*_refused`). Голосовые расшифровывает Gemini 3.1 Flash-Lite напрямую у Google (метка `voice`); если Google не отвечает — расшифровки нет.
 
 **Провайдер картинок per-chat:**
 

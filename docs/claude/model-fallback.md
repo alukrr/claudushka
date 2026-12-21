@@ -1,5 +1,8 @@
 # Фолбэк между провайдерами: цепочка до двух переходов (v2.21.0, ТЗ `docs/claude/tz-fallback-chain.md`, issue #5; до того — один переход: ТЗ no-anthropic 2026-10-28, lite-gone 2026-11-14, Claude → Gemini ТЗ feat/model-fallback)
 
+## v3.13.0 (2026-12-21): цепочки Opus 5.6 и Sonnet 5.6
+`opus → argon_g → haiku`, `sonnet → neon_g → haiku` (id `claude-opus-5-6`, `claude-sonnet-5-6`): первый переход — другой кошелёк (Google). Чужие цепочки не менялись, на Opus/Sonnet никто не переключается. `should_fallback` и отказ `refusal` — как у Haiku (правила полосы Claude). На звене параметры ставит `kwargs_for_model`: при смене модели — заново (`disabled` от служебного вызова до 5.6 не доезжает). Тест `scripts/test_claude_56.py`.
+
 ## ЧАСТЬ 2 (v3.0.0, 2026-12-11): межпровайдерный фолбэк Google ↔ Claude API
 Цепочки (с v3.10.0 Flash заменён Helium): `haiku → lite → helium`; `argon_g → neon_g → haiku`; `neon_g → argon_g → haiku`; `helium → lite → haiku`; `lite → haiku`. Кошельки раздельные: пустая предоплата Google (402) уводит в Claude, пустой Claude Console — в Google.
 `api_errors.should_fallback`: Claude API (метка `lane` на исключении, ставит `claude_api_create`) — деньги (402, 400 с маркером баланса/лимита), 401/403/404, 429, 5xx/529, обрыв, таймаут — ДА; прочие 400/422 — нет; Google — как раньше; `prompt too long`/safety — нет у всех.

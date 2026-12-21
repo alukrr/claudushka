@@ -94,7 +94,7 @@ DATA_DIR.mkdir(exist_ok=True)
 
 tavily = TavilyClient(api_key=TAVILY_API_KEY) if TAVILY_API_KEY else None
 
-# --- Полоса Claude API (ТЗ pool-gone, Часть 2): Claude Haiku 5.5 НАПРЯМУЮ в api.anthropic.com, ключ CLAUDE_API_KEY ---
+# --- Полоса Claude API (ТЗ pool-gone, Часть 2): Claude (Haiku 5.5, Sonnet 5.6, Opus 5.6) НАПРЯМУЮ в api.anthropic.com, ключ CLAUDE_API_KEY ---
 # base_url ЯВНО (ANTHROPIC_BASE_URL контейнера ещё может указывать на закрытый пул). Нет ключа — клиент создаётся с заглушкой (нужен как фабрика
 # исключений SDK), а вызов полосы падает 401 (`claude_api_create`) и уходит по цепочке фолбэка.
 # ANTHROPIC_SDK_RETRIES работает для СИНХРОННЫХ вспомогательных вызовов (should_search, перевод промпта, капча, extract_memory, дневной
@@ -141,6 +141,9 @@ FALLBACK_CHAINS = {
     "google-direct/gemini-4-neon": ("google-direct/gemini-4-argon", "claude-haiku-5-5"),
     "google-direct/gemini-helium": ("google-direct/gemini-3.1-flash-lite", "claude-haiku-5-5"),
     "google-direct/gemini-3.1-flash-lite": ("claude-haiku-5-5",),
+    # v3.13.0: первый переход у старших Claude — другой кошелёк (Google), Haiku — последним.
+    "claude-opus-5-6": ("google-direct/gemini-4-argon", "claude-haiku-5-5"),
+    "claude-sonnet-5-6": ("google-direct/gemini-4-neon", "claude-haiku-5-5"),
 }
 # После сбоя модели X следующие N секунд запросы на X сразу идут дальше по цепочке (без попытки и ожидания).
 FALLBACK_STICKY_SECONDS = int(os.environ.get("FALLBACK_STICKY_SECONDS", "300") or 300)
@@ -290,8 +293,8 @@ _GPT_MULTS = {"cache_write_5m_mult": 1.25, "cache_write_1h_mult": 1.25}   # GPT 
 
 MODELS = {
     # 2026-12-11 (ТЗ pool-gone): пул закрыт — carbon, neon, luna и служебная hydrogen из реестра убраны, их id — в LEGACY_PRICES
-    # (подписи и цена старых строк usage_log). Модели: Claude Haiku 5.5 (полоса `anthropic`, free и служебка, в чате НЕ выбирается)
-    # и нативная полоса Google (ниже).
+    # (подписи и цена старых строк usage_log). Модели: Claude (полоса `anthropic`: Haiku 5.5 — free и служебка, Sonnet 5.6 и Opus 5.6 —
+    # на выбор в платном чате) и нативная полоса Google (ниже).
     # Haiku 5.5 — Claude API напрямую (Часть 2). Лист: $0.10/$0.50 для промпта ≤ 100 000 токенов, выше — всё ×5 (tier_*); кэш: чтение 0.1×,
     # запись 5m 1.25×, 1h 2× (docs prompt-caching). Минимальный кэшируемый префикс — 512 токенов. `lane` — полоса вызова (`_LANE_CREATE`);
     # Haiku выбирается и в платном чате (`/haiku`, с v3.1.0): запись chat_models — обычный путь get_chat_model; в free модель всегда она.
@@ -300,6 +303,16 @@ MODELS = {
                 "in": 0.10, "out": 0.50, "cache_read_mult": 0.1, "cache_write_5m_mult": 1.25, "cache_write_1h_mult": 2.0,
                 "context": 1_000_000, "thinking_headroom": 4000, "effort": True,
                 "tier_threshold": 100_000, "tier_mult": 5.0},
+    # Sonnet 5.6 и Opus 5.6 (v3.13.0, ТЗ tz-claude-56; docs Anthropic, сверка 2026-12-21): лист $2/$10 и $4/$20, чтение кэша 0.05×, окно 1M по
+    # одной цене (ступени нет — поэтому без tier_*). `thinking_always` — рассуждения не выключаются (`disabled` и `budget_tokens` → 400),
+    # управление только output_config.effort. Запас 8000: рассуждения идут в max_tokens. `restricted` нет: Argon стоит столько же и открыт всем
+    # в платном чате. Opus требует в организации 30-дневного хранения данных (при ZDR → 400).
+    "sonnet":  {"id": "claude-sonnet-5-6", "lane": "anthropic", "label": "Sonnet 5.6", "provider": "anthropic",
+                "in": 2.0, "out": 10.0, "cache_read_mult": 0.05, "cache_write_5m_mult": 1.25, "cache_write_1h_mult": 2.0,
+                "context": 1_000_000, "thinking_headroom": 8000, "effort": True, "thinking_always": True, "exhausted_retry_level": "low"},
+    "opus":    {"id": "claude-opus-5-6", "lane": "anthropic", "label": "Opus 5.6", "provider": "anthropic",
+                "in": 4.0, "out": 20.0, "cache_read_mult": 0.05, "cache_write_5m_mult": 1.25, "cache_write_1h_mult": 2.0,
+                "context": 1_000_000, "thinking_headroom": 8000, "effort": True, "thinking_always": True, "exhausted_retry_level": "low"},
     # Нативная полоса Google (feat/google-native, 2026-11-15): те же модели напрямую через generativelanguage.googleapis.com
     # по GEMINI_API_KEY, мимо пула — google_native_create. id с префиксом `google-direct/` (chat_models, usage_log, response.model);
     # api_model — строка для API Google. Цена — ЛИСТ Google (наценка +10% на всё — PRICE_MARKUP при записи в usage_log, Часть 2); у Google цены
@@ -449,21 +462,32 @@ if HAIKU_DIALOG_EFFORT not in ("low", "medium", "high"):
     logging.getLogger(__name__).warning(f"HAIKU_DIALOG_EFFORT={HAIKU_DIALOG_EFFORT!r} не из low/medium/high — беру low")
     HAIKU_DIALOG_EFFORT = "low"
 
+# Sonnet 5.6 / Opus 5.6 (`thinking_always`): рассуждения не выключить, регулируется только effort (дефолт API — medium).
+CLAUDE_DIALOG_EFFORT = os.environ.get("CLAUDE_DIALOG_EFFORT", "medium").strip().lower()
+if CLAUDE_DIALOG_EFFORT not in ("low", "medium", "high"):
+    logging.getLogger(__name__).warning(f"CLAUDE_DIALOG_EFFORT={CLAUDE_DIALOG_EFFORT!r} не из low/medium/high — беру medium")
+    CLAUDE_DIALOG_EFFORT = "medium"
+
 
 def aux_params(model_id: str = DEFAULT_MODEL_ID) -> dict:
-    """Параметры thinking/effort для СЛУЖЕБНОГО вызова. Только модели с флагом effort в MODELS (Haiku 5.5): thinking выключен, effort low;
-    у Google и прочих — {}. НЕ через model_meta: тот фолбэчит на дефолт и выдал бы чужой модели параметры Haiku. На звене фолбэка параметры
-    пересчитывает `kwargs_for_model` (Haiku → Google: снимает; Google → Haiku: ставит диалоговые)."""
-    if not _MODELS_BY_ID.get(model_id, {}).get("effort"):
+    """Параметры thinking/effort для СЛУЖЕБНОГО вызова. Только модели с флагом effort в MODELS (Claude): effort low, thinking выключен —
+    кроме `thinking_always` (5.6: `disabled` даёт 400, иначе проба `_probe_model` всегда падала бы); у Google и прочих — {}. НЕ через
+    model_meta: тот фолбэчит на дефолт и выдал бы чужой модели параметры Haiku. На звене фолбэка параметры пересчитывает `kwargs_for_model`
+    (Claude → Google: снимает; смена модели → Claude: ставит диалоговые)."""
+    meta = _MODELS_BY_ID.get(model_id, {})
+    if not meta.get("effort"):
         return {}
-    return {"thinking": {"type": "disabled"}, "output_config": {"effort": "low"}}
+    return {"thinking": {"type": "adaptive" if meta.get("thinking_always") else "disabled"}, "output_config": {"effort": "low"}}
 
 
 def dialog_params(model_id: str) -> dict:
-    """Параметры thinking/effort для ОТВЕТА пользователю (диалог, фото, файл, /search, /review). Haiku 5.5: adaptive + HAIKU_DIALOG_EFFORT."""
-    if not _MODELS_BY_ID.get(model_id, {}).get("effort"):
+    """Параметры thinking/effort для ОТВЕТА пользователю (диалог, фото, файл, /search, /review). Claude: adaptive + effort —
+    CLAUDE_DIALOG_EFFORT у `thinking_always` (5.6), HAIKU_DIALOG_EFFORT у Haiku."""
+    meta = _MODELS_BY_ID.get(model_id, {})
+    if not meta.get("effort"):
         return {}
-    return {"thinking": {"type": "adaptive"}, "output_config": {"effort": HAIKU_DIALOG_EFFORT}}
+    effort = CLAUDE_DIALOG_EFFORT if meta.get("thinking_always") else HAIKU_DIALOG_EFFORT
+    return {"thinking": {"type": "adaptive"}, "output_config": {"effort": effort}}
 
 
 def price_meta(model_id: str | None) -> dict | None:
@@ -1028,7 +1052,7 @@ def _claude_status_error(status: int, message: str):
 
 
 def claude_api_create(*, retries: int = 0, **kwargs):
-    """messages.create для Claude Haiku 5.5. СИНХРОННАЯ — звать только из потока. retries>0 — клиент с SDK-ретраями (служебный путь
+    """messages.create для моделей Claude (Claude API). СИНХРОННАЯ — звать только из потока. retries>0 — клиент с SDK-ретраями (служебный путь
     sync_create; у call_claude ретраи свои). Любое исключение помечается `lane = "anthropic"` (api_errors.is_claude_api_error): по метке
     отличаем кошелёк Claude Console от Google и решаем, переключать ли звено. Отказ модели (`stop_reason="refusal"`) исключением НЕ
     становится — ответ возвращается как есть, а обход цепочки (`_FallbackRun.advance_refusal`) отправляет запрос следующему звену."""
@@ -1126,7 +1150,7 @@ class _FallbackRun:
         return True
 
     def advance_refusal(self, response, label: str) -> bool:
-        """Отказ Claude (`stop_reason="refusal"`, классификаторы безопасности; повтор даёт тот же отказ, server-side fallback у Haiku нет):
+        """Отказ Claude (`stop_reason="refusal"`, классификаторы безопасности; повтор даёт тот же отказ, server-side fallback бот не использует):
         переходим на следующее звено ОДИН раз. Отказ — свойство запроса, а не сбой поставщика: липкого окна и алерта админу нет. True — перешли."""
         if self.last or model_lane(self.model) != api_errors.CLAUDE_LANE or getattr(response, "stop_reason", None) != "refusal":
             return False
@@ -1216,25 +1240,30 @@ def kwargs_for_model(kwargs: dict, model: str) -> dict:
     фолбэка). Исходный словарь не меняется; kwargs["model"] — модель, ДЛЯ которой собран max_tokens (запас на рассуждения уже включён
     по out_tokens): при смене модели запас исходной заменяется запасом целевой.
     Нигде: tools/tool_choice (бот их не использует). Google: без thinking/output_config/cache_control (нативная полоса их не принимает).
-    Claude (Haiku 5.5): cache_control СОХРАНЯЕТСЯ (кэш префикса — ради него строился `build_system`; минимальный префикс 512 токенов);
-    sampling-параметры (temperature/top_p/top_k) снимаются — у Haiku 5.5 любое не дефолтное значение даёт 400; thinking/output_config: если
-    вызов собран под Claude — остаются как у вызывающего (aux_params/dialog_params), если он собран под другую полосу — ставятся диалоговые
-    (`dialog_params`: звено фолбэка Google → Claude отвечает пользователю); промпт больше порога ступени ×5 урезается (`fit_prompt_to_tier`)."""
+    Claude: cache_control СОХРАНЯЕТСЯ (кэш префикса — ради него строился `build_system`; минимальный префикс 512 токенов);
+    sampling-параметры (temperature/top_p/top_k) снимаются — у Claude 5.5/5.6 не дефолтное значение даёт 400; thinking/output_config: если
+    вызов собран под эту же модель — остаются как у вызывающего (aux_params/dialog_params), при смене модели — ставятся заново диалоговые
+    (`dialog_params`: звено фолбэка отвечает пользователю, а `disabled` от служебного вызова 5.6 не принимает); разовый `thinking_level`
+    своей модели превращается в `output_config.effort`; у модели со ступенью цены (`tier_threshold`, Haiku) промпт больше порога урезается
+    (`fit_prompt_to_tier`)."""
     src = kwargs.get("model", "")
     to_claude = model_lane(model) == api_errors.CLAUDE_LANE
     drop = {"tools", "tool_choice"} | ({"temperature", "top_p", "top_k"} if to_claude else set())
-    if to_claude or src != model:
-        drop = drop | {"thinking_level"}   # разовая замена уровня рассуждений — только для модели, под которую её поставили (Google)
+    if src != model:
+        drop = drop | {"thinking_level"}   # разовая замена уровня рассуждений — только для модели, под которую её поставили
     kw = {k: v for k, v in kwargs.items() if k not in drop}
     kw["model"] = model
     if src != model:
         kw["max_tokens"] = max(1, (kw.get("max_tokens") or 1024) - _headroom(src)) + _headroom(model)
     if to_claude:
-        if model_lane(src) != api_errors.CLAUDE_LANE:
+        level = kw.pop("thinking_level", None)   # SDK такого параметра не знает: у Claude это effort
+        if src != model:
             kw.pop("thinking", None)
             kw.pop("output_config", None)
             kw.update(dialog_params(model))
-        return fit_prompt_to_tier(kw)
+        if level:
+            kw["output_config"] = {**(kw.get("output_config") or {}), "effort": level}
+        return fit_prompt_to_tier(kw) if _MODELS_BY_ID.get(model, {}).get("tier_threshold") else kw
     kw.pop("thinking", None)
     kw.pop("output_config", None)
     for key in ("system", "messages"):
@@ -1333,7 +1362,8 @@ async def call_claude(context, chat_id: int | None, *, label: str, usage_label: 
     if retry_level:
         # Рассуждения съели max_tokens (инцидент 2026-12-20: стихи → 8096 токенов рассуждений Argon, пустой ответ дважды). ОДИН повтор
         # той же модели с низким уровнем рассуждений; не помог — вызывающий покажет «пустой ответ», как раньше. Оба вызова — в usage_log.
-        logger.warning(f"Рассуждения съели лимит: {label} {api_errors.response_debug(response)} — повтор с thinkingLevel={retry_level}")
+        param = "effort" if model_lane(used) == api_errors.CLAUDE_LANE else "thinkingLevel"
+        logger.warning(f"Рассуждения съели лимит: {label} {api_errors.response_debug(response)} — повтор с {param}={retry_level}")
         kwargs = {**kwargs, "thinking_level": retry_level}
         response, used = await _call_with_fallback(
             kwargs, lambda kw: functools.partial(_messages_create, claude_client_noretry, kw),
@@ -1347,11 +1377,14 @@ async def call_claude(context, chat_id: int | None, *, label: str, usage_label: 
 
 def thinking_exhausted_retry(response, used: str, kwargs: dict) -> str | None:
     """Уровень рассуждений для повтора, если ответ модели `used` упёрся в max_tokens рассуждениями: текста нет вовсе или рассуждения
-    заняли больше запаса модели (`_headroom`, видимый бюджет съеден). Только модели с полем `exhausted_retry_level` (Argon у Google),
-    только когда ответила запрошенная модель (не звено фолбэка) и повтора ещё не было (в kwargs нет `thinking_level`). Чистая функция."""
+    заняли больше запаса модели (`_headroom`, видимый бюджет съеден). Только модели с полем `exhausted_retry_level` (Argon, Sonnet 5.6,
+    Opus 5.6), только когда ответила запрошенная модель (не звено фолбэка), повтора ещё не было (в kwargs нет `thinking_level`) и вызов
+    шёл не с этим же effort. Чистая функция."""
     level = (_MODELS_BY_ID.get(used) or {}).get("exhausted_retry_level")
     if not level or used != kwargs.get("model") or kwargs.get("thinking_level"):
         return None
+    if (kwargs.get("output_config") or {}).get("effort") == level:
+        return None   # повтор был бы тем же самым запросом
     if getattr(response, "stop_reason", None) != "max_tokens":
         return None
     details = getattr(getattr(response, "usage", None), "output_tokens_details", None)
@@ -9485,7 +9518,7 @@ SETTINGS: dict[str, ChatSetting] = {
         validate=lambda v: None if v in MODELS else "Неизвестная модель.",
         texts={"foreign": _s(_FOREIGN_LONG), "free": _t_model_free, "restricted": _t_model_restricted},
         help="Какая модель отвечает в чате. От неё зависят скорость, качество ответов и цена.",
-        cmd="/models — список с ценами; выбрать: /argon_g, /neon_g, /helium, /lite, /haiku", probe=True, hint=_hint_model_price),
+        cmd="/models — список с ценами; выбрать: /argon_g, /neon_g, /helium, /lite, /opus, /sonnet, /haiku", probe=True, hint=_hint_model_price),
     "image_provider": ChatSetting(
         key="image_provider", label="Провайдер картинок", scope="both", kind="choice", get=_get_image, who="anyone",
         free_policy="admin_saves", apply=_apply_image,
@@ -9679,10 +9712,20 @@ async def _set_chat_model(update: Update, context: ContextTypes.DEFAULT_TYPE, ke
 
 
 async def cmd_claude_gone(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/sonnet /opus /fable — заглушка: из Claude доступна только Haiku 5.5 (/haiku)."""
+    """/fable — заглушка: из Claude доступны Opus 5.6, Sonnet 5.6 и Haiku 5.5."""
     await update.effective_message.reply_text(
-        "Sonnet, Opus и Fable мне недоступны — из Claude у меня только Haiku 5.5 (/haiku). "
+        "Fable мне недоступна — из Claude у меня Opus 5.6 (/opus), Sonnet 5.6 (/sonnet) и Haiku 5.5 (/haiku). "
         "Другие модели — в /models: /argon, /neon, /helium или /lite.")
+
+
+async def cmd_opus(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/opus — Claude Opus 5.6 напрямую в Claude API (платный режим)."""
+    await _set_chat_model(update, context, "opus")
+
+
+async def cmd_sonnet(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/sonnet — Claude Sonnet 5.6 напрямую в Claude API (платный режим)."""
+    await _set_chat_model(update, context, "sonnet")
 
 
 async def cmd_haiku(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -10176,6 +10219,7 @@ USER_HELP = """\
   /argon_g       — Gemini 4 Argon напрямую у Google (платный режим, дефолт; цены — в /models); /argon — то же
   /neon_g /helium /lite — Neon, Helium и Gemini 3.1 Flash-Lite напрямую у Google (платный режим); /neon и /flash — то же, что /neon_g и /helium
   /haiku         — Claude Haiku 5.5 (Claude API напрямую; в бесплатном режиме — единственная модель, в платном — на выбор; кэш промпта, быстрее и дешевле Gemini)
+  /opus /sonnet  — Claude Opus 5.6 / Sonnet 5.6 (платный режим; цены — в /models)
   /luna /carbon  — этих моделей больше нет (поставщик закрылся): отвечают подсказкой выбрать другую
   /searchmode    — откуда брать данные для поиска: auto|haiku|tavily (платный режим; без аргумента — текущий)
   /voice         — голосовые ответы бота (платный режим): off|ask|mirror — выкл / по просьбе «скажи голосом» / ещё и на ваше голосовое; без аргумента — текущий
@@ -10234,15 +10278,18 @@ ADMIN_HELP = """\
                              ключ — GEMINI_API_KEY; наценка +10% (PRICE_MARKUP) умножает КАЖДУЮ строку расхода (LLM, картинки, поиск)
   /haiku [chat_id]         — Claude Haiku 5.5 (Claude API напрямую, CLAUDE_API_KEY) — $0.11/$0.55 с наценкой +10%; модель бесплатного режима и ВСЕХ служебных вызовов,
                              в платном чате — на выбор; промпт > 100k токенов — ×5, бот урезает историю до ~95k; кэш промпта работает
+  /opus [chat_id]          — Claude Opus 5.6 — $4.4/$22 с наценкой +10%; платный режим; кэш промпта, ступени за длинный промпт нет
+  /sonnet [chat_id]        — Claude Sonnet 5.6 — $2.2/$11 с наценкой +10%; то же; effort ответов — CLAUDE_DIALOG_EFFORT (medium)
   chat_id — число с минусом, например: /argon_g -1001109809707
-  Gemini-модели без кэша промпта: вход каждый раз по полной цене (у Haiku кэш есть, минимум 512 токенов). Если модель чата упала, ответ даёт другая
-  модель, до двух переходов: haiku → lite → helium; argon_g → neon_g → haiku; neon_g → argon_g → haiku; helium → lite → haiku; lite → haiku
+  Gemini-модели без кэша промпта: вход каждый раз по полной цене (у Claude кэш есть, минимум 512 токенов). Если модель чата упала, ответ даёт другая
+  модель, до двух переходов: haiku → lite → helium; argon_g → neon_g → haiku; neon_g → argon_g → haiku; helium → lite → haiku; lite → haiku;
+  opus → argon_g → haiku; sonnet → neon_g → haiku
   (звено без ключа своей полосы пропускается), в /cost такие строки с меткой *_fallback; админам приходит причина сбоя и кошелёк
-  (Claude Console / Google AI Studio). Отказ Haiku (refusal) — один переход на Google без алерта (метка *_refused — сам отказ).
+  (Claude Console / Google AI Studio). Отказ Claude (refusal) — один переход на Google без алерта (метка *_refused — сам отказ).
   Всё из этого списка — админу или чату в платном режиме. Выбор постоянный (chat_models), в бесплатном режиме
   не применяется (там всегда Haiku), но и не стирается. Перед записью — пробный запрос.
   /luna /carbon /neon-пула больше нет — /luna и /carbon отвечают подсказкой, /neon выбирает /neon_g.
-  /sonnet /opus /fable — заглушки (из Claude доступна только Haiku, /haiku).
+  /fable — заглушка (из Claude доступны /opus, /sonnet, /haiku).
 
 Поиск (без аргумента — текущий режим чата; chat_id вторым аргументом — любой чат, только админу):
   /searchmode [auto|haiku|tavily] [chat_id] — auto = поиск Claude Haiku (Claude API), без CLAUDE_API_KEY — Tavily.
@@ -10654,8 +10701,7 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         # Ответ пользователю (уходит в чат), не служебный вызов — модель чата, не
-        # хардкод. Дефолт Haiku, если чат переключён на Sonnet/Opus/Fable — та модель
-        # (2026-09-19, раньше было захардкожено MODELS["sonnet"]["id"]).
+        # хардкод (2026-09-19, раньше было захардкожено MODELS["sonnet"]["id"]).
         response = await call_claude(
             context, update.effective_chat.id, label=f"/search uid={user_id}",
             model=get_chat_model(update.effective_chat.id),
@@ -14515,7 +14561,9 @@ def main():
     app.add_handler(CommandHandler("cost", cmd_cost))
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("haiku", cmd_haiku))
-    app.add_handler(CommandHandler(["sonnet", "opus", "fable"], cmd_claude_gone))
+    app.add_handler(CommandHandler("opus", cmd_opus))
+    app.add_handler(CommandHandler("sonnet", cmd_sonnet))
+    app.add_handler(CommandHandler("fable", cmd_claude_gone))
     app.add_handler(CommandHandler("argon", cmd_argon))
     app.add_handler(CommandHandler("neon", cmd_neon))
     app.add_handler(CommandHandler("flash", cmd_flash))
