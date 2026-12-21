@@ -291,6 +291,17 @@ captcha_state: dict[str, dict] = {}
 # "restricted" — дорогая модель: в группе её переключают только админы чата и бота (сейчас ни у одной нет).
 _GPT_MULTS = {"cache_write_5m_mult": 1.25, "cache_write_1h_mult": 1.25}   # GPT пула (убран 2026-12-11): только LEGACY_PRICES
 
+# Платная запись неявного кэша Gemini 4 (письмо Google 2026-12-11, docs/caching): с этой даты записанные в кэш токены стоят 1.25× входа,
+# чтение прежнее 0.05×, TTL 5 минут; кэшируется промпт от 4096 токенов, последние 2050 всегда по обычной цене. Отключение на запрос —
+# `"cacheControl": {"mode": "OFF"}` (чтение уже записанного работает). Отдельного поля «записано» в usageMetadata нет (проба 2026-12-21),
+# поэтому запись считается по этому правилу (`google_cache_write_tokens`). Дата — по Берлину, как ступени цен.
+GOOGLE_CACHE_WRITE_SINCE = "2027-01-12"
+GOOGLE_CACHE_MIN_TOKENS = 4096
+GOOGLE_CACHE_TAIL_TOKENS = 2050
+# Метки usage_log, где префикс повторяется и запись окупается (замер прод-usage_log 2026-12-21: в диалоге за 64% запросов в пределах
+# 5 минут идёт следующий, окупаемость — от ~26%). Всё остальное (обзоры, активность, дедуп, служебное) — разовое, запись выключена.
+CACHE_WRITE_LABELS = frozenset({"dialog", "dev", "safety_scan"})
+
 MODELS = {
     # 2026-12-11 (ТЗ pool-gone): пул закрыт — carbon, neon, luna и служебная hydrogen из реестра убраны, их id — в LEGACY_PRICES
     # (подписи и цена старых строк usage_log). Модели: Claude (полоса `anthropic`: Haiku 5.5 — free и служебка, Sonnet 5.6 и Opus 5.6 —
@@ -321,7 +332,7 @@ MODELS = {
     "argon_g": {"id": "google-direct/gemini-4-argon", "lane": "google", "api_model": "gemini-4-argon", "native": True,
                 "label": "Gemini 4 Argon (Google)", "provider": "gemini",
                 "in": 2.0, "out": 10.0, "price_steps": [("2026-12-01", 4.0, 20.0)],
-                "cache_read_mult": 0.05, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0,
+                "cache_read_mult": 0.05, "cache_write_5m_mult": 1.25, "cache_write_1h_mult": 1.25, "paid_cache_write": True,
                 "context": 1_000_000, "thinking_headroom": 4000, "exhausted_retry_level": "low"},
     # `exhausted_retry_level` (v3.12.3, инцидент 2026-12-20): уровень рассуждений для ОДНОГО повтора, когда рассуждения съели max_tokens
     # (`thinking_exhausted_retry`, в `call_claude`). Argon по умолчанию думает без потолка: просьба о стихах — 8096 токенов рассуждений
@@ -331,7 +342,7 @@ MODELS = {
     "neon_g": {"id": "google-direct/gemini-4-neon", "lane": "google", "api_model": "gemini-4-neon", "native": True,
                "label": "Gemini 4 Neon (Google)", "provider": "gemini",
                "in": 3.0, "out": 15.0,
-               "cache_read_mult": 0.05, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0,
+               "cache_read_mult": 0.05, "cache_write_5m_mult": 1.25, "cache_write_1h_mult": 1.25, "paid_cache_write": True,
                "context": 1_000_000, "thinking_headroom": 4000},
     # Helium (2026-12-18, вместо Flash 3.8 — `flash_g` убран, id Flash — в LEGACY_PRICES): $1.5/$7.5 (= цена Flash с 2027-01-01), кэш 5% ($0.075),
     # ступеней цены нет (aistudio.google.com/docs/pricing). `thinking_level` — уровень рассуждений в generationConfig.thinkingConfig
@@ -340,7 +351,7 @@ MODELS = {
     "helium":  {"id": "google-direct/gemini-helium", "lane": "google", "api_model": "gemini-helium", "native": True,
                 "label": "Gemini Helium (Google)", "provider": "gemini",
                 "in": 1.5, "out": 7.5, "thinking_level": "low",
-                "cache_read_mult": 0.05, "cache_write_5m_mult": 1.0, "cache_write_1h_mult": 1.0,
+                "cache_read_mult": 0.05, "cache_write_5m_mult": 1.25, "cache_write_1h_mult": 1.25, "paid_cache_write": True,
                 "context": 1_000_000, "thinking_headroom": 4000},
     "lite":    {"id": "google-direct/gemini-3.1-flash-lite", "lane": "google", "api_model": "gemini-3.1-flash-lite", "native": True,
                 "label": "Gemini 3.1 Flash-Lite (Google)", "provider": "gemini",
@@ -967,7 +978,24 @@ def google_native_payload(kwargs: dict) -> dict:
         gen["stopSequences"] = list(kwargs["stop_sequences"])[:5]
     if gen:
         payload["generationConfig"] = gen
+    # Платная запись кэша (Gemini 4): выключаем везде, где вызывающий не попросил (`cache_write`, ставят обёртки по CACHE_WRITE_LABELS).
+    # Прямые вызовы мимо обёрток (dedup_memory) — разовые, им запись тоже не нужна.
+    if (_MODELS_BY_ID.get(kwargs.get("model") or "") or {}).get("paid_cache_write") and not kwargs.get("cache_write"):
+        payload["cacheControl"] = {"mode": "OFF"}
     return payload
+
+
+_google_cache_fields_warned: set[str] = set()
+
+
+def google_cache_write_tokens(model_id: str, prompt: int, cached: int, now: datetime | None = None) -> int:
+    """Сколько токенов запроса Google записал в кэш по платной ставке (оценка сверху: поля в usageMetadata нет). 0 — модель без
+    платной записи, до GOOGLE_CACHE_WRITE_SINCE или промпт меньше минимума. Вызывающий не зовёт её для запросов с выключенной записью."""
+    if not (_MODELS_BY_ID.get(model_id) or {}).get("paid_cache_write") or prompt < GOOGLE_CACHE_MIN_TOKENS:
+        return 0
+    if (now or datetime.now(BERLIN_TZ)).strftime("%Y-%m-%d") < GOOGLE_CACHE_WRITE_SINCE:
+        return 0
+    return max(0, prompt - cached - GOOGLE_CACHE_TAIL_TOKENS)
 
 
 def _google_status_error(status: int, message: str, url: str):
@@ -979,7 +1007,7 @@ def _google_status_error(status: int, message: str, url: str):
     return claude_client._make_status_error(f"Error code: {status} - {body}", body=body, response=resp)
 
 
-def google_native_response(data: dict, model_id: str, url: str = ""):
+def google_native_response(data: dict, model_id: str, url: str = "", cache_write: bool = False):
     """Ответ generateContent → объект в форме ответа SDK. Блок фильтром Google (promptFeedback.blockReason или
     finishReason из _GOOGLE_SAFETY_FINISH без текста) → 400 с маркером SAFETY_BLOCK_MARKER: дальше штатное
     самовосстановление (_dialog_call, docs/claude/safety-unblock.md). Части с thought=true в текст не идут."""
@@ -992,10 +1020,17 @@ def google_native_response(data: dict, model_id: str, url: str = ""):
     meta = data.get("usageMetadata") or {}
     cached = meta.get("cachedContentTokenCount") or 0
     thoughts = meta.get("thoughtsTokenCount") or 0
+    prompt = meta.get("promptTokenCount") or 0
+    written = google_cache_write_tokens(model_id, prompt, cached) if cache_write else 0
+    # Появится настоящее поле записи кэша — увидим в логе и заменим им оценку (имя заранее не угадываем).
+    new_fields = {k for k in meta if "cache" in k.lower()} - {"cachedContentTokenCount", "cacheTokensDetails"}
+    if new_fields - _google_cache_fields_warned:
+        _google_cache_fields_warned.update(new_fields)
+        logger.warning(f"Google usageMetadata: новые поля кэша {sorted(new_fields)} — сверить оценку записи (google_cache_write_tokens)")
     usage = SimpleNamespace(
-        input_tokens=max(0, (meta.get("promptTokenCount") or 0) - cached),
+        input_tokens=max(0, prompt - cached - written),
         output_tokens=(meta.get("candidatesTokenCount") or 0) + thoughts,
-        cache_creation_input_tokens=0, cache_read_input_tokens=cached, cache_creation=None,
+        cache_creation_input_tokens=written, cache_read_input_tokens=cached, cache_creation=None,
         output_tokens_details=SimpleNamespace(thinking_tokens=thoughts))
     return SimpleNamespace(
         id=data.get("responseId"), type="message", role="assistant", model=model_id,
@@ -1029,7 +1064,7 @@ def google_native_create(*, retries: int = 0, **kwargs):
             time.sleep(GOOGLE_NATIVE_RETRY_DELAY)
             continue
         if resp.status_code == 200:
-            return google_native_response(resp.json(), model_id, url)
+            return google_native_response(resp.json(), model_id, url, cache_write=bool(kwargs.get("cache_write")))
         if resp.status_code in (429, 500, 502, 503, 504) and not last:
             time.sleep(GOOGLE_NATIVE_RETRY_DELAY)
             continue
@@ -1056,6 +1091,7 @@ def claude_api_create(*, retries: int = 0, **kwargs):
     sync_create; у call_claude ретраи свои). Любое исключение помечается `lane = "anthropic"` (api_errors.is_claude_api_error): по метке
     отличаем кошелёк Claude Console от Google и решаем, переключать ли звено. Отказ модели (`stop_reason="refusal"`) исключением НЕ
     становится — ответ возвращается как есть, а обход цепочки (`_FallbackRun.advance_refusal`) отправляет запрос следующему звену."""
+    kwargs.pop("cache_write", None)   # признак для полосы Google; у Claude точки кэша задаёт cache_control
     if not CLAUDE_API_KEY:
         exc = _claude_status_error(401, "CLAUDE_API_KEY не задан — полоса Claude API недоступна")
         exc.lane = api_errors.CLAUDE_LANE
@@ -1353,6 +1389,8 @@ async def call_claude(context, chat_id: int | None, *, label: str, usage_label: 
     keepalive = None
     if context is not None and chat_id is not None:
         keepalive = functools.partial(_keep_chat_action, context.bot, chat_id, "typing")
+    if (usage_label or label.split()[0]) in CACHE_WRITE_LABELS:
+        kwargs.setdefault("cache_write", True)
 
     response, used = await _call_with_fallback(
         kwargs, lambda kw: functools.partial(_messages_create, claude_client_noretry, kw),
@@ -1415,6 +1453,8 @@ def sync_create(**kwargs):
     label = kwargs.pop("label", "aux")
     max_hops = kwargs.pop("max_hops", FALLBACK_MAX_HOPS)
     model = kwargs.get("model", "")
+    if label in CACHE_WRITE_LABELS:
+        kwargs.setdefault("cache_write", True)
     run = _FallbackRun(model, True, max_hops)
     base = kwargs_for_model(kwargs, model)
     while True:

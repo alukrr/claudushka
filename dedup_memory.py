@@ -119,10 +119,10 @@ NATIVE_FALLBACK: dict = {}             # собственного фолбэка
 # Кортеж: (in, out, cache_read_mult, cache_write_5m_mult, cache_write_1h_mult). БЕЗ ступеней price_steps: оценка дедупа приблизительна
 # (Argon у Google дорожает вдвое с 2026-12-01, Flash — с 2027-01-01 — здесь не учтено).
 PRICING = {
-    "google-direct/gemini-helium": (1.5, 7.5, 0.05, 1.0, 1.0),
+    "google-direct/gemini-helium": (1.5, 7.5, 0.05, 1.25, 1.25),
     "google-direct/gemini-3.8-flash": (0.75, 3.75, 0.1, 1.0, 1.0),   # только для старых журналов прогонов (dedup_runs): модели в MODEL_ALIASES больше нет
-    "google-direct/gemini-4-argon": (2.0, 10.0, 0.05, 1.0, 1.0),
-    "google-direct/gemini-4-neon": (3.0, 15.0, 0.05, 1.0, 1.0),
+    "google-direct/gemini-4-argon": (2.0, 10.0, 0.05, 1.25, 1.25),
+    "google-direct/gemini-4-neon": (3.0, 15.0, 0.05, 1.25, 1.25),
     "google-direct/gemini-3.1-flash-lite": (0.25, 1.5, 0.1, 1.0, 1.0),
 }
 
