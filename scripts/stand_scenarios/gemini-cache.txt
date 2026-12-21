@@ -1,0 +1,21 @@
+# Платная запись кэша Gemini 4 (v3.13.1, docs/claude/prompt-cache.md): Google принимает и запросы с cacheControl OFF (/review, проба модели),
+# и диалоговые без поля. Нужно: TESTER_GROUP платная, тестер `a` — админ бота (EXTRA_ADMIN_IDS), GEMINI_API_KEY. Тратит центы.
+to group
+timeout 180
+a: /argon_g
+expect: Argon
+a: ${TESTER_BOT} расскажи в трёх предложениях, почему небо голубое.
+expect: .{20,}
+expect_not: Traceback|Exception|ошибк
+a: ${TESTER_BOT} а на закате почему красное? Тоже коротко.
+expect: .{20,}
+expect_not: Traceback|Exception|ошибк
+a: /review
+expect: .{100,}
+expect_not: Traceback|Exception|Не удалось
+a: /neon_g
+expect: Neon
+a: ${TESTER_BOT} сколько будет 17 умножить на 23? Только число.
+expect: 391
+a: /argon_g
+expect: Argon
