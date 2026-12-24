@@ -36,7 +36,7 @@ def rows(sent):
     return sent[0][1]["reply_markup"].inline_keyboard
 
 
-@pytest.mark.parametrize("args", [["300"], ["300⭐"], ["300", "звёзд"], ["300", "stars"]])
+@pytest.mark.parametrize("args", [["300"], ["300⭐"], ["⭐", "300"], ["300", "звёзд"], ["300", "stars"]])
 def test_pay_with_amount_makes_one_link(env, args):
     b = MsgBot()
     kb = rows(run_cmd(USER, args, b))
@@ -45,7 +45,7 @@ def test_pay_with_amount_makes_one_link(env, args):
     assert kb[1][0].callback_data == "pay:custom"
 
 
-@pytest.mark.parametrize("args", [["0"], ["10001"], ["999999999"]])
+@pytest.mark.parametrize("args", [["0"], ["49"], ["10001"], ["10", "000", "000"], ["999999999"]])
 def test_pay_amount_out_of_range(env, args):
     b = MsgBot()
     sent = run_cmd(USER, args, b)
@@ -132,3 +132,34 @@ def test_free_tier_notice_has_pay_button_and_command(env, monkeypatch):
 def test_search_hint_points_to_pay_not_to_alexey():
     assert "/pay" in bot.FREE_SEARCH_HINT and "Алексею пополнить" not in bot.FREE_SEARCH_HINT
     assert "/pay" in bot._core_rules()
+
+
+def test_minimum_and_packs(env, monkeypatch):
+    """Ниже минимума — только пакеты: 1 ⭐ не должен включать платный режим (перерасход списывается за счёт владельца)."""
+    assert bot._parse_stars_min("") == 50 and bot._parse_stars_min("1") == 1 and bot._parse_stars_min("0") == 50
+    assert bot._parse_stars_amount("1 000") == 1000
+    assert bot.check_star_payment(f"topup:{USER}:1", USER, "XTR", 1)[0]
+    assert bot.check_star_payment(f"topup:{USER}:50", USER, "XTR", 50)[0] is None
+    monkeypatch.setattr(bot, "STARS_PACKS", (1, 5, 10))
+    assert bot.check_star_payment(f"topup:{USER}:1", USER, "XTR", 1)[0] is None
+
+
+def test_topup_by_non_admin_keeps_dollars_out_of_stars(env):
+    b = MsgBot()
+    upd, _ = make_update(USER, USER)
+    msg = Msg()
+    upd.effective_message = upd.message = msg
+    asyncio.run(bot.cmd_topup(upd, SimpleNamespace(args=["500"], bot=b)))
+    assert [k["prices"][0].amount for k in b.links] == [100, 200, 500]
+
+
+def test_custom_question_stays_in_forum_topic(env):
+    bot._pay_ask.clear()
+    b = AskBot()
+
+    async def answer(*a, **kw):
+        pass
+    message = SimpleNamespace(chat=SimpleNamespace(id=G1), is_topic_message=True, message_thread_id=77)
+    q = SimpleNamespace(message=message, from_user=SimpleNamespace(id=USER, first_name="В"), answer=answer)
+    asyncio.run(bot.on_pay_custom_button(SimpleNamespace(callback_query=q), SimpleNamespace(bot=b)))
+    assert b.sent[0]["message_thread_id"] == 77

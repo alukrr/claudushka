@@ -270,14 +270,22 @@ def _parse_stars_packs(raw: str) -> tuple[int, ...]:
     return tuple(sorted(out)) or (100, 200, 500, 1000, 2500)
 
 
+def _parse_stars_min(raw: str) -> int:
+    """Минимум своего количества звёзд: целое 1..10000, иначе 50."""
+    raw = (raw or "").strip()
+    return int(raw) if raw.isdigit() and 0 < int(raw) <= 10000 else 50
+
+
 STARS_USD_RATE = _parse_stars_rate(os.environ.get("STARS_USD_RATE", ""))
 STARS_PACKS = _parse_stars_packs(os.environ.get("STARS_PACKS", ""))
 STARS_PAYLOAD_RE = re.compile(r"^topup:(-?\d+):(\d+)$")
 # Своё количество звёзд (`/pay 300`, кнопка «Своё количество», поле в мини-приложении). Потолок — тот же, что у пакетов из .env.
-STARS_CUSTOM_MIN = 1
 STARS_CUSTOM_MAX = 10000
+# Нижняя граница своего количества: баланс > 0 уже включает платный режим, а перерасход сверх баланса списывается в ноль за счёт
+# владельца, поэтому платёж в 1 ⭐ не годится. Пакеты из STARS_PACKS принимаются всегда, даже меньше этой границы.
+STARS_CUSTOM_MIN = _parse_stars_min(os.environ.get("STARS_CUSTOM_MIN", ""))
 PAY_ASK_PREFIX = "⭐ Своё количество звёзд"     # начало сообщения-вопроса: по нему узнаётся ответ реплаем (без состояния, переживает рестарт)
-PAY_AMOUNT_RE = re.compile(r"^\s*(\d{1,9})\s*(?:⭐\ufe0f?|зв[её]зд[а-яё]*|stars?)?\s*[.!]?\s*$", re.IGNORECASE)
+PAY_AMOUNT_RE = re.compile(r"^\s*(?:⭐\ufe0f?\s*)?(\d{1,3}(?:[ \u00a0]\d{3})+|\d{1,9})\s*(?:⭐\ufe0f?|зв[её]зд[а-яё]*|stars?)?\s*[.!]?\s*$", re.IGNORECASE)
 STARS_HELP_PATH = Path(__file__).resolve().parent / "miniapp" / "stars_help_ru.md"
 
 # Уже уведомлённые админы о новом «уличном» пользователе (в памяти, сбрасывается рестартом)
@@ -1738,6 +1746,12 @@ def _tier_paid_msg(chat_id: int) -> str:
     model = model_meta(get_chat_model(chat_id))["label"]
     provider = IMAGE_PROVIDERS[get_chat_image_provider(chat_id) or db.DEFAULT_IMAGE_PROVIDER]["label"]
     return f"Платный режим включён: {model}, картинки — {provider}. Выбор модели — /models"
+
+
+def _thread_kwargs(message) -> dict:
+    """Тема форума сообщения с кнопкой: send_message без неё уходит в General. Пусто вне тем (и для InaccessibleMessage)."""
+    thread = getattr(message, "message_thread_id", None) if getattr(message, "is_topic_message", False) else None
+    return {"message_thread_id": thread} if thread else {}
 
 
 def _pay_button_markup() -> InlineKeyboardMarkup:
@@ -7791,7 +7805,11 @@ async def cmd_topup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     _verify_min_topup(чата) суммарно автоматически проверяют чат и выдают стартовый бонус."""
     admin_id = update.effective_user.id
     if not is_admin(admin_id):
-        await cmd_pay(update, context)   # не админ: /topup открывает пакеты Stars (ТЗ stars-topup)
+        # не админ: /topup открывает пакеты Stars (ТЗ stars-topup). Аргументы /topup — это доллары, за звёзды их не принимаем.
+        if context.args and context.args[0].lower() == "help":
+            await cmd_pay(update, context)
+        else:
+            await _send_pay_menu(context, update.effective_chat, update.effective_message.reply_text)
         return
     if len(context.args) < 2:
         await update.effective_message.reply_text(TOPUP_USAGE)
@@ -7872,13 +7890,13 @@ def _stars_usd(stars: int) -> float:
 
 
 def _stars_amount_ok(stars: int) -> bool:
-    return STARS_CUSTOM_MIN <= stars <= STARS_CUSTOM_MAX
+    return stars in STARS_PACKS or STARS_CUSTOM_MIN <= stars <= STARS_CUSTOM_MAX
 
 
 def _parse_stars_amount(text: str) -> int | None:
     """«300», «300 ⭐», «300 звёзд» → 300 (диапазон здесь не проверяется); прочий текст → None."""
     m = PAY_AMOUNT_RE.match(text or "")
-    return int(m.group(1)) if m else None
+    return int("".join(m.group(1).split())) if m else None
 
 
 PAY_RANGE_MSG = f"Можно от {STARS_CUSTOM_MIN} до {STARS_CUSTOM_MAX} звёзд за один платёж. Например: /pay 300"
@@ -8009,7 +8027,7 @@ async def cmd_pay(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if args and args[0].lower() == "help":
         await msg.reply_text(_stars_help_plain())
         return
-    stars = _parse_stars_amount(" ".join(args))   # не число (в т.ч. аргументы /topup не-админа) — обычное меню
+    stars = _parse_stars_amount(" ".join(args))   # не число — обычное меню
     if stars is not None and not _stars_amount_ok(stars):
         await msg.reply_text(PAY_RANGE_MSG)
         return
@@ -8029,7 +8047,8 @@ async def on_pay_custom_button(update: Update, context: ContextTypes.DEFAULT_TYP
         chat_id=chat_id,
         text=f"{PAY_ASK_PREFIX}: {who}ответьте на это сообщение числом от {STARS_CUSTOM_MIN} до {STARS_CUSTOM_MAX}. Например, 300.",
         parse_mode="HTML",
-        reply_markup=ForceReply(selective=True, input_field_placeholder="Сколько ⭐"),
+        reply_markup=ForceReply(selective=chat_id < 0, input_field_placeholder="Сколько ⭐"),
+        **_thread_kwargs(q.message),
     )
     prev = _pay_ask.pop((chat_id, user.id), None)
     _pay_ask[(chat_id, user.id)] = sent.message_id
@@ -8706,7 +8725,7 @@ async def cmd_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
                f"сообщении, прошедшем кулдауны (100% — проверка каждый раз, но реплик всё равно ≤ 1 в {ACTIVITY_COOLDOWN_MIN} мин). "
                "Работает только в платном режиме. Формат: /activity <0-100>")
         if tier == "free":
-            msg += "\nℹ️ Чат в бесплатном режиме — активность не работает."
+            msg += "\nℹ️ Чат в бесплатном режиме — активность не работает (пополнить — /pay)."
         await update.effective_message.reply_text(msg)
         return
     val = int(args[0])
@@ -8716,7 +8735,7 @@ async def cmd_activity(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     msg = f"{label}: активность — {val}%." + (" Выключено." if val == 0 else "")
     if tier == "free":
-        msg += "\nℹ️ Чат в бесплатном режиме: значение сохранено, но активность не работает до пополнения."
+        msg += "\nℹ️ Чат в бесплатном режиме: значение сохранено, но активность не работает до пополнения (/pay)."
     await update.effective_message.reply_text(msg)
 
 
@@ -10798,7 +10817,8 @@ async def cmd_search(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Явная команда — не «молча», как автопоиск: иначе она выглядит сломанной.
         await update.message.reply_text(
             f"Дневной лимит поиска для непроверенных исчерпан ({UNVERIFIED_SEARCH_PER_DAY}), сброс в 00:00. "
-            f"Снять лимиты навсегда: пополнить баланс от ${_verify_min_topup(update.effective_chat.id):g} или написать {ADMIN_CONTACT}."
+            f"Снять лимиты навсегда: пополнить баланс от ${_verify_min_topup(update.effective_chat.id):g} — /pay — или написать {ADMIN_CONTACT}.",
+            reply_markup=_pay_button_markup(),
         )
         return
     query = " ".join(context.args)
@@ -12489,7 +12509,7 @@ async def cmd_dev(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if chat_tier(user_id) != "paid":
         await message.reply_text("Режим разработчика доступен только в платном режиме (нужен положительный баланс). "
-                                 f"Пополнить — {ADMIN_CONTACT}.")
+                                 "Пополнить — /pay.", reply_markup=_pay_button_markup())
         return
     db.set_dev_mode_flag(user_id, True)
     files = await asyncio.to_thread(ws_list, user_id)
@@ -14528,7 +14548,8 @@ async def on_settings_button(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     if act == "pay":
         await answer()
-        await _send_pay_menu(context, chat, lambda text, **kw: context.bot.send_message(chat_id=chat_id, text=text, **kw))
+        await _send_pay_menu(context, chat, lambda text, **kw: context.bot.send_message(
+            chat_id=chat_id, text=text, **_thread_kwargs(q.message), **kw))
         return
 
     if act == "s":
