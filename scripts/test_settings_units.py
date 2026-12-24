@@ -120,7 +120,7 @@ def test_can_change_chat_admin_rules():
 
 
 def test_can_change_free_policies():
-    assert cc("review_persona", "toxic", tier="free")[1] == "Обзор — платная функция, баланс — /cost"
+    assert cc("review_persona", "toxic", tier="free")[1] == "Обзор — платная функция: пополнить — /pay, баланс — /cost"
     assert cc("review_persona", "toxic", tier="free", bot_admin=True)[0]
     assert cc("search_mode", "haiku", tier="free")[1].startswith("В бесплатном режиме поиск")
     # allow: без тарифной проверки

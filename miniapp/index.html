@@ -396,6 +396,32 @@
       buttons.push(b);
       app.appendChild(b);
     });
+    if (d.custom) {
+      var box = section("Своё количество");
+      var inp = el("input");
+      inp.type = "number"; inp.inputMode = "numeric"; inp.min = d.custom.min; inp.max = d.custom.max; inp.step = 1;
+      inp.placeholder = "от " + d.custom.min + " до " + d.custom.max + " ⭐";
+      var own = el("button", "pack");
+      var ownLabel = el("span", "", "Пополнить"), ownUsd = el("span", "usd", "");
+      own.appendChild(ownLabel); own.appendChild(ownUsd);
+      var amount = function () {
+        var n = Number(inp.value);
+        return Number.isInteger(n) && n >= d.custom.min && n <= d.custom.max ? n : 0;
+      };
+      inp.addEventListener("input", function () {
+        var n = amount();
+        ownLabel.textContent = n ? "Пополнить на " + n + " ⭐" : "Пополнить";
+        ownUsd.textContent = n ? "≈ " + money(n * d.rate) : "";
+      });
+      own.addEventListener("click", function () {
+        var n = amount();
+        if (!n) { msg.className = "msg err"; msg.textContent = "Введите целое число от " + d.custom.min + " до " + d.custom.max + "."; return; }
+        pay(id, n, buttons, msg);
+      });
+      buttons.push(own);
+      box.appendChild(inp);
+      box.appendChild(own);
+    }
     app.appendChild(msg);
     var det = el("details", "help");
     det.appendChild(el("summary", "", "Как купить звёзды из России"));

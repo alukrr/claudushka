@@ -1,0 +1,31 @@
+# Своё количество звёзд (v3.14.0), чек-лист — docs/claude/staging-checklist-pay-custom.md. Денег не тратит (счета не оплачиваются), модель не зовётся,
+# кроме одного шага с текстовым ответом на вопрос. Минимум — по умолчанию 50 ⭐ (STARS_CUSTOM_MIN в .env.test не задан).
+to bot
+timeout 60
+a: /pay
+expect: своё количество
+a: /pay 137
+expect: Нажмите кнопку
+a: /pay 10000
+expect: Нажмите кнопку
+expect_not: Не удалось
+a: /pay 10001
+expect: Можно от 50 до 10000
+a: /pay 1
+expect: Можно от 50 до 10000|Нажмите кнопку
+a: /pay
+a click: Своё количество
+expect: Своё количество звёзд
+a reply: 77
+expect: Нажмите кнопку
+a: /pay
+a click: Своё количество
+a reply: а это сколько в долларах?
+expect_not: Нажмите кнопку
+to ${TESTER_GROUP_1}
+a: /pay
+expect: своё количество
+a click: Своё количество
+expect: Своё количество звёзд
+a reply: 88
+expect: Нажмите кнопку

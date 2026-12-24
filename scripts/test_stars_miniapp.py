@@ -98,7 +98,8 @@ def test_topup_denied_for_outsider_banned_and_foreign_private(env):
 
 def test_topup_bad_requests(env):
     h = auth(MEMBER)
-    assert env.client.post(f"/api/chats/{G1}/topup", json={"stars": 77}, headers=h).status_code == 400      # нет такого пакета
+    assert env.client.post(f"/api/chats/{G1}/topup", json={"stars": 10001}, headers=h).status_code == 400   # больше потолка
+    assert env.client.post(f"/api/chats/{G1}/topup", json={"stars": 0}, headers=h).status_code == 400
     assert env.client.post(f"/api/chats/{G1}/topup", json={"stars": "100"}, headers=h).status_code == 400
     assert env.client.post(f"/api/chats/{G1}/topup", json={"stars": True}, headers=h).status_code == 400
     assert env.client.post(f"/api/chats/{G1}/topup", json={}, headers=h).status_code == 400

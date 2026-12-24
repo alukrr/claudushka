@@ -86,7 +86,7 @@ def test_app_button_private_web_app_group_startapp_or_deeplink(env, monkeypatch)
     assert grp2.url == f"https://t.me/claudushka_test_bot?start=settings_{G1}"
     monkeypatch.setattr(bot, "_miniapp_create_app", None)                 # приложение выключено — кнопки нет, пакеты есть
     kb = run_pay(USER, MsgBot())[0][1]["reply_markup"].inline_keyboard
-    assert len(kb) == 3 and all(r[0].url for r in kb)
+    assert len(kb) == 4 and all(r[0].url for r in kb[:3]) and kb[3][0].callback_data == "pay:custom"
 
 
 def test_links_cached_by_chat_stars_rate(env, monkeypatch):
