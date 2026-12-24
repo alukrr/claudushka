@@ -7955,8 +7955,8 @@ def _parse_stars_amount(text: str) -> int | None:
     return int("".join(m.group(1).split())) if m else None
 
 
-# Докупка звёзд прямо из окна оплаты падает у Telegram с PROVIDER_ACCOUNT_INVALID (баг клиента/сервера Telegram, не наш:
-# github.com/telegramdesktop/tdesktop/issues/31262, bugs.telegram.org/c/66590) — поэтому подсказываем обход заранее.
+# Докупка звёзд прямо из окна оплаты может падать с PROVIDER_ACCOUNT_INVALID; в нашем счёте причины не нашли, похоже на сторону
+# Telegram (чужие репорты: github.com/telegramdesktop/tdesktop/issues/31262, bugs.telegram.org/c/66590) — подсказываем обход заранее.
 STARS_SHORTFALL_HINT = (
     "Не хватает звёзд? Сначала купите их: Настройки Telegram → «Мои звёзды», потом нажмите кнопку здесь. "
     "Докупка прямо из окна оплаты может выдать ошибку Telegram."
