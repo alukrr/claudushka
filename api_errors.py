@@ -446,6 +446,7 @@ def parse_json_lenient(text: str, opener: str = "{", *, label: str = "json"):
 
 
 SEARCH_DECISION_MAX_LINE_CHARS = 80
+SEARCH_DECISION_MAX_QUERY_CHARS = 150   # запрос из JSON: длиннее — режем по слову (это уже точно запрос, а не болтовня)
 SEARCH_DECISION_SENTENCE_MIN_WORDS = 6
 # Служебный префикс запроса («Поисковый запрос: …», «Ищу — …», «WEB_SEARCH: …»): срезается (Haiku 5.5 пишет его вопреки промпту,
 # инциденты 2026-12-12 и 2026-12-16).
@@ -496,8 +497,34 @@ def _sd_says_no(text: str, first: str) -> bool:
     return bool(low_no or tail_no or _SD_NO_TAIL_RE.search(text))
 
 
+_SD_BARE_FALSE_RE = re.compile(r"^[\s\"'`]*(?:search\s*[:=]\s*)?false\b", re.IGNORECASE)
+
+
+def _sd_from_json(text: str, label: str) -> str | None:
+    """Решение «искать?» структурированным выводом: {"reason": …, "search": bool, "query": …} → запрос или None."""
+    data = parse_json_lenient(text, "{", label=label)
+    if not isinstance(data, dict) or "search" not in data:
+        logger.warning(f"[{label}] невалидный ответ модели, поиск отменён: {text[:100]!r}")
+        return None
+    if str(data["search"]).lower() != "true":
+        return None
+    query = " ".join(str(data.get("query") or "").split())
+    for left, right in ('""', "''", "«»", "“”", "``"):   # только парные ВНЕШНИЕ кавычки: «сайт "Москвичи"» не резать
+        if len(query) > 1 and query[0] == left and query[-1] == right:
+            query = query[1:-1].strip()
+    if not query or query.upper() == "NO":
+        logger.warning(f"[{label}] поиск нужен, но запроса нет: {text[:100]!r}")
+        return None
+    if len(query) > SEARCH_DECISION_MAX_QUERY_CHARS:
+        query = query[:SEARCH_DECISION_MAX_QUERY_CHARS + 1].rsplit(" ", 1)[0][:SEARCH_DECISION_MAX_QUERY_CHARS]
+    return query
+
+
 def parse_search_decision(raw: str, *, label: str = "should_search") -> str | None:
     """Разбор ответа should_search на 'NO' или поисковый запрос: терпим к ФОРМЕ, строг к СУТИ.
+
+    С v3.14.1 Claude отвечает JSON по схеме (`_sd_from_json`): свободный текст Haiku не разбирался в ~4% решений (отвечал на сам
+    вопрос, писал «Поиск нужен.» без запроса). Разбор текста ниже — для звена фолбэка Google, где схему не передать.
 
     Модель, классифицирующая нужен ли веб-поиск, иногда вместо NO/запроса отвечает
     болтовнёй вместо классификации (живые случаи со стенда 2026-09-19: "Я понимаю,
@@ -520,6 +547,12 @@ def parse_search_decision(raw: str, *, label: str = "should_search") -> str | No
        SEARCH_DECISION_MAX_LINE_CHARS, не похож на законченное предложение (длиннее SEARCH_DECISION_SENTENCE_MIN_WORDS
        слов и заканчивается на . ! ? …). Не прошло — невалидный ответ, поиска нет, warning с первыми 100 символами сырого ответа.
     """
+    body = raw.strip()
+    brace = body.find("{")
+    if brace >= 0 and (brace == 0 or body.startswith("```") or '"search"' in body):   # «Вот JSON: {…}», ```JSON …```
+        return _sd_from_json(body[brace:], label)
+    if _SD_BARE_FALSE_RE.match(body):   # звено без схемы ответило одним значением поля
+        return None
     text = raw.replace("**", "").replace("__", "")
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:

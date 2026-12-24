@@ -2,7 +2,7 @@
 > `docs/claude/models-and-costs.md`): 14.11 Gemini в пуле лежал, обзор написал GPT-фолбэк Sol, вышло скучно. Фолбэк — Argon пула,
 > GPT в цепочке нет: лежат и Google, и пул — обзора в этот день нет. Цена чату — прайс Google +10% ($2.2/$11, с 01.12.2026 вдвое).
 > **С 2026-10-28 (v2.0.0)** `DAILY_REVIEW_MODEL_ID` был `gemini-4-argon` через пул (было Opus 5.5), выжимки ветки B — Luna (`DEFAULT_MODEL_ID`).
-> «Opus»/«Haiku» ниже — история. Нестримовый вывод Argon ≤ 32K: обзор просит `out_tokens(.., 2200)` = 6200, запас большой.
+> «Opus»/«Haiku» ниже — история. Нестримовый вывод Argon ≤ 32K. С v3.14.1 обзор просит `out_tokens(.., DAILY_REVIEW_OUT_TOKENS)` = 12000, выжимки частей идут по JSON-схеме, `{"topics": []}` — не сбой (`docs/claude/models-and-costs.md` → «Ночной обзор и JSON»).
 > Стенд: сравнить качество обзора Argon на реальном чате перед выкаткой (чек-лист `staging-checklist-no-anthropic.md`).
 
 # Дневной обзор чата (`daily_chat_review`, `/review`)
@@ -93,7 +93,7 @@
 
 **Формат итога** (`_review_system`, общий для A, B и `/review`): вступление 1–3 предложения → 3–6 блоков тем (заголовок, когда,
 кто, 2–4 предложения с подачей режима `persona_review_style`) → афоризм под ЭТОТ день (не заготовка про AI). Plain text,
-эмодзи в начале блока допустимы. Ориентир 2000–3000 знаков, `max_tokens = out_tokens(model, 2200)`, `was_truncated` →
+эмодзи в начале блока допустимы. Ориентир 2000–3000 знаков, `max_tokens = out_tokens(model, DAILY_REVIEW_OUT_TOKENS)`, `was_truncated` →
 `trim_to_last_sentence`. Telegram 4096: `split_telegram_text(review, footer)` делит по границе абзаца, футер `/review_off` — в
 последнем сообщении; в `group_messages` уходит один целый текст без футера.
 
@@ -101,7 +101,7 @@
 `DAILY_REVIEW_HOUR`). Одна формулировка для ежедневного обзора и `/review`; N — число записей лога (после фильтра прошлого обзора).
 
 **`/review`** (админ бота — без ограничений; с v2.24.0 ещё админы чата и управляющие, см. «`/review` для админов чата» ниже) — тот же сбор и ветки A/B (то же окно «с прошлого 21:00 до сейчас»), финал на модели ЧАТА через
-`call_claude` + `dialog_params`, `max_tokens = out_tokens(model, 2200)`; без футера. Можно проверить на стенде, не ожидая 21:00.
+`call_claude` + `dialog_params`, `max_tokens = out_tokens(model, DAILY_REVIEW_OUT_TOKENS)`; без футера. Можно проверить на стенде, не ожидая 21:00.
 Haiku-части идут в `usage_log` под `usage_ctx` чата (`label=daily_review_chunk`).
 
 **Деньги и контекст.** Размер входа Opus: A — до 60 000 знаков (≈ 20–25k токенов на русском, Opus 5.5 в `MODELS`); B —

@@ -189,8 +189,8 @@ def test_prompt_forbids_explanations(monkeypatch):
     monkeypatch.setattr(bot, "sync_create", fake)
     bot.should_search("привет")
     sys_text = seen["system"]
-    assert "Не пиши «Поиск нужен»" in sys_text and "Поисковый запрос:" in sys_text and "ТОЛЬКО слово NO" in sys_text
-    assert "Примеры:" in sys_text and sys_text.index("Не пиши «Поиск нужен»") < sys_text.index("Примеры:")
+    assert "Ответ — только JSON" in sys_text and "reason" in sys_text and "query" in sys_text
+    assert "Примеры:" in sys_text and sys_text.index("Ответ — только JSON") < sys_text.index("Примеры:")
 
 
 # --- 3. пустой поиск Claude --------------------------------------------------------------------------------------
@@ -322,3 +322,51 @@ def test_prompt_asks_to_search_disputed_facts(monkeypatch):
     assert "проверяемый факт" in sys_text and "«давай посчитаем»" in sys_text
     assert "NO — только когда проверять нечего" in sys_text
     assert len(sys_text) < 3000   # служебный вызов на каждое адресованное сообщение — промпт держим коротким
+
+
+# --- structured output (v3.14.1) ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw, expected", [
+    ('{"reason": "факт", "search": true, "query": "курс евро сегодня"}', "курс евро сегодня"),
+    ('```json\n{"reason": "факт", "search": true, "query": "«курс евро»"}\n```', "курс евро"),
+    ('{"reason": "поиск не нужен, это шутка", "search": false, "query": ""}', None),
+    ('{"reason": "поиск нужен", "search": false, "query": "x"}', None),
+    ('{"reason": "r", "search": true, "query": ""}', None),
+    ('{"reason": "r", "search": true, "query": "NO"}', None),
+    ('{"reason": "r"}', None),
+    ('{broken', None),
+])
+def test_json_decision(raw, expected):
+    assert parse(raw) == expected
+
+
+def test_json_decision_long_query_is_cut_by_word():
+    got = parse('{"search": true, "query": "' + "слово " * 60 + '"}')
+    assert got and len(got) <= api_errors.SEARCH_DECISION_MAX_QUERY_CHARS and got.endswith("слово")
+
+
+def test_should_search_asks_for_json_schema(monkeypatch):
+    seen = {}
+
+    def fake(**kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text='{"reason": "r", "search": true, "query": "q w"}')])
+    monkeypatch.setattr(bot, "sync_create", fake)
+    assert bot.should_search("что там") == "q w"
+    assert seen["output_config"]["effort"] == "low"
+    assert seen["output_config"]["format"] == {"type": "json_schema", "schema": bot.SEARCH_DECISION_SCHEMA}
+    assert seen["thinking"] == {"type": "disabled"}
+    google = bot.kwargs_for_model(seen, bot.MODELS["lite"]["id"])   # звено фолбэка: схемы нет, держимся на промпте
+    assert "output_config" not in google and "JSON" in google["system"]
+
+
+@pytest.mark.parametrize("raw, expected", [   # звено фолбэка без схемы
+    ("false", None), ("search: false", None), ('"false"', None), ("search=false, query ''", None),
+    ('Ответ: {"search": true, "query": "курс евро"}', "курс евро"),
+    ('Вот JSON:\n{"reason": "r", "search": true, "query": "курс евро"}', "курс евро"),
+    ('```JSON\n{"search": true, "query": "курс евро"}\n```', "курс евро"),
+    ('[{"search": true, "query": "a b"}]', "a b"),
+    ('{"search": true, "query": "сайт \\"Москвичи\\""}', 'сайт "Москвичи"'),
+])
+def test_json_decision_without_schema(raw, expected):
+    assert parse(raw) == expected

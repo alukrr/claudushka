@@ -164,7 +164,7 @@ def test_branch_b_switch_zero(monkeypatch):
     branch, content = asyncio.run(bot.prepare_review_input(-1, _log(10)))
     assert branch == "B" and len(calls) == 1 and calls[0]["label"] == "daily_review_chunk"
     assert calls[0]["model"] == bot.DEFAULT_MODEL_ID
-    assert all(calls[0].get(k) == v for k, v in bot.aux_params().items())   # служебный вызов — всегда с aux_params
+    assert all(calls[0].get(k) == v for k, v in bot.aux_json_params(bot.REVIEW_TOPICS_SCHEMA).items())   # aux_params + схема
     assert '"title": "Т"' in content
 
 
@@ -207,3 +207,50 @@ def test_db_range_and_keep(tmp_path, monkeypatch):
     assert [r["text"] for r in rows] == [f"m{i}" for i in range(5)] and rows[-1]["is_bot"]
     assert db.get_group_messages_range(-5, 2 ** 31, 2 ** 32) == []
     assert db.GROUP_MESSAGES_KEEP == 3000
+
+
+# --- выжимка части: structured output, пустые темы — не сбой (v3.14.1) -------------------------------------------
+
+def _chunk(monkeypatch, text, stop="end_turn"):
+    seen = {}
+
+    async def fake(**kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)], stop_reason=stop, usage=None, model="m")
+    monkeypatch.setattr(bot, "aux_create", fake)
+    entries = [{"ts": ts(2026, 10, 20, 9), "line": "09:00 A: x", "is_bot": False}]
+    return asyncio.run(bot._review_chunk_topics(1, 0, entries)), seen
+
+
+def test_chunk_requests_schema(monkeypatch):
+    got, seen = _chunk(monkeypatch, '{"topics": [{"title": "t"}]}')
+    assert got == [{"title": "t"}]
+    assert seen["output_config"]["format"] == {"type": "json_schema", "schema": bot.REVIEW_TOPICS_SCHEMA}
+
+
+def test_chunk_without_topics_is_not_a_failure(monkeypatch):
+    assert _chunk(monkeypatch, '{"topics": []}')[0] == []
+
+
+def test_chunk_prose_or_truncated_is_a_failure(monkeypatch):
+    assert _chunk(monkeypatch, "Тут ничего особенного не обсуждали.")[0] is None
+    assert _chunk(monkeypatch, '{"topics": []}', stop="max_tokens")[0] is None
+
+
+def test_day_topics_counts_only_failures(monkeypatch):
+    answers = [[], None, [{"title": "t"}]]
+
+    async def fake(chat_id, i, chunk, label):
+        return answers[i]
+    monkeypatch.setattr(bot, "_review_chunk_topics", fake)
+    monkeypatch.setattr(bot, "split_review_sessions", lambda entries: [["a"], ["b"], ["c"]])
+    assert asyncio.run(bot.review_day_topics(1, [])) == ([{"title": "t"}], 3, 1)
+
+
+def test_quiet_day_without_topics_still_gets_review(monkeypatch):
+    monkeypatch.setattr(bot, "REVIEW_SINGLE_MAX_CHARS", 0)
+    calls = _patch_aux(monkeypatch, lambda kw: '{"topics": []}')
+    branch, content = asyncio.run(bot.prepare_review_input(-1, _log(10)))
+    assert branch == "B" and calls and "x" * 50 in content
+    calls.clear()   # честно пустая ночная выжимка — второго прохода Haiku нет
+    assert asyncio.run(bot.prepare_review_input(-1, _log(10), []))[0] == "B" and not calls
