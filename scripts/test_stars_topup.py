@@ -54,7 +54,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(bot, "is_admin", lambda uid: uid == ADMIN)
     notices = []
 
-    async def fake_notice(chat_id, text):
+    async def fake_notice(chat_id, text, reply_markup=None):
         notices.append((chat_id, text))
     monkeypatch.setattr(bot, "_send_chat_notice", fake_notice)
     admin_msgs = []
@@ -232,7 +232,8 @@ def test_check_star_payment_rules(env):
     assert chk(f"topup:{G1}:200", USER, "XTR", 200)[0] is None                    # любой участник платит группе
     assert chk(f"topup:{G1}:100", USER, "XTR", 200)[0]                            # сумма ≠ payload
     assert chk(f"topup:{G1}:100", USER, "USD", 100)[0]                            # не XTR
-    assert chk(f"topup:{G1}:77", USER, "XTR", 77)[0]                              # нет такого пакета
+    assert chk(f"topup:{G1}:77", USER, "XTR", 77)[0] is None                      # своё количество, не из пакетов
+    assert chk(f"topup:{G1}:0", USER, "XTR", 0)[0] and chk(f"topup:{G1}:10001", USER, "XTR", 10001)[0]
     assert chk("topup:abc", USER, "XTR", 100)[0] and chk("", USER, "XTR", 100)[0]  # подделанный payload
     assert chk(f"topup:{G_BANNED}:100", USER, "XTR", 100)[0]                      # забаненный чат
     assert chk("topup:-1009999:100", USER, "XTR", 100)[0]                         # неизвестный чат

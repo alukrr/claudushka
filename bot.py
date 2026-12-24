@@ -23,7 +23,7 @@ from types import SimpleNamespace
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, LabeledPrice, LinkPreviewOptions, MenuButtonWebApp, ReactionTypeEmoji, Update, WebAppInfo
+from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, LabeledPrice, LinkPreviewOptions, MenuButtonWebApp, ReactionTypeEmoji, Update, WebAppInfo
 from telegram.constants import ReactionEmoji
 from telegram.error import BadRequest, ChatMigrated, Forbidden, NetworkError, RetryAfter, TelegramError, TimedOut
 from telegram.request import BaseRequest, HTTPXRequest
@@ -273,6 +273,11 @@ def _parse_stars_packs(raw: str) -> tuple[int, ...]:
 STARS_USD_RATE = _parse_stars_rate(os.environ.get("STARS_USD_RATE", ""))
 STARS_PACKS = _parse_stars_packs(os.environ.get("STARS_PACKS", ""))
 STARS_PAYLOAD_RE = re.compile(r"^topup:(-?\d+):(\d+)$")
+# Своё количество звёзд (`/pay 300`, кнопка «Своё количество», поле в мини-приложении). Потолок — тот же, что у пакетов из .env.
+STARS_CUSTOM_MIN = 1
+STARS_CUSTOM_MAX = 10000
+PAY_ASK_PREFIX = "⭐ Своё количество звёзд"     # начало сообщения-вопроса: по нему узнаётся ответ реплаем (без состояния, переживает рестарт)
+PAY_AMOUNT_RE = re.compile(r"^\s*(\d{1,9})\s*(?:⭐\ufe0f?|зв[её]зд[а-яё]*|stars?)?\s*[.!]?\s*$", re.IGNORECASE)
 STARS_HELP_PATH = Path(__file__).resolve().parent / "miniapp" / "stars_help_ru.md"
 
 # Уже уведомлённые админы о новом «уличном» пользователе (в памяти, сбрасывается рестартом)
@@ -610,7 +615,7 @@ def _record_usage(kind: str, model: str | None, label: str, base_cost: float,
             inp, out, cache_write, cache_read, thinking=thinking, settle=not is_admin(chat_id or 0),
         )
         if went_free:
-            _fire(_send_chat_notice(chat_id, TIER_FREE_MSG))
+            _fire(_send_chat_notice(chat_id, TIER_FREE_MSG, _pay_button_markup()))
     except Exception:
         logger.exception(f"usage_log: не удалось записать {kind}/{label}")
 
@@ -1725,7 +1730,7 @@ def persona_review_style(chat_id: int) -> str:
 
 TIER_FREE_MSG = (
     "Баланс закончился, я перешла в бесплатный режим: Claude Haiku, без картинок "
-    "(рисую только в платном режиме). Баланс — /cost"
+    "(рисую только в платном режиме). Пополнить — /pay (звёздами Telegram), баланс — /cost"
 )
 
 
@@ -1735,11 +1740,16 @@ def _tier_paid_msg(chat_id: int) -> str:
     return f"Платный режим включён: {model}, картинки — {provider}. Выбор модели — /models"
 
 
-async def _send_chat_notice(chat_id: int, text: str) -> None:
+def _pay_button_markup() -> InlineKeyboardMarkup:
+    """Кнопка «⭐ Пополнить» под отказами и уведомлениями о бесплатном режиме: тот же callback, что у кнопки в /settings (открывает меню /pay)."""
+    return InlineKeyboardMarkup([[InlineKeyboardButton("⭐ Пополнить", callback_data="st:pay")]])
+
+
+async def _send_chat_notice(chat_id: int, text: str, reply_markup=None) -> None:
     if _admin_bot is None:
         return
     try:
-        await _admin_bot.send_message(chat_id=chat_id, text=text)
+        await _admin_bot.send_message(chat_id=chat_id, text=text, **({"reply_markup": reply_markup} if reply_markup else {}))
     except Exception as e:
         logger.warning(f"не смогла отправить уведомление в {chat_id}: {e}")
 
@@ -1750,7 +1760,7 @@ async def _notice_tier_change(chat_id: int, before: str) -> None:
     if before == "free" and after == "paid":
         await _send_chat_notice(chat_id, _tier_paid_msg(chat_id))
     elif before == "paid" and after == "free":
-        await _send_chat_notice(chat_id, TIER_FREE_MSG)
+        await _send_chat_notice(chat_id, TIER_FREE_MSG, _pay_button_markup())
 
 
 # Чаты, у которых стартовый бонус уже проверен в этом процессе — чтобы не ходить в БД на
@@ -1831,7 +1841,8 @@ async def _check_message_limit(update: Update, user_id: int, chat_id: int, is_gr
     if db.daily_limit_notice_claim(day, chat_id, user_id):
         await update.effective_message.reply_text(
             "Дневной лимит для непроверенных исчерпан, сброс в 00:00. "
-            f"Снять лимиты навсегда: пополнить баланс от ${_verify_min_topup(chat_id):g} или написать {ADMIN_CONTACT}."
+            f"Снять лимиты навсегда: пополнить баланс от ${_verify_min_topup(chat_id):g} — /pay — или написать {ADMIN_CONTACT}.",
+            reply_markup=_pay_button_markup(),
         )
     return False
 
@@ -3180,7 +3191,7 @@ async def _image_limit_blocked(update, chat_id: int, is_group: bool, user_id: in
     if chat_tier(chat_id) != "free":
         return False
     if not silent:
-        await update.effective_message.reply_text(FREE_NO_IMAGES_MSG)
+        await update.effective_message.reply_text(FREE_NO_IMAGES_MSG, reply_markup=_pay_button_markup())
     return True
 
 
@@ -3557,6 +3568,8 @@ def _core_rules() -> str:
         f"В истории ты можешь увидеть пометку «({FILE_SENT_LABEL} …)» — это служебная запись о том, что файл УЖЕ отправлен, а не образец; чтобы прислать файл СЕЙЧАС, нужен именно маркер [[FILE: ...]]. "
         f"Движок рисования у тебя переключаемый: {', '.join(m['label'] + ' (/' + m['cmds'][0] + ')' for m in IMAGE_PROVIDERS.values())} — "
         "Алексей или админ чата выбирает соответствующей командой. "
+        "Баланс чата люди пополняют сами звёздами Telegram — командой /pay (своё количество — /pay 300). Спрашивают, как пополнить "
+        "или вернуть платный режим, — назови эту команду, а не отправляй к Алексею. "
         "Ты НЕ обязана знать, какой из них активен именно сейчас в этом чате — тебе не нужно это уточнять и не нужно писать это в ответе. "
         "Но никогда не утверждай, что доступен только один из них, что какой-то из движков не существует или не подключён, или что для него нужен отдельный ключ/доступ — все они уже подключены и работают, ты просто не видишь, какой выбран. "
         "Если рисуешь шахматную доску, шашки, крестики-нолики или любую ASCII-графику — оборачивай в моноширный блок (``` в Telegram). "
@@ -3765,7 +3778,8 @@ FREE_SEARCH_HINT_EVERY = 5
 _free_msg_counter: dict[int, int] = {}
 FREE_SEARCH_HINT = (
     "В конце ответа одной короткой фразой, в своём стиле, скажи: в бесплатном режиме поиск в интернете "
-    "работает не очень хорошо (урезанный), а чтобы искал лучше — пусть обратятся к Алексею пополнить счёт."
+    "работает не очень хорошо (урезанный), а чтобы искал лучше — можно самому пополнить баланс командой /pay "
+    "(в группе — любой участник). Команду /pay напиши именно так; к Алексею за пополнением не отправляй."
 )
 
 
@@ -3854,13 +3868,13 @@ def service_block(*, reply_context: str = "", search_query: str = "", search_res
         # Free (v3.12.0): голоса нет, а человек просит. Пометка — ТОЛЬКО здесь, в хвосте (не в system: инвариант кэша префикса).
         lines.append(
             "В этом чате бесплатный режим: голосом ты не отвечаешь. Не используй маркер [[VOICE]]; ответь текстом и коротко скажи, "
-            "что голосовые ответы — в платном режиме."
+            "что голосовые ответы — в платном режиме (пополнить баланс может любой сам: /pay)."
         )
     if no_draw:
         # Free (с 2026-12-11): рисования нет. Пометка — ТОЛЬКО здесь, в хвосте (не в system: инвариант кэша префикса).
         lines.append(
             "В этом чате бесплатный режим: рисовать картинки ты не можешь. Не обещай рисунок и не используй маркер [[DRAW]]; "
-            "если просят нарисовать — коротко скажи, что рисуешь только в платном режиме."
+            "если просят нарисовать — коротко скажи, что рисуешь только в платном режиме (пополнить баланс может любой сам: /pay)."
         )
     elif draw_intent:
         marker = "[[DRAW 2K: …]]" if draw_size == "2K" else "[[DRAW: …]]"
@@ -6787,7 +6801,7 @@ def webimg_candidates_line(cands: list[WebImg], query: str) -> str:
 
 WEBIMG_NONE_LINE = ("Ты поискала картинки по этой просьбе, но ни одна не открылась или не подошла. Скажи об этом честно и не обещай "
                     "прислать; маркер [[IMG]] не ставь.")
-WEBIMG_FREE_LINE = "В бесплатном режиме картинки из интернета ты не присылаешь — скажи коротко, если просят."
+WEBIMG_FREE_LINE = "В бесплатном режиме картинки из интернета ты не присылаешь — скажи коротко, если просят (пополнить баланс: /pay)."
 
 
 def extract_webimg_marker(text: str, n_cands: int) -> tuple[str, list[int]]:
@@ -7857,6 +7871,19 @@ def _stars_usd(stars: int) -> float:
     return round(stars * STARS_USD_RATE, 6)
 
 
+def _stars_amount_ok(stars: int) -> bool:
+    return STARS_CUSTOM_MIN <= stars <= STARS_CUSTOM_MAX
+
+
+def _parse_stars_amount(text: str) -> int | None:
+    """«300», «300 ⭐», «300 звёзд» → 300 (диапазон здесь не проверяется); прочий текст → None."""
+    m = PAY_AMOUNT_RE.match(text or "")
+    return int(m.group(1)) if m else None
+
+
+PAY_RANGE_MSG = f"Можно от {STARS_CUSTOM_MIN} до {STARS_CUSTOM_MAX} звёзд за один платёж. Например: /pay 300"
+
+
 def stars_help_md() -> str:
     """Справка «Как купить звёзды из России» — из `miniapp/stars_help_ru.md` (правится без кода); нет файла → короткий запасной текст."""
     try:
@@ -7884,13 +7911,13 @@ def _stars_invoice_kwargs(chat_id: int, stars: int) -> dict:
 
 def check_star_payment(payload: str, payer_id: int, currency: str, total: int) -> tuple[str | None, int, int]:
     """Проверка счёта в `pre_checkout_query` (чистая, без сети; ответ нужен за 10 с): (ошибка для плательщика | None, chat_id, stars).
-    Проверяет формат payload, XTR и совпадение суммы с payload, пакет из STARS_PACKS, бан плательщика, чат: группа — известна и не
+    Проверяет формат payload, XTR и совпадение суммы с payload, диапазон STARS_CUSTOM_MIN…MAX, бан плательщика, чат: группа — известна и не
     забанена; личка — только своя."""
     m = STARS_PAYLOAD_RE.match(payload or "")
     if not m:
         return "Счёт не распознан. Запросите новый: /pay.", 0, 0
     chat_id, stars = int(m.group(1)), int(m.group(2))
-    if currency != "XTR" or total != stars or stars not in STARS_PACKS:
+    if currency != "XTR" or total != stars or not _stars_amount_ok(stars):
         return "Сумма счёта не подходит. Запросите новый: /pay.", chat_id, stars
     if not is_admin(payer_id) and db.is_user_banned(payer_id):
         return "Оплата недоступна.", chat_id, stars
@@ -7940,21 +7967,25 @@ def _pay_app_button(chat, label: str = "Открыть в приложении")
     return None
 
 
-async def _send_pay_menu(context, chat, reply) -> None:
+async def _send_pay_menu(context, chat, reply, stars: int | None = None) -> None:
     """Меню пакетов Stars для чата `chat`; `reply(text, reply_markup=…)` — как отправить (ответ на команду или send_message из кнопки).
-    Одно меню на чат: новое удаляет прежнее сообщение-меню бота. Общий код `/pay` и кнопки «⭐ Пополнить» в /settings."""
+    `stars` задан — вместо пакетов одна кнопка на это количество. Одно меню на чат: новое удаляет прежнее сообщение-меню бота.
+    Общий код `/pay`, ответа «своё количество» и кнопок «⭐ Пополнить»."""
     chat_id = chat.id
-    links = await asyncio.gather(*[_pay_invoice_link(context.bot, chat_id, n) for n in STARS_PACKS])
-    rows = [[InlineKeyboardButton(f"{n} ⭐ — ≈ ${_stars_usd(n):.2f} на баланс", url=link)] for n, link in zip(STARS_PACKS, links) if link]
+    packs = (stars,) if stars else STARS_PACKS
+    links = await asyncio.gather(*[_pay_invoice_link(context.bot, chat_id, n) for n in packs])
+    rows = [[InlineKeyboardButton(f"{n} ⭐ — ≈ ${_stars_usd(n):.2f} на баланс", url=link)] for n, link in zip(packs, links) if link]
     if not rows:
         await reply("Не удалось подготовить счета. Попробуйте позже или напишите в /paysupport.")
         return
+    rows.append([InlineKeyboardButton("✏️ Своё количество", callback_data="pay:custom")])
     app_btn = _pay_app_button(chat)
     if app_btn:
         rows.append([app_btn])
+    how = "Нажмите кнопку" if stars else "Выберите пакет или своё количество (можно сразу: /pay 300)"
     sent = await reply(
         f"Пополнение баланса «{_chat_title(chat_id)}» звёздами Telegram (1 ⭐ = ${STARS_USD_RATE:.3f}). "
-        f"Выберите пакет — откроется окно оплаты, зачисление сразу после оплаты.\n"
+        f"{how} — откроется окно оплаты, зачисление сразу после оплаты.\n"
         "Как купить звёзды — /pay help · условия — /terms · проблемы — /paysupport",
         reply_markup=InlineKeyboardMarkup(rows),
     )
@@ -7970,14 +8001,65 @@ async def _send_pay_menu(context, chat, reply) -> None:
 
 
 async def cmd_pay(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """`/pay` (и `/topup` не-админа): пакеты Stars для ЭТОГО чата; в группе платит любой участник. `/pay help` — как купить звёзды.
-    Кнопки пакетов — URL-кнопки со ссылкой на счёт (createInvoiceLink): нажатие открывает оплату у нажавшего, в чат ничего не уходит.
-    Одно меню на чат: новый /pay удаляет прежнее сообщение-меню бота (`_send_pay_menu`)."""
+    """`/pay` (и `/topup` не-админа): пакеты Stars для ЭТОГО чата; в группе платит любой участник. `/pay 300` — своё количество,
+    `/pay help` — как купить звёзды. Кнопки пакетов — URL-кнопки со ссылкой на счёт (createInvoiceLink): нажатие открывает оплату
+    у нажавшего, в чат ничего не уходит. Одно меню на чат (`_send_pay_menu`)."""
     msg = update.effective_message
-    if context.args and context.args[0].lower() == "help":
+    args = context.args or []
+    if args and args[0].lower() == "help":
         await msg.reply_text(_stars_help_plain())
         return
-    await _send_pay_menu(context, update.effective_chat, msg.reply_text)
+    stars = _parse_stars_amount(" ".join(args))   # не число (в т.ч. аргументы /topup не-админа) — обычное меню
+    if stars is not None and not _stars_amount_ok(stars):
+        await msg.reply_text(PAY_RANGE_MSG)
+        return
+    await _send_pay_menu(context, update.effective_chat, msg.reply_text, stars)
+
+
+_pay_ask: dict[tuple[int, int], int] = {}   # (chat_id, user_id) -> message_id вопроса «сколько звёзд»; только в памяти
+
+
+async def on_pay_custom_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Кнопка «Своё количество»: спросить число ответом на сообщение (ForceReply). Реплай на сообщение бота доходит и при privacy mode."""
+    q = update.callback_query
+    await q.answer()
+    chat_id, user = q.message.chat.id, q.from_user
+    who = f'<a href="tg://user?id={user.id}">{html.escape(user.first_name or "вы")}</a>, ' if chat_id < 0 else ""
+    sent = await context.bot.send_message(
+        chat_id=chat_id,
+        text=f"{PAY_ASK_PREFIX}: {who}ответьте на это сообщение числом от {STARS_CUSTOM_MIN} до {STARS_CUSTOM_MAX}. Например, 300.",
+        parse_mode="HTML",
+        reply_markup=ForceReply(selective=True, input_field_placeholder="Сколько ⭐"),
+    )
+    prev = _pay_ask.pop((chat_id, user.id), None)
+    _pay_ask[(chat_id, user.id)] = sent.message_id
+    if prev:
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=prev)
+        except Exception:
+            pass
+
+
+class _PayAmountReply(filters.MessageFilter):
+    """Число реплаем на вопрос «своё количество» — не реплика для модели. Нечисловой ответ идёт обычным путём."""
+    def filter(self, message) -> bool:
+        asked = message.reply_to_message
+        if not asked or not (getattr(asked, "text", None) or "").startswith(PAY_ASK_PREFIX):
+            return False
+        sender = getattr(asked, "from_user", None)
+        return bool(sender) and sender.id == message.get_bot().id and _parse_stars_amount(message.text or "") is not None
+
+
+PAY_AMOUNT_REPLY = _PayAmountReply()
+
+
+async def on_pay_amount_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    stars = _parse_stars_amount(msg.text)
+    if not _stars_amount_ok(stars):
+        await msg.reply_text(PAY_RANGE_MSG)
+        return
+    await _send_pay_menu(context, update.effective_chat, msg.reply_text, stars)
 
 
 async def on_pay_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -8818,6 +8900,8 @@ def _cost_report(scope: int | None, viewer_id: int) -> str:
     if scope is not None:
         is_group = scope < 0
         lines.append(f"Режим: {_tier_label(scope)} · {'проверен' if is_chat_verified(scope) else 'не проверен'}")
+        if chat_tier(scope) == "free":
+            lines.append("Пополнить — /pay")
         if _limits_apply(viewer_id, scope, is_group):
             msgs = db.daily_msgs_get(_berlin_day(), scope, viewer_id)
             searches = db.usage_count("search", _day_start_ts(), scope)
@@ -9478,11 +9562,11 @@ async def _apply_autoignore(chat_id, value, *, context=None, probe_chat_id=None)
 def _t_model_free(value, chat_id):
     meta = MODELS[value]
     if value in FREE_MODEL_KEYS:
-        return f"В бесплатном режиме я и так на {meta['label']} — другой модели тут нет. Баланс — /cost."
+        return f"В бесплатном режиме я и так на {meta['label']} — другой модели тут нет. Баланс — /cost, пополнить — /pay."
     p_in, p_out = display_price(meta)
     return (f"{meta['label']} — доступно в платном режиме "
             f"(${p_in:g}/${p_out:g} за миллион токенов). "
-            f"Баланс — /cost, пополнить — {ADMIN_CONTACT}.")
+            f"Баланс — /cost, пополнить — /pay.")
 
 
 def _t_model_restricted(value, chat_id):
@@ -9494,7 +9578,7 @@ def _t_model_restricted(value, chat_id):
 
 def _t_image_free(value, chat_id):
     meta = IMAGE_PROVIDERS[value]
-    return f"{meta['label']} — рисую только в платном режиме, в бесплатном картинок нет. Баланс — /cost, пополнить — {ADMIN_CONTACT}."
+    return f"{meta['label']} — рисую только в платном режиме, в бесплатном картинок нет. Баланс — /cost, пополнить — /pay."
 
 
 def _t_image_restricted(value, chat_id):
@@ -9508,12 +9592,12 @@ def _t_image_restricted(value, chat_id):
 def _t_persona_free(value, chat_id):
     return ("В бесплатном режиме характер меняется сам каждый день, "
             f"сегодня — {PERSONAS[get_chat_persona(chat_id)]['label']}. "
-            "Выбирать — в платном режиме, баланс — /cost")
+            "Выбирать — в платном режиме: пополнить — /pay, баланс — /cost")
 
 
 def _t_search_free(value, chat_id):
     return (f"В бесплатном режиме поиск — {SEARCH_PROVIDER_LABELS[SEARCH_PROVIDER_FREE]}, выбрать нельзя. "
-            f"Баланс — /cost, пополнить — {ADMIN_CONTACT}.")
+            f"Баланс — /cost, пополнить — /pay.")
 
 
 def _valid_activity(value) -> str | None:
@@ -9583,7 +9667,7 @@ SETTINGS: dict[str, ChatSetting] = {
         choices=lambda chat_id=0: [("off", "Как у чата")] + [(k, m["label"]) for k, m in PERSONAS.items()],
         validate=lambda v: None if v == "off" or v in PERSONAS else REVIEW_PERSONA_USAGE,
         texts={"foreign": _s(_FOREIGN_SHORT), "group_only": _s("Обзор бывает только в групповых чатах."),
-               "free": _s("Обзор — платная функция, баланс — /cost"),
+               "free": _s("Обзор — платная функция: пополнить — /pay, баланс — /cost"),
                "chat_admin": _s(f"Менять характер обзора могут {_ADMINS_ONLY}.")},
         help="Тон ежедневного обзора чата — отдельно от характера самого чата.",
         cmd="/review_persona <режим> (off — как у чата)", menu_name="характер", mark=_mark_review_persona),
@@ -9743,7 +9827,7 @@ async def _set_chat_model(update: Update, context: ContextTypes.DEFAULT_TYPE, ke
     warn = "" if known or not context.args else \
         "\n⚠️ Такого чата нет среди разрешённых — записала, но проверь ID."
     if tier == "free":  # сюда попадает только админ
-        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения."
+        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения (/pay)."
     ok, why = await apply_setting("model", chat_id, key, context=context, probe_chat_id=update.effective_chat.id)
     if not ok:
         await update.effective_message.reply_text(why)
@@ -9838,7 +9922,7 @@ def _search_status_line(chat_id: int) -> str:
     """Строка /models и /searchmode: режим поиска чата и провайдер, который реально сработает."""
     actual = SEARCH_PROVIDER_LABELS[search_provider_for(chat_id, get_chat_model(chat_id))]
     if chat_tier(chat_id) == "free":
-        return f"Поиск: {actual} (бесплатный режим, выбор — после пополнения). /searchmode"
+        return f"Поиск: {actual} (бесплатный режим, выбор — после пополнения, /pay). /searchmode"
     mode = db.get_chat_search_mode_db(chat_id)
     return f"Поиск: {mode} (сейчас: {actual}). /searchmode auto|haiku|tavily"
 
@@ -9855,7 +9939,7 @@ async def cmd_searchmode(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/searchmode [auto|haiku|tavily] [chat_id] — режим поиска чата (chat_search_mode). Без аргумента —
     текущий режим и варианты. Кто переключает — can_change("search_mode"): любой в личке и в группе; чужой чат
     (chat_id) — только админ бота. В free ручного выбора нет — действует
-    SEARCH_PROVIDER_FREE (Tavily); админ может записать выбор, он включится после пополнения."""
+    SEARCH_PROVIDER_FREE (Tavily); админ может записать выбор, он включится после пополнения (/pay)."""
     admin = is_admin(update.effective_user.id)
     chat_id = update.effective_chat.id
     in_target = True
@@ -9878,13 +9962,13 @@ async def cmd_searchmode(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await apply_setting("search_mode", chat_id, mode)
     warn = "" if known or len(context.args) < 2 else "\n⚠️ Такого чата нет среди разрешённых — записала, но проверь ID."
     if tier == "free":
-        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения."
+        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения (/pay)."
     await update.effective_message.reply_text(f"{label}: поиск — {mode}.\n{_search_status_line(chat_id)}{warn}")
 
 
 def _voice_status_line(chat_id: int) -> str:
     mode = db.get_chat_voice_mode(chat_id)
-    tail = " (бесплатный режим: голоса нет, выбор включится после пополнения)" if chat_tier(chat_id) == "free" else ""
+    tail = " (бесплатный режим: голоса нет, выбор включится после пополнения, /pay)" if chat_tier(chat_id) == "free" else ""
     return f"Голос: {mode} — {VOICE_MODE_LABELS[mode]}{tail}"
 
 
@@ -9927,7 +10011,7 @@ async def cmd_say(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text(VOICE_SAY_USAGE)
         return
     if chat_tier(chat_id) != "paid":
-        await message.reply_text(VOICE_FREE_MSG)
+        await message.reply_text(VOICE_FREE_MSG, reply_markup=_pay_button_markup())
         return
     if db.get_chat_voice_mode(chat_id) == "off":
         await message.reply_text(VOICE_OFF_MSG)
@@ -10007,7 +10091,7 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines.append("2K — по запросу («нарисуй 2к …», /imagine 2k …), приходит документом. Подробнее — /imagemodels.")
     lines.append("(админы) — в группе переключают только админы чата и бота.")
     if tier == "free":
-        lines.append("В бесплатном режиме работает только Claude Haiku 5.5, картинок нет; остальное — после пополнения баланса (/cost).")
+        lines.append("В бесплатном режиме работает только Claude Haiku 5.5, картинок нет; остальное — после пополнения баланса (/pay), баланс — /cost.")
         saved = db.get_chat_model_db(chat_id)
         if saved and saved != DEFAULT_MODEL_ID:
             lines.append(f"Прошлый выбор ({model_meta(saved)['label']}) вернётся в платном режиме.")
@@ -10041,7 +10125,7 @@ async def _set_image_provider(update: Update, context: ContextTypes.DEFAULT_TYPE
     warn = "" if known or not context.args else \
         "\n⚠️ Такого чата нет среди разрешённых — записала, но проверь ID."
     if tier == "free":  # только админ
-        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения (в бесплатном картинок нет)."
+        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения (/pay; в бесплатном картинок нет)."
 
     await apply_setting("image_provider", chat_id, key)
     await update.effective_message.reply_text(f"{label}: рисуем через {meta['label']}.{warn}")
@@ -10074,7 +10158,7 @@ async def _set_persona(update: Update, context: ContextTypes.DEFAULT_TYPE, key: 
     warn = "" if known or not context.args else \
         "\n⚠️ Такого чата нет среди разрешённых — записала, но проверь ID."
     if tier == "free":  # только админ
-        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения."
+        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения (/pay)."
 
     await apply_setting("persona", chat_id, key)
     await update.effective_message.reply_text(f"{label}: характер — {meta['label']}.{warn}")
@@ -10132,7 +10216,7 @@ async def cmd_review_persona(update: Update, context: ContextTypes.DEFAULT_TYPE)
     known, label = _chat_display(update, chat_id)
     warn = "" if known or len(context.args) < 2 else "\n⚠️ Такого чата нет среди разрешённых — записала, но проверь ID."
     if tier == "free":  # только админ бота
-        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения."
+        warn += "\nℹ️ Чат в бесплатном режиме: выбор сохранён, включится после пополнения (/pay)."
     await apply_setting("review_persona", chat_id, arg)
     if arg == "off":
         await update.effective_message.reply_text(f"{label}: обзор снова в характере чата.{warn}")
@@ -10176,7 +10260,7 @@ async def cmd_personas(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines.append("")
     if tier == "free":
         lines.append("В бесплатном режиме характер каждый день случайный (смена в полночь по Берлину). "
-                     "Выбирать — в платном, баланс — /cost.")
+                     "Выбирать — в платном: пополнить — /pay, баланс — /cost.")
     else:
         lines.append("В группе менять могут админы чата и админы бота.")
     if admin:
@@ -10211,7 +10295,7 @@ async def cmd_imagemodels(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines.append(f"{mark} {cmd}{aliases} {meta['label']} — ~{image_price_text(key)} за картинку{tail}")
     lines.append("")
     if tier == "free":
-        lines.append("В бесплатном режиме картинок нет — рисую только в платном (баланс — /cost).")
+        lines.append("В бесплатном режиме картинок нет — рисую только в платном (пополнить — /pay, баланс — /cost).")
     else:
         lines.append("Платный режим: стоимость картинки списывается с баланса (/cost).")
     if admin:
@@ -10249,7 +10333,7 @@ USER_HELP = """\
   /version       — версия бота
   /cost          — баланс, режим, расход и оценка цены подписки (в группе — для админов группы)
   /stats [30]    — в группах: кто сколько писал за 7 (или 30) дней — сообщения, слова, медиа; админам группы — ещё траты бота на людей, в личку
-  /pay           — пополнить баланс звёздами Telegram (⭐), в группе может любой участник; /pay help — как купить звёзды
+  /pay           — пополнить баланс звёздами Telegram (⭐), в группе может любой участник; /pay 300 — своё количество; /pay help — как купить звёзды
   /terms         — условия пополнения; /paysupport — поддержка по оплатам
   /search <q>    — веб-поиск
   /imagine <q>   — генерация изображения (/imagine 2k <q> — в 2K, документом)
@@ -10350,7 +10434,7 @@ ADMIN_HELP = """\
   /personas [chat_id]      — список режимов, ▸ = текущий (в бесплатном режиме — случайный на день)
   /classic /business /toxic /flirt /granny [chat_id] — переключить режим
   /review_persona [ключ|off] [chat_id] — характер ОБЗОРА отдельно от чата (без аргументов — текущий; off — как у чата)
-  В бесплатном режиме характер меняется сам раз в сутки (без flirt); выбор админа сохраняется и включится после пополнения.
+  В бесплатном режиме характер меняется сам раз в сутки (без flirt); выбор админа сохраняется и включится после пополнения (/pay).
 
 Профили (только в личке; бот предлагает изменения, раз в неделю — вс 19:00 Berlin — шлёт .md):
   /profile_ok <N> [id …]   — подтвердить ВСЕ ещё не решённые предложения дайджеста N (с id — только эти строки)
@@ -13816,7 +13900,8 @@ async def _ma_topup_info(user_id: int, chat_id: int) -> dict:
     await _ma_topup_access(user_id, chat_id)
     row = db.get_chat_row(chat_id) if chat_id < 0 else None
     return {"title": _ma_title(chat_id, row), "balance": db.get_balance(chat_id), "rate": STARS_USD_RATE,
-            "packs": [{"stars": n, "usd": _stars_usd(n)} for n in STARS_PACKS], "help": stars_help_md()}
+            "packs": [{"stars": n, "usd": _stars_usd(n)} for n in STARS_PACKS], "help": stars_help_md(),
+            "custom": {"min": STARS_CUSTOM_MIN, "max": STARS_CUSTOM_MAX}}
 
 
 async def _ma_topup_link(user_id: int, chat_id: int, stars: int) -> dict:
@@ -13956,7 +14041,7 @@ async def _ma_set_setting(user_id: int, chat_id: int, key: str, value) -> dict:
     logger.info(f"miniapp set chat={chat_id} key={key} value={value!r} by uid={user_id}")
     msg = "Сохранено."
     if fl["tier"] == "free" and s.free_policy == "admin_saves":
-        msg += " Чат в бесплатном режиме: выбор сохранён, включится после пополнения."
+        msg += " Чат в бесплатном режиме: выбор сохранён, включится после пополнения (/pay)."
     return {"ok": True, "message": msg, "setting": _ma_setting(key, user_id, chat_id, fl)}
 
 
@@ -14588,6 +14673,9 @@ def main():
     app.add_handler(CallbackQueryHandler(on_forget_button, pattern=r"^fg:"))
     app.add_handler(CallbackQueryHandler(on_dedup_auto_button, pattern=r"^da:(go|no)$"))
     app.add_handler(CallbackQueryHandler(on_pay_button, pattern=r"^pay:\d+$"))
+    app.add_handler(CallbackQueryHandler(on_pay_custom_button, pattern=r"^pay:custom$"))
+    # Раньше общих обработчиков текста: ответ числом на вопрос «своё количество» не уходит модели.
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND & PAY_AMOUNT_REPLY, on_pay_amount_reply))
     app.add_handler(CallbackQueryHandler(on_settings_button, pattern=r"^st:"))
     app.add_handler(PreCheckoutQueryHandler(on_pre_checkout))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, on_successful_payment))
