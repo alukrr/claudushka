@@ -281,7 +281,7 @@ def test_build_day_digest_labels_and_cap(tmpdb, monkeypatch):
     _seed_day(since)
     d = asyncio.run(bot.build_day_digest(CHAT, since, until, "backfill"))
     assert [c["label"] for c in calls] == ["weekly_backfill"]
-    assert all(calls[0].get(k) == v for k, v in bot.aux_params().items())
+    assert all(calls[0].get(k) == v for k, v in bot.aux_json_params(bot.REVIEW_TOPICS_SCHEMA).items())
     assert calls[0]["model"] == bot.DEFAULT_MODEL_ID
     row = db.get_review_digests(CHAT, "2026-12-15", "2026-12-15")[0]
     assert row["source"] == "backfill" and row["topics"]

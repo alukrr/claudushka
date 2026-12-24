@@ -121,3 +121,32 @@ def test_call_claude_normal_answer_single_call(net):
     calls, answers, _ = net
     answers += [gresp("Привет", finish="STOP", thoughts=300, cand=20)]
     assert bot.response_text(_call()) == "Привет" and len(calls) == 1
+
+
+# --- sync_create: ночные обзоры идут этим путём (v3.14.1) -------------------------------------------------------
+
+def _sync():
+    return bot.sync_create(label="daily_review", model=ARGON, max_hops=1,
+                           max_tokens=bot.out_tokens(ARGON, bot.DAILY_REVIEW_OUT_TOKENS),
+                           messages=[{"role": "user", "content": "лог"}])
+
+
+def test_sync_create_retries_once_with_low(net):
+    calls, answers, tracked = net
+    answers += [gresp(), gresp("Обзор дня", finish="STOP", thoughts=0, cand=50)]
+    assert bot.response_text(_sync()) == "Обзор дня"
+    assert len(calls) == 2
+    assert calls[1]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert tracked == [(ARGON, "daily_review"), (ARGON, "daily_review")]
+
+
+def test_sync_create_keeps_first_text_if_retry_is_empty(net):
+    calls, answers, _ = net
+    answers += [gresp("Половина обзора", thoughts=7794, cand=302), gresp()]
+    assert bot.response_text(_sync()) == "Половина обзора" and len(calls) == 2
+
+
+def test_sync_create_normal_answer_single_call(net):
+    calls, answers, _ = net
+    answers += [gresp("Обзор", finish="STOP", thoughts=300, cand=20)]
+    assert bot.response_text(_sync()) == "Обзор" and len(calls) == 1
