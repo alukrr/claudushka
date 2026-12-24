@@ -358,3 +358,15 @@ def test_should_search_asks_for_json_schema(monkeypatch):
     assert seen["thinking"] == {"type": "disabled"}
     google = bot.kwargs_for_model(seen, bot.MODELS["lite"]["id"])   # звено фолбэка: схемы нет, держимся на промпте
     assert "output_config" not in google and "JSON" in google["system"]
+
+
+@pytest.mark.parametrize("raw, expected", [   # звено фолбэка без схемы
+    ("false", None), ("search: false", None), ('"false"', None), ("search=false, query ''", None),
+    ('Ответ: {"search": true, "query": "курс евро"}', "курс евро"),
+    ('Вот JSON:\n{"reason": "r", "search": true, "query": "курс евро"}', "курс евро"),
+    ('```JSON\n{"search": true, "query": "курс евро"}\n```', "курс евро"),
+    ('[{"search": true, "query": "a b"}]', "a b"),
+    ('{"search": true, "query": "сайт \\"Москвичи\\""}', 'сайт "Москвичи"'),
+])
+def test_json_decision_without_schema(raw, expected):
+    assert parse(raw) == expected

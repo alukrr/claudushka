@@ -150,3 +150,16 @@ def test_sync_create_normal_answer_single_call(net):
     calls, answers, _ = net
     answers += [gresp("Обзор", finish="STOP", thoughts=300, cand=20)]
     assert bot.response_text(_sync()) == "Обзор" and len(calls) == 1
+
+
+def test_sync_create_retry_error_returns_first_answer(net, monkeypatch):
+    calls, answers, _ = net
+    answers += [gresp("Половина обзора", thoughts=7794, cand=302)]
+    first = bot._sync_call
+
+    def fail_retry(kwargs, label, max_hops):
+        if kwargs.get("thinking_level"):
+            raise RuntimeError("api down")
+        return first(kwargs, label, max_hops)
+    monkeypatch.setattr(bot, "_sync_call", fail_retry)
+    assert bot.response_text(_sync()) == "Половина обзора" and len(calls) == 1

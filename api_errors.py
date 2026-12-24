@@ -497,6 +497,9 @@ def _sd_says_no(text: str, first: str) -> bool:
     return bool(low_no or tail_no or _SD_NO_TAIL_RE.search(text))
 
 
+_SD_BARE_FALSE_RE = re.compile(r"^[\s\"'`]*(?:search\s*[:=]\s*)?false\b", re.IGNORECASE)
+
+
 def _sd_from_json(text: str, label: str) -> str | None:
     """Решение «искать?» структурированным выводом: {"reason": …, "search": bool, "query": …} → запрос или None."""
     data = parse_json_lenient(text, "{", label=label)
@@ -505,7 +508,10 @@ def _sd_from_json(text: str, label: str) -> str | None:
         return None
     if str(data["search"]).lower() != "true":
         return None
-    query = " ".join(str(data.get("query") or "").split()).strip(_SD_QUOTES)
+    query = " ".join(str(data.get("query") or "").split())
+    for left, right in ('""', "''", "«»", "“”", "``"):   # только парные ВНЕШНИЕ кавычки: «сайт "Москвичи"» не резать
+        if len(query) > 1 and query[0] == left and query[-1] == right:
+            query = query[1:-1].strip()
     if not query or query.upper() == "NO":
         logger.warning(f"[{label}] поиск нужен, но запроса нет: {text[:100]!r}")
         return None
@@ -541,9 +547,12 @@ def parse_search_decision(raw: str, *, label: str = "should_search") -> str | No
        SEARCH_DECISION_MAX_LINE_CHARS, не похож на законченное предложение (длиннее SEARCH_DECISION_SENTENCE_MIN_WORDS
        слов и заканчивается на . ! ? …). Не прошло — невалидный ответ, поиска нет, warning с первыми 100 символами сырого ответа.
     """
-    body = raw.strip().removeprefix("```json").removeprefix("```").strip()
-    if body.startswith("{"):
-        return _sd_from_json(body, label)
+    body = raw.strip()
+    brace = body.find("{")
+    if brace >= 0 and (brace == 0 or body.startswith("```") or '"search"' in body):   # «Вот JSON: {…}», ```JSON …```
+        return _sd_from_json(body[brace:], label)
+    if _SD_BARE_FALSE_RE.match(body):   # звено без схемы ответило одним значением поля
+        return None
     text = raw.replace("**", "").replace("__", "")
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:

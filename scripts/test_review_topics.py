@@ -245,3 +245,12 @@ def test_day_topics_counts_only_failures(monkeypatch):
     monkeypatch.setattr(bot, "_review_chunk_topics", fake)
     monkeypatch.setattr(bot, "split_review_sessions", lambda entries: [["a"], ["b"], ["c"]])
     assert asyncio.run(bot.review_day_topics(1, [])) == ([{"title": "t"}], 3, 1)
+
+
+def test_quiet_day_without_topics_still_gets_review(monkeypatch):
+    monkeypatch.setattr(bot, "REVIEW_SINGLE_MAX_CHARS", 0)
+    calls = _patch_aux(monkeypatch, lambda kw: '{"topics": []}')
+    branch, content = asyncio.run(bot.prepare_review_input(-1, _log(10)))
+    assert branch == "B" and calls and "x" * 50 in content
+    calls.clear()   # честно пустая ночная выжимка — второго прохода Haiku нет
+    assert asyncio.run(bot.prepare_review_input(-1, _log(10), []))[0] == "B" and not calls

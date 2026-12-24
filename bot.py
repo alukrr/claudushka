@@ -2187,12 +2187,16 @@ def should_search(text: str, reply_context: str = "") -> str | None:
                 "Ответ — только JSON с полями: reason — почему, одна короткая фраза (до 15 слов); search — true, если поиск нужен; "
                 "query — поисковый запрос на английском или языке оригинала (2-5 слов, конкретный, с годом если уместно), "
                 "при search=false — пустая строка. "
-                "Примеры: <message>цена бензина в Германии</message> → search=true, query 'бензин цена Германия 2026'; "
-                "<message>Трамп развязал войну в персидском заливе</message> → true, 'Trump war Persian Gulf 2026'; "
-                "<message>как дела?</message> → false; <message>курс евро</message> → true, 'курс евро сегодня'; "
+                "Примеры: <message>цена бензина в Германии</message> → "
+                '{"reason": "вопрос о ценах", "search": true, "query": "бензин цена Германия 2026"}; '
                 "<message>а давай посчитаем, сколько Москва отдаёт в федеральный бюджет</message> → "
-                "true, 'Москва налоги федеральный бюджет 2026'; <message>Сталин хороший или плохой?</message> → false; "
-                "<message>суммаризируй до абзаца</message> → false."
+                '{"reason": "проверяемые цифры", "search": true, "query": "Москва налоги федеральный бюджет 2026"}; '
+                "<message>как дела?</message> → "
+                '{"reason": "болтовня", "search": false, "query": ""}; '
+                "<message>Сталин хороший или плохой?</message> → "
+                '{"reason": "оценка без фактов", "search": false, "query": ""}; '
+                "<message>суммаризируй до абзаца</message> → "
+                '{"reason": "пересказ написанного", "search": false, "query": ""}.'
             ),
             messages=[{"role": "user", "content": search_decision_input(text, reply_context)}],
         )
@@ -5563,7 +5567,7 @@ async def review_day_topics(chat_id: int, entries: list[dict], label: str = "dai
 
 
 async def prepare_review_input(chat_id: int, entries: list[dict], topics: list[dict] | None = None) -> tuple[str, str] | None:
-    """Лог → (ветка 'A'|'B', текст user-сообщения для итогового вызова). None — все выжимки упали.
+    """Лог → (ветка 'A'|'B', текст user-сообщения для итогового вызова). None — все выжимки упали (а не «тем нет»).
     Все вызовы Haiku идут в usage_ctx вызывающего (чат выставлен до вызова). `topics` — готовые темы дня (ночная выжимка
     недельного обзора): ветка B берёт их и Haiku заново НЕ зовёт; ветка A их не использует."""
     log_text = "\n".join(e["line"] for e in entries)
@@ -5572,13 +5576,13 @@ async def prepare_review_input(chat_id: int, entries: list[dict], topics: list[d
     note_line = note + "\n" if note else ""
     if REVIEW_SINGLE_MAX_CHARS and len(log_text) <= REVIEW_SINGLE_MAX_CHARS:
         return "A", (f"Вот сообщения за период (время по Берлину). Сначала про себя выдели темы дня, потом пиши обзор:\n{note_line}{log_text}")
-    if topics:
-        n_chunks, n_failed, src = 0, 0, "из ночной выжимки"
+    if topics is not None:
+        src = "из ночной выжимки"
     else:
         topics, n_chunks, n_failed = await review_day_topics(chat_id, entries)
         src = f"частей={n_chunks}, упало={n_failed}"
-        if not topics:
-            logger.warning(f"Дневной обзор: все {n_chunks} выжимок пусты/упали, chat={chat_id}")
+        if not topics and n_failed == n_chunks:   # тем нет без сбоев — обзор идёт по сырому хвосту
+            logger.warning(f"Дневной обзор: все {n_chunks} выжимок упали, chat={chat_id}")
             return None
     tail, size = [], 0
     for e in reversed(entries[-REVIEW_RAW_TAIL_MSGS:]):
@@ -5696,6 +5700,7 @@ async def build_day_digest(chat_id: int, since: datetime, until: datetime, sourc
         entries = build_review_log(rows)
     stats = review_day_stats(entries)
     topics: list[dict] = []
+    n_failed = 0
     if stats["human"] >= REVIEW_MIN_HUMAN_MSGS:
         label = "daily_review_chunk" if source == "nightly" else "weekly_backfill"
         topics, n_chunks, n_failed = await review_day_topics(chat_id, entries, label)
@@ -5708,7 +5713,8 @@ async def build_day_digest(chat_id: int, since: datetime, until: datetime, sourc
     db.save_review_digest(chat_id, day, int(since.timestamp()), int(until.timestamp()), stats["human"],
                           json.dumps(db_topics, ensure_ascii=False), json.dumps(stats, ensure_ascii=False), source)
     return {"chat_id": chat_id, "day": day, "since_ts": int(since.timestamp()), "until_ts": int(until.timestamp()),
-            "human_msgs": stats["human"], "topics": db_topics, "full_topics": topics, "stats": stats, "source": source}
+            "human_msgs": stats["human"], "topics": db_topics, "full_topics": topics, "failed_parts": n_failed,
+            "stats": stats, "source": source}
 
 
 def raw_history_covers(count: int, min_ts: int | None, since_ts: int) -> bool:
@@ -5890,8 +5896,9 @@ async def daily_chat_review(context: ContextTypes.DEFAULT_TYPE):
                 continue
             _delivered = False   # обзор ушёл в чат — для лога ошибки (различаем «не сгенерирован» и «не записан»)
             try:
-                # пустые темы выжимки (все части упали) — не повод пропускать: дневной посчитает их сам, как раньше
-                prepared = await prepare_review_input(chat_id, entries, (digest or {}).get("full_topics") or None)
+                # выжимки нет или она пуста из-за сбоев — дневной посчитает темы сам; честно пустую второй раз не считаем
+                topics = digest["full_topics"] if digest and (digest["full_topics"] or not digest["failed_parts"]) else None
+                prepared = await prepare_review_input(chat_id, entries, topics)
                 if not prepared:
                     continue
                 branch, user_content = prepared
