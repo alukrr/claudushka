@@ -423,6 +423,7 @@
       box.appendChild(own);
     }
     app.appendChild(msg);
+    app.appendChild(el("div", "hint", "Не хватает звёзд? Сначала купите их: Настройки Telegram → «Мои звёзды». Докупка прямо из окна оплаты может выдать ошибку Telegram."));
     var det = el("details", "help");
     det.appendChild(el("summary", "", "Как купить звёзды из России"));
     det.appendChild(el("div", "helptext", String(d.help || "").replace(/\*\*/g, "")));

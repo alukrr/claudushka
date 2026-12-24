@@ -4,6 +4,7 @@ to bot
 timeout 60
 a: /pay
 expect: своё количество
+expect: Мои звёзды
 a: /pay 137
 expect: Нажмите кнопку
 a: /pay 10000
