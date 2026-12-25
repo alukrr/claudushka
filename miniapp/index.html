@@ -673,6 +673,12 @@
       control.addEventListener("change", function () { save(card, chatId, s, control.checked); });
       row.appendChild(sw);
       card.appendChild(row);
+    } else if (s.kind === "text") {
+      card.appendChild(el("div", "label", s.label));
+      control = el("input"); control.type = "text"; control.value = s.value || ""; control.maxLength = 120;
+      control.placeholder = "через запятую"; control.disabled = !s.can_change;
+      control.addEventListener("change", function () { save(card, chatId, s, control.value); });
+      card.appendChild(control);
     } else {
       var lab = el("div", "label", s.label + ": ");
       var val = el("span", "", String(s.value === null ? "" : s.value));
