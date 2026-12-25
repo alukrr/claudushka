@@ -1,4 +1,4 @@
-# Чек-лист стенда: реже реакции, `/reactions`, `/ignore` (v3.15.0, кандидат)
+# Чек-лист стенда: реже реакции, `/reactions`, `/ignore` (v3.16.0, кандидат)
 
 ТЗ — `docs/claude/tz-reactions-ignore.md`, описание — `docs/claude/group-chat.md` → «Реакции» и «Ручной игнор». Схема БД расширена обратно совместимо
 (колонка `allowed_chats.reactions_enabled`, таблица `chat_blocked_users`). Не прогонялся. В отчёт и репозиторий — только `a`/`b`.

@@ -34,5 +34,5 @@ System, история и `service_block` не меняются — размер
 - Новый `scripts/test_reactions_ignore.py` (БД во временном файле, без сети), включая: новые пороги и зазор 20 мин (в т.ч. после «рестарта» — очищенных словарей), off → модель не зовётся, а `react()` работает; миграция старой БД; права обеих команд (участник, управляющий, админ, админ бота, личка);
   игнорируемый: `handle_message` молчит, но строка записана; `/imagine` `/search` `/say`; строка игнорируемого не попадает во вход проверки реакций; `/unignore` снимает оба вида; автострайк не стирает ручной игнор.
 - Обновить затронутые тесты (`test_reactions`, `test_settings_menu`, `test_settings_units`, `test_miniapp`…).
-- Definition of Done из `CLAUDE.md`: `USER_HELP`, `ADMIN_HELP`, список команд (`test_stand_tester`/реестр известных команд ~строка 14800), README, `docs/claude/group-chat.md`, `settings.md`, индекс и инвариант в `CLAUDE.md`, «Текущая версия: v3.15.0 (кандидат)».
+- Definition of Done из `CLAUDE.md`: `USER_HELP`, `ADMIN_HELP`, список команд (`test_stand_tester`/реестр известных команд ~строка 14800), README, `docs/claude/group-chat.md`, `settings.md`, индекс и инвариант в `CLAUDE.md`, «Текущая версия: v3.16.0 (кандидат)».
 - Стенд: `docs/claude/staging-checklist-reactions-ignore.md` + `scripts/stand_scenarios/reactions-ignore.txt` (формат — `docs/claude/staging.md` → «Тестер стенда»).

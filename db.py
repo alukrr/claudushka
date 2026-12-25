@@ -313,6 +313,11 @@ def init_db():
             mode TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS chat_bot_names (
+            chat_id INTEGER PRIMARY KEY,
+            names TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS chat_image_provider (
             chat_id INTEGER PRIMARY KEY,
             provider TEXT NOT NULL DEFAULT 'banana3'
@@ -2229,6 +2234,25 @@ def set_chat_search_mode_db(chat_id: int, mode: str):
 
 
 # --- Голос на выход (v3.12.0, docs/claude/media.md → «Голос на выход»): режим off | ask | mirror; нет строки — ask ---
+
+def get_chat_bot_names(chat_id: int) -> str:
+    """Прозвища бота в группе строкой «Клава, Клавдия» (настройка `bot_names`); нет строки — ""."""
+    conn = get_conn()
+    row = conn.execute("SELECT names FROM chat_bot_names WHERE chat_id = ?", (chat_id,)).fetchone()
+    conn.close()
+    return row["names"] if row else ""
+
+
+def set_chat_bot_names(chat_id: int, names: str):
+    """Пустая строка — удалить запись."""
+    conn = get_conn()
+    if names:
+        conn.execute("INSERT OR REPLACE INTO chat_bot_names (chat_id, names) VALUES (?, ?)", (chat_id, names))
+    else:
+        conn.execute("DELETE FROM chat_bot_names WHERE chat_id = ?", (chat_id,))
+    conn.commit()
+    conn.close()
+
 
 def get_chat_voice_mode(chat_id: int) -> str:
     conn = get_conn()

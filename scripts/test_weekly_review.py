@@ -362,6 +362,7 @@ def test_week_label_entries_feed_finish_review():
 
 def test_weekly_system_prompt_mentions_numbers_rule(monkeypatch):
     monkeypatch.setattr(bot, "persona_review_style", lambda c: "СТИЛЬ")
+    monkeypatch.setattr(bot.db, "get_chat_bot_names", lambda c: "")
     s = bot._weekly_review_system(CHAT)
     assert "СТИЛЬ" in s and "ТОЛЬКО из шапки" in s and "фельетон" in s and "2500-3500" in s
     assert bot._REVIEW_BLOCKS_RULE in s and bot._REVIEW_PLAIN_RULE in s and bot._REVIEW_BLOCKS_RULE in bot._review_system(CHAT)
