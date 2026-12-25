@@ -370,6 +370,7 @@ def _patch_answer_deps(monkeypatch):
     monkeypatch.setattr(bot, "system_chars", lambda s: 3)
     monkeypatch.setattr(bot, "_speaker_card", lambda *a, **k: "")
     monkeypatch.setattr(bot, "chat_tier", lambda c: "paid")
+    monkeypatch.setattr(bot, "get_chat_image_provider", lambda c: "banana3")
     monkeypatch.setattr(bot, "with_service_block", lambda m, sb: m)
     monkeypatch.setattr(bot, "service_block", lambda **k: "")
     monkeypatch.setattr(bot, "_count_reply", lambda *a, **k: calls.setdefault("count", []).append(a))
