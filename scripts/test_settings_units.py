@@ -48,11 +48,11 @@ def cc(key, value=None, *, bot_admin=False, chat_admin=False, target=GROUP, in_t
 
 # ---------- реестр ----------
 def test_eight_keys():
-    # v3.9.0: добавлена weekly_review (недельный обзор) — девятый ключ; v3.12.0: voice_reply (голос) — десятый; имя теста историческое
+    # v3.9.0: добавлена weekly_review (недельный обзор) — девятый ключ; v3.12.0: voice_reply (голос) — десятый; v3.15.0: bot_names (прозвища); имя теста историческое
     assert set(bot.SETTINGS) == {"model", "image_provider", "persona", "review_persona", "review_enabled", "weekly_review",
-                                 "search_mode", "voice_reply", "activity", "autoignore"}
+                                 "search_mode", "voice_reply", "bot_names", "activity", "autoignore"}
     for k, s in bot.SETTINGS.items():
-        assert s.key == k and s.label and s.scope in ("group", "both") and s.kind in ("choice", "int", "bool")
+        assert s.key == k and s.label and s.scope in ("group", "both") and s.kind in ("choice", "int", "bool", "text")
         assert s.who in ("anyone", "chat_admin") and s.free_policy in ("deny", "admin_saves", "allow")
 
 

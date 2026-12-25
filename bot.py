@@ -3759,6 +3759,11 @@ def _memory_text(user_id: int, is_group: bool, chat_id: int | None) -> str:
     if profile:
         parts.append(profile)
     if is_group:
+        # Прозвища бота в этом чате: меняются редко, блок и так свой у каждого чата — кэш общего блока персоны не трогаем.
+        names = split_bot_names(db.get_chat_bot_names(chat_id)) if chat_id is not None else []
+        if names:
+            parts.insert(0, f"В этом чате тебя называют ещё так: {', '.join(names)}. Это твои прозвища: обращаются к тебе, откликайся "
+                            "естественно, без «я не …, я Клодушка».")
         # Группа: факты про ВСЕХ участников этого чата (долго- и среднесрочные).
         all_memory = db.get_all_chat_memory(chat_id)
         if all_memory:
@@ -5105,6 +5110,7 @@ def extract_all_participants_memory(chat_id: int):
             ),
             messages=[{"role": "user", "content": (
                 "Участники:\n" + "\n".join(info["roster"]) + "\n\n"
+                + (f"{names_note}\n\n" if (names_note := bot_names_note(chat_id)) else "") +
                 f"Текущие профили участников:\n{_profile_prompt_text('group', chat_id, people) or '(пусто)'}\n\n"
                 f"Чат:\n{dialog}")}],
         )
@@ -5538,6 +5544,7 @@ _REVIEW_PLAIN_RULE = ("Пиши на языке чата, обычным тек�
 def _review_system(chat_id: int) -> str:
     return (
         f"Ты Клодушка. Подача обзора (режим характера обзора): {persona_review_style(chat_id)}. "
+        + (f"{names_note} " if (names_note := bot_names_note(chat_id)) else "") +
         "Напиши обзор чата за сутки (с прошлого вечернего обзора) — не сухой пересказ, а маленький фельетон. "
         "Структура: 1) вступление в 1-3 предложения — сюжет дня; 2) 3-6 блоков тем; 3) в самом конце одна короткая "
         "фраза-афоризм или шутка, которая подводит итог именно ЭТОМУ дню (придумай новую под конкретные события, "
@@ -5804,6 +5811,7 @@ async def weekly_review_input(chat_id: int, end_day: date) -> tuple[str, dict, l
 def _weekly_review_system(chat_id: int) -> str:
     return (
         f"Ты Клодушка. Подача обзора (режим характера обзора): {persona_review_style(chat_id)}. "
+        + (f"{names_note} " if (names_note := bot_names_note(chat_id)) else "") +
         "Напиши обзор чата за неделю — это маленький фельетон, а не пересказ по дням. На входе шапка с цифрами недели и "
         "выжимки тем по дням (JSON). "
         "Структура: 1) вступление в 1-3 предложения — сюжет недели; 2) 4-7 блоков: сквозные сюжеты (что тянулось несколько "
@@ -5987,6 +5995,12 @@ async def greet_new_member(chat_id: int, user_id: int, user_name: str, bot):
 # --- Group chat ---
 
 BOT_TRIGGERS = {"клод", "клодушка", "claude"}
+BOT_NAMES_MAX = 5          # прозвищ на чат: уходят в system и в служебные промпты — лимит по размеру (5 × 20 знаков)
+BOT_NAME_MAX_CHARS = 20
+_BOT_NAME_RE = re.compile(r"[^\W\d_][^\W_]*(?:-[^\W_]+)*")   # одно слово: буквы, цифры, дефис внутри
+# Слова, с которых начинается половина реплик: прозвищем они заставили бы бота отвечать на всё подряд (и тратить баланс чата).
+_BOT_NAME_STOP = {"да", "нет", "не", "ну", "но", "на", "он", "она", "они", "мы", "вы", "ты", "как", "что", "это", "так", "вот", "все", "там", "тут",
+                  "где", "кто", "или", "если", "привет", "ага", "ок", "лол", "блин", "the", "and", "you", "yes", "no", "ok", "bot", "бот"}
 DRAW_TRIGGERS = {"нарисуй", "нарисуй-ка", "draw", "zeichne", "рисуй", "изобрази"}
 
 # Маркер, которым Клодушка сама инициирует генерацию картинки внутри текстового ответа.
@@ -6463,9 +6477,9 @@ def album_row_text(pos: int, total: int, description: str | None, caption: str) 
     return f"{tag} {caption}".strip()
 
 
-def strip_trigger_for_album(captions: list[str], is_group: bool) -> str:
+def strip_trigger_for_album(captions: list[str], is_group: bool, chat_id: int | None = None) -> str:
     """Подписи элементов пачки → один текст вопроса (через пробел; в группе — без обращения к боту)."""
-    parts = [(strip_trigger(c) if is_group else c).strip() for c in captions if c]
+    parts = [(strip_trigger(c, chat_id) if is_group else c).strip() for c in captions if c]
     return " ".join(p for p in parts if p)
 
 
@@ -7050,6 +7064,35 @@ async def _finish_media_answer(update, context, *, chat_id: int, user_id: int, i
                              author=author, silent_limit=not explicit, size=draw_size, refs=draw_refs or None)
 
 
+def _norm_name(word: str) -> str:
+    """Слово для сравнения с прозвищем: без регистра и знаков на конце, «ё» = «е»."""
+    return word.lower().rstrip(",:.!?").replace("ё", "е")
+
+
+def split_bot_names(value: str) -> list[str]:
+    """Строка настройки `bot_names` («Клава, Клавдия») → список без повторов; разделители — запятые и пробелы."""
+    out: dict[str, str] = {}
+    for w in re.split(r"[\s,;]+", value or ""):
+        if w:
+            out.setdefault(_norm_name(w), w)
+    return list(out.values())
+
+
+def is_bot_name_word(word: str, chat_id: int | None) -> bool:
+    """Слово — обращение к боту: общее имя (`BOT_TRIGGERS`) или прозвище ЭТОГО чата (настройка `bot_names`)."""
+    if word.lower().rstrip(",:.!?") in BOT_TRIGGERS:
+        return True
+    if chat_id is None or chat_id >= 0:      # прозвища — только группы: в личке бот отвечает и без обращения
+        return False
+    return _norm_name(word) in {_norm_name(n) for n in split_bot_names(db.get_chat_bot_names(chat_id))}
+
+
+def bot_names_note(chat_id: int | None) -> str:
+    """Строка о прозвищах для служебных промптов (память, травля, активность, обзоры): без неё «Клава» — ещё один участник. Нет прозвищ — ""."""
+    names = split_bot_names(db.get_chat_bot_names(chat_id)) if chat_id is not None and chat_id < 0 else []
+    return f"Бота Клодушку в этом чате называют ещё так: {', '.join(names)}. Это сам бот, а не участник чата." if names else ""
+
+
 def is_bot_mentioned(update: Update) -> bool:
     message = update.message
     if not message:
@@ -7088,21 +7131,21 @@ def is_bot_mentioned(update: Update) -> bool:
             mention = text[entity.offset:entity.offset + entity.length].lower()
             if mention == f"@{bot_username}":
                 return True
-    first_word = text.split()[0].lower().rstrip(",:.!?") if text else ""
-    if first_word in BOT_TRIGGERS:
-        return True
-    return False
+    words = text.split(None, 1)
+    return bool(words) and is_bot_name_word(words[0], update.effective_chat.id)
 
 
-def strip_trigger(text: str) -> str:
+def strip_trigger(text: str, chat_id: int | None = None) -> str:
+    """Текст без ведущего обращения к боту. chat_id — учитывать и прозвища этого чата; повторным вызовам по уже очищенному тексту
+    его не передаём, иначе из «Клава, Клава Кока — кто это?» пропадёт и второе слово."""
     if not text:
         return text
     if text.lower().startswith(f"@{bot_username}"):
         text = text[len(f"@{bot_username}"):].lstrip(" ,:")
     else:
-        first_word = text.split()[0].lower().rstrip(",:.!?")
-        if first_word in BOT_TRIGGERS:
-            text = text[len(text.split()[0]):].lstrip(" ,:")
+        first_word = text.split()[0]
+        if is_bot_name_word(first_word, chat_id):
+            text = text[len(first_word):].lstrip(" ,:")
     return text.strip() or text
 
 
@@ -7317,6 +7360,8 @@ async def _abuse_check_task(message, chat_id: int, user_id: int, name: str) -> N
         if not any(not r["is_bot"] for r in rows):
             return
         payload = build_abuse_payload(rows, current)
+        if names_note := bot_names_note(chat_id):
+            payload = f"{names_note}\n\n{payload}"
         response = await aux_create(
             label="abuse_check", model=DEFAULT_MODEL_ID, **aux_params(),
             max_tokens=out_tokens(DEFAULT_MODEL_ID, 80), system=_ABUSE_SYSTEM,
@@ -7556,6 +7601,8 @@ async def _activity_task(message, context, chat_id: int, user_id: int) -> None:
         payload = build_activity_input(entries)
         if not payload:
             return
+        if names_note := bot_names_note(chat_id):
+            payload = f"{names_note}\n\n{payload}"
         response = await aux_create(
             label="activity_check", model=DEFAULT_MODEL_ID, **aux_params(),
             max_tokens=out_tokens(DEFAULT_MODEL_ID, 60), system=_ACTIVITY_SYSTEM,
@@ -9475,6 +9522,8 @@ _FOREIGN_LONG = _FOREIGN_SHORT + " Без аргумента команда пе
 _ADMINS_ONLY = "только админы чата и админы бота"
 ACTIVITY_NOT_NUMBER = "Укажи число от 0 до 100"
 ACTIVITY_OUT_OF_RANGE = "Значение от 0 до 100"
+NAMES_USAGE = ("Прозвища бота в этом чате (отзываюсь, если сообщение начинается с имени):\n"
+               "/names Клава — добавить; /names rm Клава — убрать; /names off — убрать все")
 AUTOIGNORE_USAGE = "Формат: /autoignore [on|off]"
 
 
@@ -9483,7 +9532,7 @@ class ChatSetting:
     key: str
     label: str
     scope: Literal["group", "both"]
-    kind: Literal["choice", "int", "bool"]
+    kind: Literal["choice", "int", "bool", "text"]   # text — строка (прозвища): в меню только показ, правка командой и в приложении
     get: Callable[[int], dict]                      # {"value", "stored" (или None), "note"}
     who: Literal["anyone", "chat_admin"]            # кто МЕНЯЕТ в группе (в личке — сам пользователь)
     free_policy: Literal["deny", "admin_saves", "allow"]
@@ -9562,6 +9611,11 @@ def _get_voice_reply(chat_id: int) -> dict:
     return {"value": mode, "stored": mode, "note": note}
 
 
+def _get_bot_names(chat_id: int) -> dict:
+    names = db.get_chat_bot_names(chat_id)
+    return {"value": names, "stored": names or None, "note": ""}
+
+
 def _get_activity(chat_id: int) -> dict:
     note = "бесплатный режим — активность не работает" if chat_tier(chat_id) == "free" else ""
     pct = db.get_activity_percent(chat_id)
@@ -9629,6 +9683,11 @@ async def _apply_voice_reply(chat_id, value, *, context=None, probe_chat_id=None
     return True, ""
 
 
+async def _apply_bot_names(chat_id, value, *, context=None, probe_chat_id=None):
+    db.set_chat_bot_names(chat_id, ", ".join(split_bot_names(value)))
+    return True, ""
+
+
 async def _apply_activity(chat_id, value, *, context=None, probe_chat_id=None):
     if not db.set_activity_percent(chat_id, int(value)):
         return False, "Такого чата нет среди известных — записать некуда, проверь ID."
@@ -9680,6 +9739,23 @@ def _t_persona_free(value, chat_id):
 def _t_search_free(value, chat_id):
     return (f"В бесплатном режиме поиск — {SEARCH_PROVIDER_LABELS[SEARCH_PROVIDER_FREE]}, выбрать нельзя. "
             f"Баланс — /cost, пополнить — /pay.")
+
+
+def _valid_bot_names(value) -> str | None:
+    """Строка прозвищ («Клава, Клавдия»; пусто — убрать все) → текст ошибки или None."""
+    if not isinstance(value, str):
+        return NAMES_USAGE
+    names = split_bot_names(value)
+    if len(names) > BOT_NAMES_MAX:
+        return f"Не больше {BOT_NAMES_MAX} прозвищ на чат."
+    for n in names:
+        if len(n) > BOT_NAME_MAX_CHARS or len(n) < 2 or not _BOT_NAME_RE.fullmatch(n):
+            return f"«{n[:30]}» не подойдёт: прозвище — одно слово из букв, от 2 до {BOT_NAME_MAX_CHARS} знаков."
+        if n.lower() in BOT_TRIGGERS:
+            return f"На «{n}» я и так откликаюсь."
+        if _norm_name(n) in _BOT_NAME_STOP or n.lower() in DRAW_TRIGGERS:
+            return f"«{n}» — слишком обычное слово: я бы отвечала на чужие сообщения."
+    return None
 
 
 def _valid_activity(value) -> str | None:
@@ -9784,6 +9860,13 @@ SETTINGS: dict[str, ChatSetting] = {
                "chat_admin": _s(f"Менять голос в группе могут {_ADMINS_ONLY}.")},
         help="Когда бот отвечает голосовым сообщением (Gemini TTS, голос Aoede): по просьбе («скажи голосом») или ещё и на каждое ваше голосовое. Только в платном режиме.",
         cmd="/voice off|ask|mirror; озвучить реплику бота — /say ответом на неё"),
+    "bot_names": ChatSetting(
+        key="bot_names", label="Прозвища бота", scope="group", kind="text", get=_get_bot_names, who="chat_admin",
+        free_policy="allow", apply=_apply_bot_names, validate=_valid_bot_names,
+        texts={"foreign": _s(_FOREIGN_SHORT), "group_only": _s("Прозвища — для групп: в личке я отвечаю и без обращения."),
+               "chat_admin": _s(f"Менять прозвища могут {_ADMINS_ONLY}.")},
+        help=f"На какие имена бот откликается в этом чате, кроме «Клодушка», «Клод» и «Claude». До {BOT_NAMES_MAX}, каждое — одно слово.",
+        cmd="/names Клава — добавить, /names rm Клава — убрать, /names off — убрать все"),
     "activity": ChatSetting(
         key="activity", label="Активность бота", scope="group", kind="int", get=_get_activity, who="chat_admin",
         free_policy="allow", apply=_apply_activity, int_range=(0, 100), validate=_valid_activity,
@@ -10079,6 +10162,49 @@ async def cmd_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await apply_setting("voice_reply", chat_id, mode)
     warn = "" if known or len(context.args) < 2 else "\n⚠️ Такого чата нет среди разрешённых — записала, но проверь ID."
     await update.effective_message.reply_text(f"{label}: {_voice_status_line(chat_id)}{warn}")
+
+
+async def cmd_names(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/names [add] <имя…> | rm <имя…> | off [chat_id] — прозвища бота в группе (настройка `bot_names`). Без значения — список. Права — только
+    can_change через _check_change; чужой чат (последний аргумент — id группы) — админ бота."""
+    args = list(context.args or [])
+    chat_id, in_target = update.effective_chat.id, True
+    if args and re.fullmatch(r"-\d{5,}", args[-1]):
+        target = int(args.pop())
+        chat_id, in_target = target, target == chat_id
+    names = split_bot_names(db.get_chat_bot_names(chat_id))
+    if not args:
+        if await _check_change(update, context, "bot_names", chat_id=chat_id, in_target=in_target):
+            await update.effective_message.reply_text(f"Прозвища: {', '.join(names) or 'нет'}\n\n{NAMES_USAGE}")
+        return
+    act = args[0].lower()
+    given = split_bot_names(" ".join(args[1:] if act in ("add", "rm", "off") else args))
+    if (act == "off" and given) or (act in ("add", "rm") and not given):
+        await update.effective_message.reply_text(NAMES_USAGE)
+        return
+    if act == "off":
+        new = []
+    elif act == "rm":
+        gone = {_norm_name(n) for n in given}
+        new = [n for n in names if _norm_name(n) not in gone]
+    else:
+        new = names + given
+    value = ", ".join(new)
+    if not await _check_change(update, context, "bot_names", chat_id=chat_id, in_target=in_target, value=value):
+        return
+    if act == "rm" and len(new) == len(names):
+        await update.effective_message.reply_text(f"Такого прозвища нет. Сейчас: {', '.join(names) or 'нет'}")
+        return
+    ok, err = await apply_setting("bot_names", chat_id, value)
+    if not ok:
+        await update.effective_message.reply_text(err)
+        return
+    known, label = _chat_display(update, chat_id)
+    warn = "" if known or in_target else "\n⚠️ Такого чата нет среди разрешённых — записала, но проверь ID."
+    saved = db.get_chat_bot_names(chat_id)
+    await update.effective_message.reply_text(
+        (f"{label}: теперь откликаюсь и на «{saved}» — если сообщение начинается с имени." if saved
+         else f"{label}: прозвищ нет, откликаюсь на «Клодушка», «Клод» и «Claude».") + warn)
 
 
 async def cmd_say(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -10442,6 +10568,7 @@ USER_HELP = """\
   /review_persona — в группах: характер обзора отдельно от чата (/review_persona toxic; off — как у чата)
   /settings      — меню настроек чата кнопками (модель, картинки, характер, поиск, обзор, активность, автоигнор); кнопка «📱 Приложение» — мини-приложение (там админам чата экран «Расходы»)
   /ratelimit     — в группах: ограничить частоту сообщений участника (для админов группы)
+  /names <имя>   — в группах: прозвище, на которое бот откликается в этом чате (/names rm <имя>, /names off; менять — админам группы)
   /activity [0-100] — в группах: шанс, что Клодушка сама вставит реплику, когда её не звали (платный режим; менять — админам группы)
   /review [week] — в группах: обзор чата сейчас, week — за 7 дней (платный режим; админам, раз в час / в сутки)
   /autoignore [on|off] — в группах: автопауза бота за повторы и травлю; без аргумента — кто сейчас в паузе (для админов группы)
@@ -12775,7 +12902,7 @@ async def _photo_album_run(key: tuple, st: dict, context) -> None:
         if anchor is not None:
             captions = [it["caption"] for it in items]
             jobs.append(_answer_photos(
-                anchor, st.get("context") or context, images_b64=kept, user_text=strip_trigger_for_album(captions, is_group),
+                anchor, st.get("context") or context, images_b64=kept, user_text=strip_trigger_for_album(captions, is_group, chat_id),
                 fp=st["fp"], album_total=len(items) if len(items) > 1 or len(kept) < len(items) else 0))
         res = await asyncio.gather(*jobs, return_exceptions=True)
         for r in res:
@@ -13309,7 +13436,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if is_group:
-        user_text = strip_trigger(user_text)
+        user_text = strip_trigger(user_text, chat_id)
         if not user_text and not has_photo and not has_document:
             await update.message.reply_text("Да? Чем помочь?")
             return
@@ -13909,7 +14036,9 @@ def _ma_setting(key: str, user_id: int, chat_id: int, fl: dict) -> dict:
         entry["can_change"] = any(i["allowed"] for i in items)
         entry["reason"] = "" if entry["can_change"] else first_why
     else:
-        if s.kind == "int":
+        if s.kind == "text":
+            probe = ""      # право менять не зависит от значения; пустая строка годится всегда
+        elif s.kind == "int":
             probe = cur["value"] if isinstance(cur["value"], int) and not isinstance(cur["value"], bool) else s.int_range[0]
         else:
             probe = cur["value"] if isinstance(cur["value"], bool) else False
@@ -14100,6 +14229,8 @@ def _ma_type_error(s: ChatSetting, value) -> str | None:
         return "Ожидается true или false."
     if s.kind == "int" and (isinstance(value, bool) or not isinstance(value, int)):
         return "Ожидается целое число."
+    if s.kind == "text" and not isinstance(value, str):
+        return "Ожидается строка."
     if s.kind == "choice" and not isinstance(value, str):
         return "Ожидается строка из списка."
     return None
@@ -14355,12 +14486,13 @@ SETTINGS_MENU = (
     ("review", "📰", "Обзор", ("review_enabled", "weekly_review", "review_persona")),
     ("search", "🔎", "Поиск", ("search_mode",)),
     ("voice", "🎙", "Голос", ("voice_reply",)),
+    ("names", "🏷", "Прозвища", ("bot_names",)),
     ("activity", "💬", "Активность", ("activity",)),
     ("autoignore", "🛡", "Автоигнор", ("autoignore",)),
 )
 # Короткие коды ключей для callback_data (лимит Telegram — 64 байта). Тест проверяет: каждый ключ реестра есть и в раскладке, и здесь.
 MENU_KEY_CODES = {"model": "m", "image_provider": "i", "persona": "p", "review_persona": "rp", "review_enabled": "re", "weekly_review": "wr",
-                  "search_mode": "s", "voice_reply": "v", "activity": "a", "autoignore": "ai"}
+                  "search_mode": "s", "voice_reply": "v", "bot_names": "bn", "activity": "a", "autoignore": "ai"}
 _MENU_CODE_KEYS = {v: k for k, v in MENU_KEY_CODES.items()}
 MENU_STALE = "Меню устарело — открой /settings."
 MENU_ADMINS_ONLY_VIEW = "Смотреть и менять могут админы чата."
@@ -14400,6 +14532,8 @@ def _menu_value_label(key: str, value, chat_id: int) -> str:
         return "вкл." if value is True else ("выкл." if value is False else "—")
     if s.kind == "int":
         return f"{value}{s.unit}" if value is not None else "—"
+    if s.kind == "text":
+        return value or "нет"
     return dict(s.choices(chat_id)).get(value, str(value))
 
 
@@ -14469,6 +14603,8 @@ def _menu_key_buttons(key: str, chat_id: int, multi: bool) -> list[list]:
         prefix = f"{s.label}: " if multi else ""
         return [[InlineKeyboardButton(f"{'✓ ' if cur is on else ''}{prefix}{name}", callback_data=f"st:v:{code}:{1 if on else 0}")
                  for name, on in (("Вкл", True), ("Выкл", False))]]
+    if s.kind == "text":
+        return []       # свободный текст кнопками не задать — на экране есть «Командой: …»
     presets = s.presets or ()
     btns = [InlineKeyboardButton(("✓ " if cur == n else "") + f"{n}{s.unit}", callback_data=f"st:v:{code}:{n}") for n in presets]
     return [btns[i:i + 3] for i in range(0, len(btns), 3)]
@@ -14522,6 +14658,8 @@ def _menu_parse_value(key: str, raw: str, chat_id: int):
         return (raw in dict(s.choices(chat_id)), raw)
     if s.kind == "bool":
         return (raw in ("0", "1"), raw == "1")
+    if s.kind == "text":
+        return False, None
     try:
         n = int(raw)
     except ValueError:
@@ -14790,6 +14928,7 @@ def main():
     app.add_handler(CommandHandler("searchmode", cmd_searchmode))
     app.add_handler(CommandHandler("voice", cmd_voice))
     app.add_handler(CommandHandler("say", cmd_say))
+    app.add_handler(CommandHandler("names", cmd_names))
     app.add_handler(CommandHandler("dev", cmd_dev))
     app.add_handler(CommandHandler("ws", cmd_ws))
 
@@ -14801,7 +14940,7 @@ def main():
         "gpt25f", "gpt25s",
         "imagemodels", "update", "profile", "profile_ok", "profile_no", "profile_digest",
         "dev", "ws", "hidden", "unhide", "safety_scan", "review_persona", "autoignore", "unignore",
-        "manager", "managers", "settings",
+        "manager", "managers", "settings", "names",
     }
     _image_provider_cmds = [c for meta in IMAGE_PROVIDERS.values() for c in meta["cmds"]]
     assert len(_image_provider_cmds) == len(set(_image_provider_cmds)), \

@@ -17,12 +17,13 @@
 | `weekly_review` | `/weekly_on /weekly_off` | как `review_enabled` (хелпер `_set_review_flag` общий; колонка `allowed_chats.weekly_review_enabled`); меню «Обзор» — `("review_enabled", "weekly_review", "review_persona")`, код `wr`; эталон `settings_golden.json` расширен случаями `weekly_on|…`/`weekly_off|…`, старые записи не менялись | `allow` |
 | `search_mode` | `/searchmode` | любой | `admin_saves` |
 | `voice_reply` | `/voice off\|ask\|mirror` | личка — сам; группа — админ чата/управляющие (`who=chat_admin`); смотреть — все | `deny` (free: голоса нет — отказ `VOICE_FREE_MSG`); хранение — `chat_voice_mode`, нет строки — `ask`; меню «🎙 Голос» (`v`); v3.12.0, `docs/claude/media.md` → «Голос на выход» |
+| `bot_names` | `/names` | админ чата/управляющие; смотреть — все; только группы; `kind="text"` (строка через запятую; в меню — показ, правка командой или в приложении); v3.15.0, `docs/claude/group-chat.md` → «Прозвища бота» | `allow` |
 | `activity` | `/activity` | админ чата/бота; смотреть — все; только группы; 0–100 | `allow` (сохраняется, но не работает) |
 | `autoignore` | `/autoignore` | админ чата/бота, смотреть — тоже; только группы | `allow` |
 
 Чужой чат (`chat_id` аргументом) — во всех командах, где он есть, только админ бота. `/ratelimit`, `/unignore`, деньги и баны — НЕ в реестре.
 
-`ChatSetting` (frozen dataclass): `key`, `label`, `scope` (`group|both`), `kind` (`choice|int|bool`), `choices(chat_id)` — значения и подписи из
+`ChatSetting` (frozen dataclass): `key`, `label`, `scope` (`group|both`), `kind` (`choice|int|bool|text`), `choices(chat_id)` — значения и подписи из
 реестров-источников (`MODELS`, `IMAGE_PROVIDERS`, `PERSONAS`, `SEARCH_MODES`), `int_range`, `get(chat_id)` → `{"value","stored","note"}`,
 `who`/`view_who` (кто меняет/смотрит), `restricted_values()` (в группе — только админ чата/бота), `free_policy`
 (`deny` — никто; `admin_saves` — не-админ бота отказ, админ сохраняет с пометкой; `allow` — без тарифной проверки), `validate`

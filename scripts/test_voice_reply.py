@@ -28,6 +28,7 @@ OTHER_ID = 555
 def bot_identity(monkeypatch):
     monkeypatch.setattr(bot, "context_bot_id", BOT_ID)
     monkeypatch.setattr(bot, "bot_username", "claudushka_bot")
+    monkeypatch.setattr(bot.db, "get_chat_bot_names", lambda cid: "")
 
 
 def _msg(*, voice=False, video_note=False, photo=False, document=False, video=False, text=None, caption=None,
@@ -39,7 +40,7 @@ def _msg(*, voice=False, video_note=False, photo=False, document=False, video=Fa
         voice=object() if voice else None, video_note=object() if video_note else None,
         video=object() if video else None, reply_to_message=reply,
     )
-    return SimpleNamespace(message=message, effective_chat=SimpleNamespace(type=chat_type))
+    return SimpleNamespace(message=message, effective_chat=SimpleNamespace(type=chat_type, id=555 if chat_type == "private" else -100))
 
 
 @pytest.mark.parametrize("kind", ["voice", "video_note"])
