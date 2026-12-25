@@ -5,7 +5,7 @@
 (доказательство — `scripts/test_settings_registry.py`, 720 случаев на нетронутом коде, ожидания в рефакторинге не правились).
 
 ## Что в реестре (bot.py, секция «Реестр настроек чата», перед `_parse_target_chat`)
-`SETTINGS: dict[str, ChatSetting]` — десять ключей (с v3.9.0 добавлен `weekly_review`, с v3.12.0 — `voice_reply`; имя теста `test_eight_keys` историческое):
+`SETTINGS: dict[str, ChatSetting]` — одиннадцать ключей (с v3.9.0 добавлен `weekly_review`, с v3.12.0 — `voice_reply`, с v3.15.0 — `reactions`; имя теста `test_eight_keys` историческое):
 
 | Ключ | Команда(ы) | Кто меняет | Free |
 |---|---|---|---|
@@ -19,8 +19,9 @@
 | `voice_reply` | `/voice off\|ask\|mirror` | личка — сам; группа — админ чата/управляющие (`who=chat_admin`); смотреть — все | `deny` (free: голоса нет — отказ `VOICE_FREE_MSG`); хранение — `chat_voice_mode`, нет строки — `ask`; меню «🎙 Голос» (`v`); v3.12.0, `docs/claude/media.md` → «Голос на выход» |
 | `activity` | `/activity` | админ чата/бота; смотреть — все; только группы; 0–100 | `allow` (сохраняется, но не работает) |
 | `autoignore` | `/autoignore` | админ чата/бота, смотреть — тоже; только группы | `allow` |
+| `reactions` | `/reactions [on\|off]` | админ чата/бота; смотреть — все; только группы; нет строки чата — отказ записи; меню «Активность», код `rx` | `allow` |
 
-Чужой чат (`chat_id` аргументом) — во всех командах, где он есть, только админ бота. `/ratelimit`, `/unignore`, деньги и баны — НЕ в реестре.
+Чужой чат (`chat_id` аргументом) — во всех командах, где он есть, только админ бота. `/ratelimit`, `/ignore`, `/unignore`, деньги и баны — НЕ в реестре.
 
 `ChatSetting` (frozen dataclass): `key`, `label`, `scope` (`group|both`), `kind` (`choice|int|bool`), `choices(chat_id)` — значения и подписи из
 реестров-источников (`MODELS`, `IMAGE_PROVIDERS`, `PERSONAS`, `SEARCH_MODES`), `int_range`, `get(chat_id)` → `{"value","stored","note"}`,

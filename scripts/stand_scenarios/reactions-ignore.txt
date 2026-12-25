@@ -1,0 +1,42 @@
+# /reactions и /ignore (docs/claude/staging-checklist-reactions-ignore.md).
+# Нужно: a — админ группы TESTER_GROUP (платной), b — обычный участник (TESTER_B_ID в tester.env). Бот в группе — админ.
+# Начинать без пауз и игнора для b: при необходимости сначала `a: /unignore ${TESTER_B_ID}`.
+to group
+a: /reactions
+expect: Мои реакции: (включены|выключены)
+b: /reactions off
+expect: могут только админы
+a: /reactions off
+expect: реакции выключены
+expect: 👀
+a: /reactions on
+expect: реакции включены
+
+a!: фон, чтобы b был виден в чате
+b!: я тоже тут
+b: /ignore ${TESTER_B_ID}
+expect: только для админов
+a: /ignore ${TESTER_B_ID}
+expect: больше не отвечаю
+a: /ignore
+expect: Игнорирую вручную
+a: /autoignore
+expect: /ignore
+
+b! reply: ты меня слышишь?
+silent 20
+b!: /search погода в Берлине
+silent 15
+b!: /imagine кот
+silent 15
+b!: /say
+silent 10
+# прочие команды у игнорируемого работают
+b: /reactions
+expect: Мои реакции
+
+a: /unignore ${TESTER_B_ID}
+expect: Больше не игнорирую|Игнор и пауза сняты
+b reply: а теперь слышишь?
+a: /ignore
+expect: никого не игнорирую

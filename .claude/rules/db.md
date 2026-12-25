@@ -37,6 +37,7 @@ db.py используется отовсюду, поэтому полная с�
 - `chat_voice_mode` (`off|ask|mirror`, нет строки — `ask`; `get_chat_voice_mode`/`set_chat_voice_mode`; v3.12.0, `CREATE TABLE IF NOT EXISTS`, миграции нет) — `docs/claude/media.md` → «Голос на выход».
 - `chat_persona` (режим характера чата, личка — `user_id`) — `docs/claude/personas.md`
 - `chat_ignores` (автоигнор: `chat_id, user_id, level, ignored_until, last_strike_ts`) и колонки `allowed_chats.activity_percent` (дефолт 0), `allowed_chats.autoignore_enabled` (дефолт 1) — `docs/claude/group-chat.md`
+- `chat_blocked_users` (ручной игнор `/ignore`: `chat_id, user_id, added_by, added_at`, PK `(chat_id, user_id)`; отдельно от `chat_ignores`) и колонка `allowed_chats.reactions_enabled` (дефолт 1, `/reactions`); `get_last_user_reaction_ts` — зазор между своими реакциями — `docs/claude/group-chat.md`
 - `chat_managers` (управляющие чата: `chat_id, user_id, added_by, added_at`, PK `(chat_id, user_id)`; права админа ЭТОГО чата без админки в Telegram) — `docs/claude/group-chat.md` → «Управляющие чата»
 - `chat_review_persona` (отдельный режим характера ОБЗОРА; нет строки = «как у чата») — `docs/claude/personas.md`
 - `dev_mode` (флаг режима разработчика), `dev_messages` (его тред, отдельно от `conversations`; индекс `(user_id, id)`) — `docs/claude/dev-mode.md`
