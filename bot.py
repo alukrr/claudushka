@@ -7325,7 +7325,8 @@ def pause_history_note(name: str, level: int, reason: str = "repeat") -> str:
 
 
 def user_is_ignored(chat_id: int, user_id: int) -> bool:
-    return db.get_ignored_until(chat_id, user_id) > time.time()
+    """Ручной игнор (/ignore, бессрочно) или пауза автоигнора — для всех мест «этому человеку бот не отвечает»."""
+    return db.is_user_blocked(chat_id, user_id) or db.get_ignored_until(chat_id, user_id) > time.time()
 
 
 _ABUSE_SYSTEM = (
@@ -7431,9 +7432,10 @@ async def _abuse_check_task(message, chat_id: int, user_id: int, name: str) -> N
 
 # --- Эмодзи-реакции: читать чужие и ставить свои (v2.25.0, docs/claude/tz-reactions.md, docs/claude/group-chat.md → «Реакции») ---
 REACTIONS_NOTE_MAX_CHARS = 400      # потолок строки «Реакции:» в хвосте запроса (обрезка целыми пунктами)
-REACTION_RECHECK_MIN = 3            # минут с прошлой проверки «поставить реакцию?» в чате (память процесса)
-REACTION_MIN_NEW = 3                # и столько новых строк людей с прошлой проверки
-REACTION_DAILY_CAP = 15             # реакций бота в чате за сутки (по message_reactions)
+REACTION_RECHECK_MIN = 5            # минут с прошлой проверки «поставить реакцию?» в чате (память процесса)
+REACTION_MIN_NEW = 5                # и столько новых строк людей с прошлой проверки
+REACTION_DAILY_CAP = 10             # реакций бота в чате за сутки (по message_reactions)
+REACTION_GAP_MIN = 20               # минут между двумя СВОИМИ спонтанными реакциями в чате (по message_reactions — переживает рестарт)
 REACTION_TRANSCRIPT_LINES = 10      # строк с номерами [1]…[N] во входе проверки
 REACTION_ALLOWED_TTL = 3600         # кэш «какие реакции разрешены в чате» (getChat), секунд
 # Стандартные эмодзи (ReactionEmoji), которые бот ставит САМ. Без 👀 и ✍ — это «работаю» (react()/unreact()), без грубых (👎 🤬 🖕).
@@ -7496,6 +7498,8 @@ def reaction_should_check(chat_id: int, user_id: int, text: str, now: float | No
     now = time.time() if now is None else now
     if chat_id >= 0:                                    # личка — не в этой задаче (у conversations нет id сообщений)
         return False
+    if not db.get_reactions_enabled(chat_id):           # /reactions off — только свои спонтанные; 👀/✍ и чтение чужих остаются
+        return False
     if not text or not text.strip() or _MEDIA_PLACEHOLDER_RE.match(text):
         return False
     if user_is_ignored(chat_id, user_id):
@@ -7504,8 +7508,11 @@ def reaction_should_check(chat_id: int, user_id: int, text: str, now: float | No
         return False
     if _reaction_new_lines.get(chat_id, 0) < REACTION_MIN_NEW:
         return False
-    if context_bot_id is not None and db.count_user_reactions_since(chat_id, context_bot_id, now - 86400) >= REACTION_DAILY_CAP:
-        return False
+    if context_bot_id is not None:
+        if now - db.get_last_user_reaction_ts(chat_id, context_bot_id) < REACTION_GAP_MIN * 60:
+            return False
+        if db.count_user_reactions_since(chat_id, context_bot_id, now - 86400) >= REACTION_DAILY_CAP:
+            return False
     return True
 
 
@@ -7592,7 +7599,9 @@ async def _reaction_task(bot, chat_id: int, user_id: int) -> None:
         choices = [e for e in REACTION_CHOICES if allowed is None or e in allowed]
         if not choices:
             return
-        entries = db.get_group_transcript(chat_id, REACTION_TRANSCRIPT_LINES)
+        # Строки игнорируемых убираем ДО сборки входа: реакция ставится на любую из строк, не только на последнюю.
+        entries = [e for e in db.get_group_transcript(chat_id, REACTION_TRANSCRIPT_LINES)
+                   if e["is_bot"] or e.get("user_id") is None or not user_is_ignored(chat_id, e["user_id"])]
         reactions = db.get_reactions_for(chat_id, [e.get("tg_id") for e in entries])
         payload, kept = build_reaction_input(entries, choices, persona_tone(chat_id), reactions, context_bot_id)
         if not kept:
@@ -8925,11 +8934,14 @@ async def cmd_autoignore(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         lines.append("Сейчас в паузе никого нет.")
     lines.append("Снять паузу: /unignore (ответом на сообщение) или /unignore <user_id>")
+    blocked = db.list_blocked_users(chat_id)
+    if blocked:
+        lines.append(f"Ещё кого-то игнорирую вручную (человек: {len(blocked)}) — список: /ignore")
     await update.effective_message.reply_text("\n".join(lines))
 
 
 async def cmd_unignore(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/unignore (ответом на сообщение) | /unignore <user_id> — снять паузу и сбросить уровень (строка удаляется)."""
+    """/unignore (ответом на сообщение) | /unignore <user_id> — снять ручной игнор и паузу автоигнора (уровень сбрасывается)."""
     if not await _group_admin_gate(update, context, "unignore"):
         return
     chat_id = update.effective_chat.id
@@ -8945,9 +8957,122 @@ async def cmd_unignore(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         await update.effective_message.reply_text("Ответь командой на сообщение человека или укажи: /unignore <user_id>")
         return
+    unblocked = db.unblock_user(chat_id, target)
     removed = db.delete_ignore(chat_id, target)
-    await update.effective_message.reply_text(
-        "Пауза снята, уровень сброшен." if removed else "У этого человека нет паузы или счётчика.")
+    if unblocked:
+        text = "Игнор и пауза сняты, уровень сброшен." if removed else "Больше не игнорирую."
+    else:
+        text = "Пауза снята, уровень сброшен." if removed else "У этого человека нет паузы или счётчика."
+    await update.effective_message.reply_text(text)
+
+
+IGNORE_USAGE = "Формат: /ignore — ответом на сообщение или /ignore <user_id>; снять — /unignore."
+# Служебные id Telegram: не люди (сам Telegram, анонимный админ, «канал от имени»).
+TELEGRAM_SERVICE_IDS = frozenset({777000, 1087968824, 136817688})
+IGNORE_NOT_A_PERSON = "Это не человек, а чат, канал или служебный аккаунт (например, анонимный админ) — такого не игнорирую."
+
+
+def _ignore_list_text(chat_id: int) -> str:
+    rows = db.list_blocked_users(chat_id)
+    if not rows:
+        return "Вручную никого не игнорирую.\n" + IGNORE_USAGE
+    lines = ["Игнорирую вручную:"]
+    for r in rows:
+        name = db.get_last_sender_name(chat_id, r["user_id"]) or "?"
+        by = (db.get_last_sender_name(chat_id, r["added_by"]) or str(r["added_by"])) if r["added_by"] else "?"
+        day = datetime.fromtimestamp(r["added_at"], BERLIN_TZ).strftime("%d.%m.%Y")
+        lines.append(f"  {name} ({r['user_id']}) — добавил(а) {by}, {day}")
+    lines.append(IGNORE_USAGE)
+    return "\n".join(lines)
+
+
+async def cmd_ignore(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/ignore — ответом на сообщение | /ignore <user_id> | без всего — список. Бессрочный игнор в ЭТОМ чате: не отвечаю и не ставлю
+    реакции (память, обзор, /stats — как были). Только группы, админы чата/управляющие/админ бота; реального админа Telegram может
+    добавить только настоящий админ. По @нику не ищем (инцидент 2026-09-28)."""
+    if not await _group_admin_gate(update, context, "ignore"):
+        return
+    msg = update.effective_message
+    chat_id = update.effective_chat.id
+    actor = update.effective_user.id
+    reply = msg.reply_to_message
+    # В теме форума reply_to_message без настоящего ответа указывает на служебное «тема создана» — это не реплай.
+    if reply is not None and getattr(reply, "forum_topic_created", None):
+        reply = None
+    target_user = None
+    if context.args:
+        try:
+            target = int(context.args[0])
+        except ValueError:
+            await msg.reply_text("user_id — число, по нику не ищу. " + IGNORE_USAGE)
+            return
+    elif reply is not None and reply.from_user:
+        if getattr(reply, "sender_chat", None):      # from_user у таких сообщений подставной
+            await msg.reply_text(IGNORE_NOT_A_PERSON)
+            return
+        target_user = reply.from_user
+        target = target_user.id
+    else:
+        for part in split_lines_for_telegram(_ignore_list_text(chat_id)):
+            await msg.reply_text(part)
+        return
+
+    if target <= 0 or target in TELEGRAM_SERVICE_IDS:
+        await msg.reply_text(IGNORE_NOT_A_PERSON)
+        return
+    if target == context_bot_id:
+        await msg.reply_text("Себя игнорить не буду.")
+        return
+    if is_admin(target):
+        await msg.reply_text("Админа бота игнорировать нельзя.")
+        return
+    member = None
+    try:
+        member = await context.bot.get_chat_member(chat_id, target)
+    except BadRequest:
+        pass          # такого участника Telegram не знает — не отказ, предупредим ниже
+    except Exception:
+        await msg.reply_text("Не смогла проверить участника — повтори чуть позже.")
+        return
+    if (target_user is not None and target_user.is_bot) or (member is not None and member.user.is_bot):
+        await msg.reply_text("Ботов не игнорирую — я им и так не отвечаю.")
+        return
+    if member is not None and member.status in ("administrator", "creator") \
+            and not await is_real_chat_admin(context, chat_id, actor):
+        await msg.reply_text("Админа чата игнорировать могут только админы этого чата и админы бота.")
+        return
+
+    name = db.get_last_sender_name(chat_id, target) or (target_user.full_name if target_user else "") or str(target)
+    added = db.block_user(chat_id, target, actor)
+    logger.info(f"ignore chat={chat_id} uid={target} by={actor} added={added}")
+    text = (f"{name} ({target}): больше не отвечаю и не ставлю реакции. Вернуть — /unignore." if added
+            else f"{name} ({target}) уже в игноре. Вернуть — /unignore.")
+    if target_user is None and db.get_last_sender_name(chat_id, target) is None:
+        text += "\n⚠️ Такого в чате не видела — проверь id."
+    await msg.reply_text(text)
+
+
+REACTIONS_USAGE = "Формат: /reactions [on|off]"
+REACTIONS_SCOPE_NOTE = "Это только мои спонтанные реакции: 👀 и ✍ («ищу», «рисую») остаются, реакции людей я читаю по-прежнему."
+
+
+async def cmd_reactions(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/reactions [on|off] — спонтанные эмодзи-реакции бота в группе (allowed_chats.reactions_enabled). Смотреть — все; менять —
+    админы чата и бота. Права — can_change("reactions")."""
+    chat_id = update.effective_chat.id
+    arg = (context.args[0].lower() if context.args else "")
+    if not await _check_change(update, context, "reactions", chat_id=chat_id, in_target=True, value=arg or None):
+        return
+    if not arg:
+        state = "включены" if db.get_reactions_enabled(chat_id) else "выключены"
+        await update.effective_message.reply_text(f"Мои реакции: {state}.\n{REACTIONS_SCOPE_NOTE}\n{REACTIONS_USAGE}")
+        return
+    ok, why = await apply_setting("reactions", chat_id, arg == "on")
+    if not ok:
+        await update.effective_message.reply_text(why)
+        return
+    state = "включены" if arg == "on" else "выключены"
+    await update.effective_message.reply_text(f"Мои реакции {state}.\n{REACTIONS_SCOPE_NOTE}")
 
 
 RATELIMIT_USAGE = (
@@ -9677,6 +9802,11 @@ def _get_autoignore(chat_id: int) -> dict:
     return {"value": on, "stored": on, "note": ""}
 
 
+def _get_reactions(chat_id: int) -> dict:
+    on = db.get_reactions_enabled(chat_id)
+    return {"value": on, "stored": on, "note": ""}
+
+
 # --- apply: запись с побочными эффектами → (успех, текст ошибки) ---
 async def _apply_model(chat_id, value, *, context=None, probe_chat_id=None):
     meta = MODELS[value]
@@ -9746,6 +9876,12 @@ async def _apply_activity(chat_id, value, *, context=None, probe_chat_id=None):
 
 async def _apply_autoignore(chat_id, value, *, context=None, probe_chat_id=None):
     db.set_autoignore_enabled(chat_id, bool(value))   # результат не проверяем — как было в команде
+    return True, ""
+
+
+async def _apply_reactions(chat_id, value, *, context=None, probe_chat_id=None):
+    if not db.set_reactions_enabled(chat_id, value in (True, "on")):
+        return False, "Такого чата нет среди известных — записать некуда, проверь ID."
     return True, ""
 
 
@@ -9924,14 +10060,23 @@ SETTINGS: dict[str, ChatSetting] = {
                "chat_admin": _s(f"Менять активность могут {_ADMINS_ONLY}.")},
         help="Шанс, что бот сам вставит реплику, когда его не звали. 0 — молчит, пока к нему не обратятся.",
         cmd="/activity 0–100 (точное значение)", presets=(0, 5, 10, 20, 35, 50), unit="%"),
+    "reactions": ChatSetting(
+        key="reactions", label="Реакции", scope="group", kind="bool", get=_get_reactions, who="chat_admin",
+        free_policy="allow", apply=_apply_reactions,
+        validate=lambda v: None if v in ("on", "off", True, False) else REACTIONS_USAGE,
+        texts={"foreign": _s(_FOREIGN_SHORT), "group_only": _s("/reactions работает только в групповых чатах."),
+               "chat_admin": _s(f"Включать и выключать мои реакции могут {_ADMINS_ONLY}.")},
+        help="Бот иногда сам ставит эмодзи на сообщения. Выключатель касается только этого: 👀/✍ («ищу», «рисую») остаются.",
+        cmd="/reactions on|off", menu_name="реакции"),
     "autoignore": ChatSetting(
         key="autoignore", label="Автоигнор", scope="group", kind="bool", get=_get_autoignore, who="chat_admin",
         view_who="chat_admin", free_policy="allow", apply=_apply_autoignore,
         validate=lambda v: None if v in ("on", "off", True, False) else AUTOIGNORE_USAGE, validate_late=True,
         texts={"group_only": _s("/autoignore работает только в групповых чатах."),
                "chat_admin": _s("/autoignore — только для админов чата и админов бота.")},
-        help="Пауза для тех, кто повторяет одно и то же или травит: сначала предупреждение, потом пауза 5/15/30/60 минут.",
-        cmd="/autoignore on|off; снять паузу — /unignore"),
+        help="Пауза для тех, кто повторяет одно и то же или травит: сначала предупреждение, потом пауза 5/15/30/60 минут. "
+             "Вручную и бессрочно — /ignore.",
+        cmd="/autoignore on|off; игнорить человека — /ignore; снять паузу и игнор — /unignore"),
 }
 
 
@@ -10263,6 +10408,9 @@ async def cmd_say(update: Update, context: ContextTypes.DEFAULT_TYPE):
     без вызова TTS. Сбой озвучки — одна короткая фраза (сам текст в чате уже есть)."""
     message = update.effective_message
     chat_id = update.effective_chat.id
+    caller = getattr(update, "effective_user", None)
+    if chat_id < 0 and caller is not None and user_is_ignored(chat_id, caller.id):   # группы < 0; в личке игнора нет
+        return
     reply = getattr(message, "reply_to_message", None)
     src = getattr(reply, "from_user", None)
     if reply is None or src is None or src.id != context_bot_id:
@@ -10622,7 +10770,9 @@ USER_HELP = """\
   /activity [0-100] — в группах: шанс, что Клодушка сама вставит реплику, когда её не звали (платный режим; менять — админам группы)
   /review [week] — в группах: обзор чата сейчас, week — за 7 дней (платный режим; админам, раз в час / в сутки)
   /autoignore [on|off] — в группах: автопауза бота за повторы и травлю; без аргумента — кто сейчас в паузе (для админов группы)
-  /unignore      — в группах: снять паузу (ответом на сообщение или /unignore <user_id>; для админов группы)
+  /unignore      — в группах: снять паузу и ручной игнор (ответом на сообщение или /unignore <user_id>; для админов группы)
+  /ignore        — в группах: не отвечать участнику и не ставить ему реакции, бессрочно (ответом на сообщение или /ignore <user_id>; без всего — список; для админов группы)
+  /reactions [on|off] — в группах: мои эмодзи-реакции на сообщения (👀/✍ «ищу», «рисую» остаются; менять — админам группы)
   /manager add|rm — в группах: дать/забрать права админа чата в боте у участника, не админа в Telegram (ответом на сообщение или <user_id>; только настоящим админам группы)
   /managers      — в группах: список управляющих чата (для админов группы)
   /review_on /review_off /weekly_on /weekly_off — авто-обзор дня / недели (вс 21:00) вкл/выкл (группы, админам)\
@@ -10705,7 +10855,9 @@ ADMIN_HELP = """\
   /captcha_on/off          — включить/выключить капчу
   /captcha_unban <id>      — разбанить после капчи
   /activity [0-100] [chat_id] — шанс спонтанной реплики в группе, per-chat (без chat_id — текущий чат; с chat_id — любой)
-  /autoignore [on|off]     — автопауза за повторы/травлю в текущей группе; /unignore [user_id] — снять паузу
+  /autoignore [on|off]     — автопауза за повторы/травлю в текущей группе; /unignore [user_id] — снять паузу и ручной игнор
+  /ignore [user_id]        — ручной бессрочный игнор участника в группе (или ответом на сообщение; без всего — список)
+  /reactions [on|off]      — спонтанные эмодзи-реакции бота в текущей группе
   /manager add|rm, /managers — управляющие группы (права админа чата без админки в Telegram; выдают админы группы и бота)
   /ratelimit               — лимит частоты сообщений участника в группе (доступно и админам группы,
                               не только боту-админу); ответом на сообщение: <N мин.>|off,
@@ -14542,12 +14694,12 @@ SETTINGS_MENU = (
     ("search", "🔎", "Поиск", ("search_mode",)),
     ("voice", "🎙", "Голос", ("voice_reply",)),
     ("names", "🏷", "Прозвища", ("bot_names",)),
-    ("activity", "💬", "Активность", ("activity",)),
+    ("activity", "💬", "Активность", ("activity", "reactions")),
     ("autoignore", "🛡", "Автоигнор", ("autoignore",)),
 )
 # Короткие коды ключей для callback_data (лимит Telegram — 64 байта). Тест проверяет: каждый ключ реестра есть и в раскладке, и здесь.
 MENU_KEY_CODES = {"model": "m", "image_provider": "i", "persona": "p", "review_persona": "rp", "review_enabled": "re", "weekly_review": "wr",
-                  "search_mode": "s", "voice_reply": "v", "bot_names": "bn", "activity": "a", "autoignore": "ai"}
+                  "search_mode": "s", "voice_reply": "v", "bot_names": "bn", "activity": "a", "autoignore": "ai", "reactions": "rx"}
 _MENU_CODE_KEYS = {v: k for k, v in MENU_KEY_CODES.items()}
 MENU_STALE = "Меню устарело — открой /settings."
 MENU_ADMINS_ONLY_VIEW = "Смотреть и менять могут админы чата."
@@ -14959,6 +15111,8 @@ def main():
     app.add_handler(CommandHandler("activity", cmd_activity))
     app.add_handler(CommandHandler("autoignore", cmd_autoignore))
     app.add_handler(CommandHandler("unignore", cmd_unignore))
+    app.add_handler(CommandHandler("ignore", cmd_ignore))
+    app.add_handler(CommandHandler("reactions", cmd_reactions))
     app.add_handler(CommandHandler("manager", cmd_manager))
     app.add_handler(CommandHandler("settings", cmd_settings))
     app.add_handler(CommandHandler("managers", cmd_managers))
@@ -14995,6 +15149,7 @@ def main():
         "gpt25f", "gpt25s",
         "imagemodels", "update", "profile", "profile_ok", "profile_no", "profile_digest",
         "dev", "ws", "hidden", "unhide", "safety_scan", "review_persona", "autoignore", "unignore",
+        "ignore", "reactions",
         "manager", "managers", "settings", "names",
     }
     _image_provider_cmds = [c for meta in IMAGE_PROVIDERS.values() for c in meta["cmds"]]

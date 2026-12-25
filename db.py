@@ -238,7 +238,8 @@ def init_db():
             daily_review_enabled INTEGER NOT NULL DEFAULT 1,
             weekly_review_enabled INTEGER NOT NULL DEFAULT 1,
             activity_percent INTEGER NOT NULL DEFAULT 0,
-            autoignore_enabled INTEGER NOT NULL DEFAULT 1
+            autoignore_enabled INTEGER NOT NULL DEFAULT 1,
+            reactions_enabled INTEGER NOT NULL DEFAULT 1
         );
 
         -- v3.9.0: дневные выжимки для недельного обзора (docs/claude/daily-review.md → «Недельный обзор»).
@@ -262,6 +263,15 @@ def init_db():
             level INTEGER NOT NULL DEFAULT 0,
             ignored_until INTEGER,
             last_strike_ts INTEGER,
+            PRIMARY KEY (chat_id, user_id)
+        );
+
+        -- ручной игнор (/ignore): бессрочный; отдельно от chat_ignores — лестница автоигнора свои строки перезаписывает и сбрасывает
+        CREATE TABLE IF NOT EXISTS chat_blocked_users (
+            chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            added_by INTEGER,
+            added_at INTEGER,
             PRIMARY KEY (chat_id, user_id)
         );
 
@@ -499,6 +509,8 @@ def init_db():
         # feat/group-behavior: активность бота в группе (%) и автоигнор (docs/claude/group-chat.md).
         "ALTER TABLE allowed_chats ADD COLUMN activity_percent INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE allowed_chats ADD COLUMN autoignore_enabled INTEGER NOT NULL DEFAULT 1",
+        # спонтанные эмодзи-реакции бота: выключатель /reactions
+        "ALTER TABLE allowed_chats ADD COLUMN reactions_enabled INTEGER NOT NULL DEFAULT 1",
         # 2026-09-19: Fable 5 -> Fable 5.1 (пул подтверждён живым запросом). Без этой
         # миграции чаты на старой строке попадут в model_meta() фолбэк на дефолт
         # (Haiku) и /cost посчитает их по ценам Haiku, а не Fable.
@@ -1761,6 +1773,15 @@ def count_user_reactions_since(chat_id: int, user_id: int, since_ts: int) -> int
                        (chat_id, user_id, int(since_ts))).fetchone()
     conn.close()
     return int(row["n"])
+
+
+def get_last_user_reaction_ts(chat_id: int, user_id: int) -> int:
+    """Когда пользователь (бот) последний раз ставил реакцию в чате; 0 — не ставил. Зазор между спонтанными реакциями."""
+    conn = get_conn()
+    row = conn.execute("SELECT MAX(ts) AS ts FROM message_reactions WHERE chat_id = ? AND user_id = ?",
+                       (chat_id, user_id)).fetchone()
+    conn.close()
+    return int(row["ts"] or 0)
 
 
 def get_last_review_ts(chat_id: int, prefix: str) -> int:
@@ -3066,6 +3087,63 @@ def set_autoignore_enabled(chat_id: int, enabled: bool) -> bool:
     n = cur.rowcount
     conn.close()
     return n > 0
+
+
+def get_reactions_enabled(chat_id: int) -> bool:
+    """Свои спонтанные реакции бота в чате. Нет строки чата → включены (дефолт 1)."""
+    conn = get_conn()
+    row = conn.execute("SELECT reactions_enabled FROM allowed_chats WHERE chat_id = ?", (chat_id,)).fetchone()
+    conn.close()
+    return bool(row["reactions_enabled"]) if row else True
+
+
+def set_reactions_enabled(chat_id: int, enabled: bool) -> bool:
+    """False — такого чата нет."""
+    conn = get_conn()
+    cur = conn.execute("UPDATE allowed_chats SET reactions_enabled = ? WHERE chat_id = ?",
+                       (1 if enabled else 0, chat_id))
+    conn.commit()
+    n = cur.rowcount
+    conn.close()
+    return n > 0
+
+
+# --- Ручной игнор (/ignore) ---
+
+def block_user(chat_id: int, user_id: int, added_by: int | None = None) -> bool:
+    """Бессрочный игнор в ЭТОМ чате. False — уже был (кто и когда добавил — не переписываем)."""
+    conn = get_conn()
+    cur = conn.execute("INSERT OR IGNORE INTO chat_blocked_users (chat_id, user_id, added_by, added_at) VALUES (?, ?, ?, ?)",
+                       (chat_id, user_id, added_by, int(time.time())))
+    conn.commit()
+    n = cur.rowcount
+    conn.close()
+    return n > 0
+
+
+def unblock_user(chat_id: int, user_id: int) -> bool:
+    conn = get_conn()
+    cur = conn.execute("DELETE FROM chat_blocked_users WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
+    conn.commit()
+    n = cur.rowcount
+    conn.close()
+    return n > 0
+
+
+def is_user_blocked(chat_id: int, user_id: int) -> bool:
+    conn = get_conn()
+    row = conn.execute("SELECT 1 FROM chat_blocked_users WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)).fetchone()
+    conn.close()
+    return row is not None
+
+
+def list_blocked_users(chat_id: int) -> list[dict]:
+    """[{user_id, added_by, added_at}] — по порядку добавления."""
+    conn = get_conn()
+    rows = conn.execute("SELECT user_id, added_by, added_at FROM chat_blocked_users WHERE chat_id = ? "
+                        "ORDER BY added_at, user_id", (chat_id,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
 
 
 # --- Управляющие чата (feat/chat-managers): права админа ЭТОГО чата без админки в Telegram ---
