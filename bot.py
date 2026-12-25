@@ -2260,8 +2260,8 @@ GEMINI_RETRY_DELAY = 2
 # Nano Banana (gemini): модель banana — env BANANA_MODEL (откат на gemini-3.1-flash-image без правки кода),
 # уровень thinking — env BANANA_THINKING_LEVEL (minimal/medium/high; дефолт medium — решение Алексея
 # 2026-10-10: качество важнее ~$0.008 за картинку; minimal дешевле и быстрее). bananapro — gemini-3-pro-image,
-# thinking у неё выключить нельзя, thinkingConfig не шлём; по умолчанию
-# 2K (стоит как 1K). Цена — GEMINI_IMAGE_PRICING по ID модели, чтобы откат BANANA_MODEL считался верно.
+# thinking у неё выключить нельзя, thinkingConfig не шлём; по умолчанию 1K, как у всех (до v3.14.3 было 2K: цена та же,
+# но картинка уходила документом без просьбы); 2K — только по запросу. Цена — GEMINI_IMAGE_PRICING по ID модели, чтобы откат BANANA_MODEL считался верно.
 # Страница цен Google, сверено 2026-10-10. 4K не делаем (дорого, Telegram всё равно пережимает).
 BANANA_DEFAULT_MODEL = "gemini-nano-banana-2.1"
 BANANA_MODEL = os.environ.get("BANANA_MODEL", BANANA_DEFAULT_MODEL).strip() or BANANA_DEFAULT_MODEL
@@ -2334,7 +2334,7 @@ IMAGE_PROVIDERS = {
     "banana":   {"label": "Nano Banana 2.1",     "cmds": ["banana"],          "backend": "gemini", "model_id": BANANA_MODEL,
                  "thinking": True, "default_size": "1K", "ref_images": True},
     "bananapro": {"label": "Nano Banana Pro",    "cmds": ["bananapro"],       "backend": "gemini", "model_id": BANANAPRO_MODEL,
-                 "thinking": False, "default_size": "2K", "restricted": True, "ref_images": True},
+                 "thinking": False, "default_size": "1K", "restricted": True, "ref_images": True},
     "sunburst": {"label": "GPT Image 2.6 Sunburst", "cmds": ["sunburst"],     "backend": "openai", "model_id": "gpt-image-2.6-sunburst",
                  "default_size": "1K"},
     "flare":    {"label": "GPT Image 2.6 Flare", "cmds": ["flare"],           "backend": "openai", "model_id": "gpt-image-2.6-flare",
@@ -3190,7 +3190,7 @@ async def generate_image_with_error(prompt: str, chat_id: int, size: str | None 
     второй не пробуем.
 
     size — "2K" по запросу (маркер [[DRAW 2K: ...]], «2к», /imagine 2k); None — дефолт провайдера
-    (1K, у bananapro 2K).
+    (default_size, у всех 1K).
     refs — [(mime, base64)] картинки-референсы (v3.8.0): уходят только провайдеру с `ref_images`. Провайдер без поддержки:
     ref_explicit (явная просьба) — отказ DRAW_REF_UNSUPPORTED_MSG без запроса и без трат; иначе refs отбрасываются, рисуем по тексту.
     Возвращает (image, error, provider_label, imeta); imeta = {"size": "1K"|"2K", "ext": "jpg"|"png"}.
@@ -10481,7 +10481,7 @@ USER_HELP = """\
   /voice         — голосовые ответы бота (платный режим): off|ask|mirror — выкл / по просьбе «скажи голосом» / ещё и на ваше голосовое; без аргумента — текущий
   /say           — ответом на сообщение бота: озвучить эту реплику голосом (платный режим, до ~700 знаков)
   /imagemodels   — какой провайдер картинок сейчас у чата
-  /banana3 /banana /bananapro — рисовать через Nano Banana 3 / 2.1 / Pro (платный режим; 3 — дефолт; Pro — 2K, в группе админам)
+  /banana3 /banana /bananapro — рисовать через Nano Banana 3 / 2.1 / Pro (платный режим; 3 — дефолт; Pro — в группе админам)
   /sunburst /flare — рисовать через GPT Image 2.6 (OpenAI, ~$0.05; Flare быстрее)
   /flux2 /qwen   — FLUX.2 / Qwen-Image без отказов по известным персонажам (~$0.013 / ~$0.022; в группе — админам)
   /gptimage /gpt25f /gpt25s — этих провайдеров картинок больше нет (поставщик закрылся); в бесплатном режиме картинок нет вовсе
@@ -10555,7 +10555,7 @@ ADMIN_HELP = """\
   /imagemodels [chat_id]   — текущий провайдер картинок чата
   /banana3 [chat_id]       — Nano Banana 3 (~$0.034 за 1K, $0.05 за 2K; дефолт платного режима)
   /banana [chat_id]        — Nano Banana 2.1 (~$0.034 за 1K, $0.05 за 2K, платный режим)
-  /bananapro [chat_id]     — Nano Banana Pro (~$0.134 за 2K, платный режим; в группе — админам чата и бота)
+  /bananapro [chat_id]     — Nano Banana Pro (~$0.134 за 1K и 2K, платный режим; в группе — админам чата и бота)
   /sunburst /flare [chat_id] — GPT Image 2.6 Sunburst / Flare напрямую в OpenAI (~$0.044 за 1K, ~$0.09 за 2K, платный режим)
   /flux2 [chat_id]         — FLUX.2 [dev] через fal.ai (~$0.012 за 1K, $0.048 за 2K; в группе — админам чата и бота)
   /qwen [chat_id]          — Qwen-Image через fal.ai (~$0.02 за 1K; в группе — админам чата и бота)
