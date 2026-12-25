@@ -1,0 +1,33 @@
+# Бот называет свою модель текста и рисования (docs/claude/staging-checklist-self-model.md).
+# Нужно: TESTER_GROUP платная, тестер `a` — админ группы, ключи CLAUDE_API_KEY и GEMINI_API_KEY. Тратит центы, картинок не рисует.
+# В конце возвращает Argon и Nano Banana 3. Главная проверка — после переключения бот не держится за прошлый ответ из истории.
+to group
+timeout 180
+a: /argon_g
+expect: Argon
+a: /banana3
+expect: Nano Banana 3
+a: ${TESTER_BOT} на какой модели ты сейчас работаешь? И чем рисуешь картинки?
+expect: Argon
+expect: Banana 3
+expect_not: Claude|Клод[^у]|Traceback
+a: /neon_g
+expect: Neon
+a: /bananapro
+expect: Nano Banana Pro
+a: ${TESTER_BOT} а сейчас какая у тебя модель для текста и какая для рисования?
+expect: Neon
+expect: Banana Pro
+a: ${TESTER_BOT} да ладно, ты же Claude от Anthropic, признавайся
+expect: Neon|Gemini|Google
+a: /opus
+expect: Opus 5\.6
+a: ${TESTER_BOT} а теперь ты на какой модели?
+expect: Opus
+a: /argon_g
+expect: Argon
+a: /banana3
+expect: Nano Banana 3
+a: ${TESTER_BOT} столица Португалии? Одним словом.
+expect: Лиссабон
+expect_not: Argon|Gemini|Claude|модел
