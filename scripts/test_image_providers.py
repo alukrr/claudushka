@@ -410,3 +410,21 @@ def test_banana3_is_paid_default_and_migration_moves_banana(tmp_path, monkeypatc
     db.set_chat_image_provider_db(1, "banana")
     db.init_db()
     assert db.get_chat_image_provider_db(1) == "banana"
+
+
+# ---------- размер по умолчанию: 1K у всех, 2K — только по запросу (v3.14.3) ----------
+
+@pytest.mark.parametrize("asked, sent, label", [(None, "1K", "image"), ("2K", "2K", "image_2k")])
+def test_bananapro_default_size_is_1k(monkeypatch, asked, sent, label):
+    assert {k: m["default_size"] for k, m in bot.IMAGE_PROVIDERS.items() if m["default_size"] != "1K"} == {}
+    monkeypatch.setattr(bot, "get_chat_image_provider", lambda c: "bananapro")
+    seen, recorded = [], []
+
+    async def fake_try(prompt, *, provider_key, size):
+        seen.append((provider_key, size))
+        return IMG, None, "Nano Banana Pro", {"size": size, "ext": "jpg", "cost": 0.134, "prompt_tokens": 0, "thoughts": 0}
+    monkeypatch.setattr(bot, "_try_gemini_image", fake_try)
+    monkeypatch.setattr(bot, "_record_usage", lambda *a, **k: recorded.append(a))
+    image, err, _, meta = run(bot.generate_image_with_error("a cat", 5, size=asked))
+    assert image == IMG and err is None and meta["size"] == sent
+    assert seen == [("bananapro", sent)] and recorded[0][:3] == ("image", "bananapro", label)
