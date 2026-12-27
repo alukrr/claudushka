@@ -13768,7 +13768,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             logger.info(
                 f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=document "
-                f"system={system_chars(system)} history_chars={_history_stats(doc_history)[0]} msgs={len(doc_history)}"
+                f"system={system_chars(system)} history_chars={_history_stats(doc_history)[0]} msgs={len(doc_history)} reply_ctx={len(reply_context)}"
             )
             response = await _media_dialog_call(
                 context, chat_id=chat_id, user_id=user_id, is_group=is_group, messages=doc_history, content=doc_content,
