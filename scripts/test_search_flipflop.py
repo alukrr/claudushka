@@ -49,12 +49,13 @@ def test_callers_pass_reply_context_separately(monkeypatch):
         calls.append((label, a))
         return None
     monkeypatch.setattr(bot, "call_claude_aux", aux)
+    monkeypatch.setattr(bot, "search_author_city", lambda *a: "Гамбург")
     monkeypatch.setattr(bot, "_search_allowed", lambda *a: True)
     msg = SimpleNamespace(message=SimpleNamespace())
     asyncio.run(bot.search_with_provider(msg, 1, 1, True, "вопрос", "цитата", "haiku"))
     monkeypatch.setattr(bot, "tavily", object())
     asyncio.run(bot.search_with_provider(msg, 1, 1, True, "вопрос", "цитата", "tavily"))
-    assert calls == [("should_search", ("вопрос", "цитата"))] * 2
+    assert calls == [("should_search", ("вопрос", "цитата", "Гамбург"))] * 2
 
 
 def test_core_rules_forbid_unprompted_self_revision():

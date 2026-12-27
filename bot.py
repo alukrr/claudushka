@@ -1951,7 +1951,8 @@ async def _tavily_search(update, user_id: int, chat_id: int, is_group: bool, use
     пустые, если поиск не нужен/не разрешён/Tavily не настроен. 👀 — только когда реально ищем."""
     if not (tavily and _search_allowed(user_id, chat_id, is_group)):
         return "", ""
-    search_query = await call_claude_aux(should_search, user_text, reply_context, label="should_search")
+    search_query = await call_claude_aux(should_search, user_text, reply_context,
+                                         search_author_city(user_id, chat_id, is_group), label="should_search")
     if not search_query:
         return "", ""
     react(update.message, REACTION_SEARCH)
@@ -2099,7 +2100,8 @@ async def search_with_provider(update, user_id: int, chat_id: int, is_group: boo
         return sq, sr, []
     if not _search_allowed(user_id, chat_id, is_group):
         return "", "", []
-    search_query = await call_claude_aux(should_search, user_text, reply_context, label="should_search")
+    search_query = await call_claude_aux(should_search, user_text, reply_context,
+                                         search_author_city(user_id, chat_id, is_group), label="should_search")
     if not search_query:
         return "", "", []
     react(update.message, REACTION_SEARCH)
@@ -2181,17 +2183,34 @@ def web_search(query: str, max_results: int = 5) -> str:
         return f"Ошибка поиска: {e}"
 
 
-def search_decision_input(text: str, reply_context: str = "", today: str | None = None) -> str:
+SEARCH_CITY_MAX_CHARS = 60
+
+
+def search_author_city(user_id: int, chat_id: int, is_group: bool) -> str:
+    """Город автора из подтверждённого профиля (в группе — профиль ЭТОГО чата) для решения «искать?»; нет — "". Без него Haiku на
+    «температура-то плюсовая» искал погоду в Москве (инцидент 2026-12-27)."""
+    try:
+        prof = db.get_profile(user_id, *(("group", chat_id) if is_group else ("private", 0)))
+    except Exception:
+        logger.exception("search_author_city: не прочитать профиль")
+        return ""
+    return " ".join(re.sub(r"[<>]", " ", prof.get("city") or "").split())[:SEARCH_CITY_MAX_CHARS]
+
+
+def search_decision_input(text: str, reply_context: str = "", today: str | None = None, city: str = "") -> str:
     """Сообщение для should_search: сегодняшняя дата (иначе модель угадывает год — инцидент 2026-11-27, запросы
-    «… November 2025» и прошлогодняя выдача), реплика и отдельно цитата, на которую ответили. Дата — здесь, не в system."""
+    «… November 2025» и прошлогодняя выдача), реплика и отдельно цитата, на которую ответили; city — город автора из профиля.
+    Дата и город — здесь, не в system."""
     today = today or _berlin_now().strftime("%Y-%m-%d")
     out = f"<today>{today}</today>\n<message>{text}</message>"
     if reply_context:
         out += f"\n<reply_to>{reply_context}</reply_to>"
+    if city:
+        out += f"\n<author_city>{city}</author_city>"
     return out
 
 
-def should_search(text: str, reply_context: str = "") -> str | None:
+def should_search(text: str, reply_context: str = "", city: str = "") -> str | None:
     try:
         response = sync_create(
             label="should_search",
@@ -2218,6 +2237,9 @@ def should_search(text: str, reply_context: str = "") -> str | None:
                 "NO — только когда проверять нечего: шутка или подкол без фактов, оценка «хорошо/плохо», личное мнение, "
                 "просьба пересказать или сократить уже написанное, реплика о людях из чата. "
                 "Сегодняшняя дата — в <today>. Год в запросе — текущий, если пользователь не спрашивает про прошлое. "
+                "Место пиши в запрос, только если от него зависит ответ (погода, цены, расписание), и бери его из <message>, потом "
+                "<reply_to>, потом <author_city> (город автора). НИКОГДА не подставляй место от себя, и Москву тоже. "
+                "Погода или расписание без известного места — search=false. "
                 "Ответ — только JSON с полями: reason — почему, одна короткая фраза (до 15 слов); search — true, если поиск нужен; "
                 "query — поисковый запрос на английском или языке оригинала (2-5 слов, конкретный, с годом если уместно), "
                 "при search=false — пустая строка. "
@@ -2225,6 +2247,10 @@ def should_search(text: str, reply_context: str = "") -> str | None:
                 '{"reason": "вопрос о ценах", "search": true, "query": "бензин цена Германия 2026"}; '
                 "<message>а давай посчитаем, сколько Москва отдаёт в федеральный бюджет</message> → "
                 '{"reason": "проверяемые цифры", "search": true, "query": "Москва налоги федеральный бюджет 2026"}; '
+                "<message>какая зима, на улице плюс</message> <author_city>Гамбург</author_city> → "
+                '{"reason": "погода в городе автора", "search": true, "query": "погода Гамбург сегодня"}; '
+                "<message>какая зима, на улице плюс</message> → "
+                '{"reason": "погода, место неизвестно", "search": false, "query": ""}; '
                 "<message>как дела?</message> → "
                 '{"reason": "болтовня", "search": false, "query": ""}; '
                 "<message>Сталин хороший или плохой?</message> → "
@@ -2232,7 +2258,7 @@ def should_search(text: str, reply_context: str = "") -> str | None:
                 "<message>суммаризируй до абзаца</message> → "
                 '{"reason": "пересказ написанного", "search": false, "query": ""}.'
             ),
-            messages=[{"role": "user", "content": search_decision_input(text, reply_context)}],
+            messages=[{"role": "user", "content": search_decision_input(text, reply_context, city=city)}],
         )
         result = response_text(response)
         logger.info(f"Search decision for '{text[:50]}': '{result}'")
