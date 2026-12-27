@@ -367,6 +367,8 @@ def _patch_answer_deps(monkeypatch):
     monkeypatch.setattr(bot, "dialog_params", lambda m: {})
     monkeypatch.setattr(bot, "out_tokens", lambda m, n: n)
     monkeypatch.setattr(bot, "build_system", lambda *a, **k: "sys")
+    monkeypatch.setattr(bot, "build_group_messages", lambda *a, **k: [])          # история — в test_media_history.py
+    monkeypatch.setattr(bot, "private_history", lambda u: [])
     monkeypatch.setattr(bot, "system_chars", lambda s: 3)
     monkeypatch.setattr(bot, "_speaker_card", lambda *a, **k: "")
     monkeypatch.setattr(bot, "chat_tier", lambda c: "paid")
@@ -402,7 +404,7 @@ def test_answer_photos_single_unchanged(monkeypatch, caplog):
                                        photo_src_kind="recent", photo_src_caption="подп"))
     content = calls["claude"][0]["messages"][0]["content"]
     assert [b["type"] for b in content] == ["image", "text"]
-    assert content[-1]["text"] == f"{bot.PHOTO_DEFAULT_QUESTION}\n(подпись к фото: подп)"
+    assert content[-1]["text"].endswith(f"\n{bot.PHOTO_DEFAULT_QUESTION}\n(подпись к фото: подп)")
     assert calls["finish"][0]["history_user_text"] == f"[Фото] {bot.PHOTO_DEFAULT_QUESTION}\n(подпись к фото: подп)"
     assert any("kind=photo src=recent" in r.getMessage() for r in caplog.records)
     assert "search" not in calls                                                     # фото без текста — без поиска
@@ -413,7 +415,7 @@ def test_answer_photos_album_with_caption_searches_and_uses_caption(monkeypatch)
     asyncio.run(bot._answer_photos(_upd(1), SimpleNamespace(bot=None), images_b64=["i1", "i2"], user_text="сколько налог?", fp="",
                                    album_total=2))
     assert len(calls["search"]) == 1 and calls["search"][0][4] == "сколько налог?"
-    assert calls["claude"][0]["messages"][0]["content"][-1]["text"].startswith("сколько налог?\n(2 картинки")
+    assert calls["claude"][0]["messages"][0]["content"][-1]["text"].split("\n", 1)[1].startswith("сколько налог?\n(2 картинки")
     assert calls["finish"][0]["history_user_text"] == "[Альбом: 2 фото] сколько налог?"
 
 
