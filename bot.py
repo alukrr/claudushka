@@ -2249,8 +2249,6 @@ def should_search(text: str, reply_context: str = "", city: str = "") -> str | N
                 '{"reason": "проверяемые цифры", "search": true, "query": "Москва налоги федеральный бюджет 2026"}; '
                 "<message>какая зима, на улице плюс</message> <author_city>Гамбург</author_city> → "
                 '{"reason": "погода в городе автора", "search": true, "query": "погода Гамбург сегодня"}; '
-                "<message>какая зима, на улице плюс</message> → "
-                '{"reason": "погода, место неизвестно", "search": false, "query": ""}; '
                 "<message>как дела?</message> → "
                 '{"reason": "болтовня", "search": false, "query": ""}; '
                 "<message>Сталин хороший или плохой?</message> → "
