@@ -13038,14 +13038,14 @@ def _photo_album_add(key: tuple, update, context, *, is_group: bool, media_gated
     return anchored
 
 
-def _photo_album_set_anchor(key: tuple, update, context, fp: str) -> bool:
+def _photo_album_set_anchor(key: tuple, update, context, fp: str, reply_context: str = "") -> bool:
     """Адресованный элемент прошёл гейты — он якорь пачки: общий ответ уйдёт реплаем на него. False — записи уже нет (сброшена
     раньше, гейты были долгими): хендлер отвечает на это фото сам, как на одиночное."""
     st = _photo_albums.get(key)
     if st is None:
         return False
     if st["anchor"] is None:
-        st["anchor"], st["context"], st["fp"] = update, context, fp
+        st["anchor"], st["context"], st["fp"], st["reply_context"] = update, context, fp, reply_context
     st["gating"] = False
     return True
 
@@ -13106,7 +13106,7 @@ async def _photo_album_run(key: tuple, st: dict, context) -> None:
             captions = [it["caption"] for it in items]
             jobs.append(_answer_photos(
                 anchor, st.get("context") or context, images_b64=kept, user_text=strip_trigger_for_album(captions, is_group, chat_id),
-                fp=st["fp"], album_total=len(items) if len(items) > 1 or len(kept) < len(items) else 0))
+                fp=st["fp"], reply_context=st.get("reply_context", ""), album_total=len(items) if len(items) > 1 or len(kept) < len(items) else 0))
         res = await asyncio.gather(*jobs, return_exceptions=True)
         for r in res:
             if isinstance(r, Exception):
@@ -13115,11 +13115,48 @@ async def _photo_album_run(key: tuple, st: dict, context) -> None:
         logger.exception(f"photo-album chat={chat_id}: сбой сброса пачки")
 
 
+def media_dialog_messages(content: list, *, user_id: int, chat_id: int, is_group: bool, info: dict | None = None) -> list[dict]:
+    """messages для ответа на фото/файл: та же история, что в текстовой ветке (группа — транскрипт, личка — тред), и `content`
+    (картинки/текст файла + вопрос) в КОНЦЕ последнего user-turn. Без истории бот не видел собственных реплик и отрицал их
+    (инцидент 2026-12-27, XDNet). История — байт в байт как в диалоге: иначе не работает общий кэш префикса."""
+    messages = build_group_messages(chat_id, info=info) if is_group else private_history(user_id)
+    if messages and messages[-1]["role"] == "user":
+        last = messages[-1]["content"]
+        head = [{"type": "text", "text": last}] if isinstance(last, str) else list(last)
+        return [*messages[:-1], {"role": "user", "content": [*head, *content]}]
+    return [*messages, {"role": "user", "content": content}]
+
+
+def media_question(question: str, reply_context: str, is_group: bool, what: str) -> str:
+    """Вопрос к приложенному медиа. Группа: последний user-turn уже содержит реплики чата (и строку этого сообщения) — явно говорим,
+    на что отвечать. reply_context — сообщение, на которое ответил человек (та же пометка, что в build_group_messages)."""
+    if is_group:
+        question = f"(К последнему обращению к тебе приложено: {what}. Ответь на него, остальное выше — контекст чата.)\n{question}"
+    return f"{question}\n[в ответ на сообщение: «{reply_context}»]" if reply_context else question
+
+
+async def _media_dialog_call(context, *, chat_id: int, user_id: int, is_group: bool, messages: list, content: list,
+                             service: str, **kwargs):
+    """Вызов модели для фото/файла с историей. Safety-блок или «prompt is too long» — один повтор без истории (только `content`)."""
+    def bare() -> list:
+        return with_service_block([{"role": "user", "content": content}], service)
+    try:
+        return await _dialog_call(context, chat_id, user_id, is_group, retry_messages=bare,
+                                  messages=mark_cache_tail(with_service_block(messages, service)), **kwargs)
+    except anthropic.BadRequestError as e:
+        if len(messages) < 2 or not api_errors.is_prompt_too_long(e):
+            raise
+        logger.warning(f"PROMPT TOO LONG uid={user_id} chat={chat_id} (фото/файл): повтор без истории")
+        return await call_claude(context, chat_id, label=f"медиа chat={chat_id} (без истории)", usage_label="dialog",
+                                 messages=bare(), **kwargs)
+
+
 async def _answer_photos(update, context, *, images_b64: list[str], user_text: str, fp: str, photo_src_kind: str = "own",
-                         photo_src_caption: str = "", album_total: int = 0) -> None:
+                         photo_src_caption: str = "", album_total: int = 0, reply_context: str = "") -> None:
     """Ответ модели чата на ОДНУ или несколько картинок (тело ветки has_photo; одиночное фото — список из одной). album_total > 0 —
     пачка из album_total фото одним запросом (показано len(images_b64)): подписи — в user_text, вопрос по умолчанию — общий,
-    в историю уходит «[Альбом: N фото] вопрос». Ошибки — реплаем на update.message (для пачки — на якорь)."""
+    в историю уходит «[Альбом: N фото] вопрос». Модель получает и историю чата (`media_dialog_messages`), и reply_context —
+    сообщение, на которое ответили СВОИМ фото (у src=reply вместо него — подпись исходного фото). Ошибки — реплаем на update.message (для пачки — на якорь)."""
     user_id, chat_id = update.effective_user.id, update.effective_chat.id
     is_group = update.effective_chat.type in ("group", "supergroup")
     _fp = fp
@@ -13136,7 +13173,7 @@ async def _answer_photos(update, context, *, images_b64: list[str], user_text: s
         ph_sq, ph_sr, ph_sources = "", "", []
         if user_text and request_q != default_q:
             ph_sq, ph_sr, ph_sources = await search_with_provider(
-                update, user_id, chat_id, is_group, request_q, photo_src_caption,
+                update, user_id, chat_id, is_group, request_q, photo_src_caption or reply_context,
                 search_provider_for(chat_id, get_chat_model(chat_id)))
         if photo_src_caption:
             question = f"{question}\n(подпись к фото: {photo_src_caption})"
@@ -13144,16 +13181,13 @@ async def _answer_photos(update, context, *, images_b64: list[str], user_text: s
         if album_total:
             question = album_question(question, album_total, len(images_b64))
 
-        vision_messages = [
-            {
-                "role": "user",
-                "content": [
-                    *({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}}
-                      for b64 in images_b64),
-                    {"type": "text", "text": _fp + question},
-                ],
-            }
+        content = [
+            *({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}} for b64 in images_b64),
+            {"type": "text", "text": media_question(_fp + question, reply_context, is_group,
+                                                    "картинка" if len(images_b64) == 1 else "картинки")},
         ]
+        group_info: dict = {}
+        messages = media_dialog_messages(content, user_id=user_id, chat_id=chat_id, is_group=is_group, info=group_info)
 
         system = build_system(user_id, is_group, chat_id if is_group else None)
         # Референсы рисования (v3.8.0): свои картинки сообщения / фото, на которое ответили; «вопрос следом» (recent) референс не даёт.
@@ -13162,26 +13196,30 @@ async def _answer_photos(update, context, *, images_b64: list[str], user_text: s
         draw_ref_hint = ("photo" if draw_refs and parse_draw_request(request_q)[0] is not None
                          and image_supports_refs(get_chat_image_provider(chat_id)) else False)
         _model = get_chat_model(chat_id)
-        vision_messages = with_service_block(vision_messages, service_block(
+        service = service_block(
             self_note=self_models_note(chat_id, _model), search_query=ph_sq, search_results=ph_sr,
-            speaker_profile=_speaker_card(update, user_id, is_group, chat_id), no_draw=chat_tier(chat_id) == "free",
-            draw_ref=draw_ref_hint))
+            speaker_profile=_speaker_card(update, user_id, is_group, chat_id, group_info), no_draw=chat_tier(chat_id) == "free",
+            participants_note=group_info.get("note", ""), reactions_note=group_info.get("reactions", ""),
+            draw_ref=draw_ref_hint)
+        _hist_chars = _history_stats(messages)[0]
         _b64_len = sum(len(b) for b in images_b64)
         if album_total:
             logger.info(
                 f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=photo_batch n={len(images_b64)} "
-                f"system={system_chars(system)} image_b64={_b64_len} search={len(ph_sr)}"
+                f"system={system_chars(system)} image_b64={_b64_len} search={len(ph_sr)} "
+                f"history_chars={_hist_chars} msgs={len(messages)} reply_ctx={len(reply_context)}"
             )
         else:
             logger.info(
                 f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=photo src={photo_src_kind} "
-                f"system={system_chars(system)} image_b64={_b64_len} search={len(ph_sr)}"
+                f"system={system_chars(system)} image_b64={_b64_len} search={len(ph_sr)} "
+                f"history_chars={_hist_chars} msgs={len(messages)} reply_ctx={len(reply_context)}"
             )
-        response = await call_claude(
-            context, chat_id, label=f"фото chat={chat_id}", usage_label="dialog",
-            model=_model, **dialog_params(_model), max_tokens=out_tokens(_model, 2048), system=system, messages=vision_messages,
+        response = await _media_dialog_call(
+            context, chat_id=chat_id, user_id=user_id, is_group=is_group, messages=messages, content=content, service=service,
+            model=_model, **dialog_params(_model), max_tokens=out_tokens(_model, 2048), system=system,
         )
-        answer = response_text(response)
+        answer = strip_nick_suffixes(response_text(response), group_info.get("suffixed"))
         _count_reply(user_id, chat_id)
         if not answer:
             logger.warning(f"Пустой ответ модели (фото): {api_errors.response_debug(response)}")
@@ -13713,25 +13751,30 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if is_group:
                 question = strip_trigger(question) or "Проанализируй этот файл."
 
-            full_prompt = f"Пользователь прислал файл \u00ab{filename}\u00bb:\n\n```\n{file_text[:8000]}\n```\n\n{_fp}{question}"
+            full_prompt = f"Пользователь прислал файл \u00ab{filename}\u00bb:\n\n```\n{file_text[:8000]}\n```\n\n"
+            full_prompt += media_question(_fp + question, reply_context, is_group, f"файл «{filename}»")
             if len(file_text) > 8000:
                 full_prompt += f"\n\n[Файл обрезан: показано 8000 из {len(file_text)} символов]"
 
             system = build_system(user_id, is_group, chat_id if is_group else None)
             _model = get_chat_model(chat_id)
-            doc_history = with_service_block([{"role": "user", "content": full_prompt}], service_block(
+            doc_content = [{"type": "text", "text": full_prompt}]
+            doc_info: dict = {}
+            doc_history = media_dialog_messages(doc_content, user_id=user_id, chat_id=chat_id, is_group=is_group, info=doc_info)
+            doc_service = service_block(
                 self_note=self_models_note(chat_id, _model),
-                speaker_profile=_speaker_card(update, user_id, is_group, chat_id), no_draw=chat_tier(chat_id) == "free"))
+                speaker_profile=_speaker_card(update, user_id, is_group, chat_id, doc_info), no_draw=chat_tier(chat_id) == "free",
+                participants_note=doc_info.get("note", ""), reactions_note=doc_info.get("reactions", ""))
 
             logger.info(
                 f"PROMPT uid={user_id} chat={chat_id} model={_model} kind=document "
-                f"system={system_chars(system)} history_chars={_history_stats(doc_history)[0]} msgs={len(doc_history)}"
+                f"system={system_chars(system)} history_chars={_history_stats(doc_history)[0]} msgs={len(doc_history)} reply_ctx={len(reply_context)}"
             )
-            response = await call_claude(
-                context, chat_id, label=f"файл chat={chat_id}", usage_label="dialog",
-                model=_model, **dialog_params(_model), max_tokens=out_tokens(_model, 4096), system=system, messages=doc_history,
+            response = await _media_dialog_call(
+                context, chat_id=chat_id, user_id=user_id, is_group=is_group, messages=doc_history, content=doc_content,
+                service=doc_service, model=_model, **dialog_params(_model), max_tokens=out_tokens(_model, 4096), system=system,
             )
-            answer = response_text(response)
+            answer = strip_nick_suffixes(response_text(response), doc_info.get("suffixed"))
             _count_reply(user_id, chat_id)
             if not answer:
                 logger.warning(f"Пустой ответ модели (файл): {api_errors.response_debug(response)}")
@@ -13750,7 +13793,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # --- Handle photo/image ---
     if has_photo:
-        if _pa_key is not None and photo_src_kind == "own" and _photo_album_set_anchor(_pa_key, update, context, _fp):
+        if _pa_key is not None and photo_src_kind == "own" and _photo_album_set_anchor(_pa_key, update, context, _fp, reply_context):
             return   # пачка: общий ответ отправит фоновый сброс (_photo_album_run → _answer_photos), гейты пройдены один раз
         # Одиночное своё фото с подписью-literal («нарисуй "в стиле аниме"») — сразу в генератор с этим фото референсом, без vision-вызова
         # модели (v3.8.0, ТЗ draw-reference 5б); скачивание — лениво внутри _draw_and_send (в free и при провайдере без референсов его нет).
@@ -13793,7 +13836,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                  album_total=max(len(_prev_recent_album[-PHOTO_ALBUM_MAX:]), len(_imgs)))
             return
         await _answer_photos(update, context, images_b64=[image_b64], user_text=user_text, fp=_fp,
-                             photo_src_kind=photo_src_kind, photo_src_caption=photo_src_caption)
+                             photo_src_kind=photo_src_kind, photo_src_caption=photo_src_caption,
+                             reply_context=reply_context if photo_src_kind == "own" else "")   # src=reply: цитата — подпись исходного фото
         return
 
     # Check for draw request: literal (в кавычках) — сразу в генератор; intent — через диалог (ниже).

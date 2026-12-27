@@ -29,7 +29,7 @@
     a click: Да             — нажать кнопку (по подстроке текста) на последнем сообщении бота с кнопками
     a file: путь | подпись  — отправить файл (путь — относительно каталога сценариев)
     a album: п1, п2, п3 | подпись — отправить 2–10 картинок ОДНИМ альбомом (пути через запятую; подпись — к первой, необязательна)
-    a replyalbum: п1, п2 | подпись — то же, но альбом — реплаем на последнее сообщение бота в этом чате (как `a reply:`)
+    a replyalbum: п1, п2 | подпись — то же, но альбом — реплаем на последнее сообщение бота в этом чате (как `a reply:`); можно одну картинку
     a voice: путь.ogg       — отправить как голосовое
     a rename: Тест          — сменить отображаемое имя аккаунта (first_name, фамилия пустая) — тёзки и смена ника; прежнее
                               имя возвращается САМО в конце прогона (и при ошибке)
@@ -168,8 +168,9 @@ def parse_scenario(text: str, conf: dict, strict: bool = True) -> list[Step]:
         else:
             if not body.strip():
                 raise ScenarioError(f"строка {n}: `{verb}` без аргумента")
-            if verb in ("album", "replyalbum") and not 2 <= len([x for x in body.partition("|")[0].split(",") if x.strip()]) <= 10:
-                raise ScenarioError(f"строка {n}: `{verb}` ждёт 2–10 путей через запятую, а не {body!r}")
+            _min = 1 if verb == "replyalbum" else 2   # одна картинка реплаем на бота — обычное фото, не альбом
+            if verb in ("album", "replyalbum") and not _min <= len([x for x in body.partition("|")[0].split(",") if x.strip()]) <= 10:
+                raise ScenarioError(f"строка {n}: `{verb}` ждёт {_min}–10 путей через запятую, а не {body!r}")
             if verb in ("reply", "replyfile"):
                 body = body.replace("\\n", "\n")
             if verb == "see" and not SEE_RE.match(body.strip()):
@@ -550,7 +551,7 @@ class Runner:
                 alb_reply = self.last_bot_msg.get(self._key(st.who))
                 if not alb_reply:
                     raise ScenarioError(f"строка {st.line}: не на что отвечать — бот ещё ничего не прислал в этом чате")
-            sent_list = await c.send_file(ent, paths, caption=caption.strip() or None, reply_to=alb_reply)   # список файлов = альбом
+            sent_list = await c.send_file(ent, paths if len(paths) > 1 else paths[0], caption=caption.strip() or None, reply_to=alb_reply)   # список файлов = альбом
             sent_list = sent_list if isinstance(sent_list, list) else [sent_list]
             sent = sent_list[0]   # ответ бота ищем после ПЕРВОГО элемента альбома
             self.log(f"{st.who} → {'↩ ' if alb_reply else ''}[альбом: {', '.join(Path(x).name for x in paths)}] {caption.strip()}".rstrip())
